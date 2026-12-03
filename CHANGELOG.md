@@ -6,6 +6,10 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.25] — 2026-12-03
+
+- fix(item): descrição técnica volta a ficar sempre preenchida (`b870870e`)
+
 ### Correções
 - fix(item): a descrição dos componentes e do item pai voltou a aparecer na Estrutura de Produto (VENT0210). A
   v1.19.23 gravava a descrição técnica vazia quando era igual ao nome ("vazia = use o nome"), mas a estrutura e
