@@ -6,6 +6,13 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.23] — 2026-12-03
+
+- feat(documentos): arquivos reais, documentos controlados na OF e espaço para arquivos (`8b7e1e81`)
+- infra(arquivos): backup dos arquivos enviados e limite por empresa (`dcab9e07`)
+- test(of): datas relativas a hoje no teste de estrutura da OF (`3c924c11`)
+- fix(item): descrição técnica acompanha o nome do item (`7fed0a92`)
+
 ### Novidades
 - feat(documentos): arquivos de verdade no item, na etapa do roteiro e no plano de inspeção — desenho 2D/3D,
   modelo STEP/IGES/STL, PDF de instrução, imagem e vídeo, em documento controlado com revisões (quem elabora não
