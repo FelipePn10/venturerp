@@ -524,6 +524,16 @@ func (uc *UseCase) UsoDoItem(ctx context.Context, itemCode int64) (*dom.Uso, err
 	return uc.Repo.Uso(ctx, itemCode)
 }
 
+// ItemComMesmoNome atende a conferência da troca de nome: o código do outro item
+// ativo da empresa com o mesmo nome (sem diferenciar acento, caixa e espaços).
+func (uc *UseCase) ItemComMesmoNome(ctx context.Context, nome string, exceto int64) (string, error) {
+	n := dom.Normalizar(nome)
+	if n == "" {
+		return "", nil
+	}
+	return uc.Repo.ItemAtivoComNome(ctx, n, exceto)
+}
+
 func (uc *UseCase) Duplicados(ctx context.Context, nome, ncm, excluir string) ([]dom.Candidato, error) {
 	nome = strings.TrimSpace(nome)
 	if len([]rune(nome)) < 3 {

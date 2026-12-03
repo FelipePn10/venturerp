@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/production_order_uc"
+	"github.com/FelipePn10/panossoerp/internal/domain/arquivo"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/export/manufacturing"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/export/pdfkit"
 	"github.com/FelipePn10/panossoerp/internal/interfaces/http/handler/security"
@@ -41,7 +42,23 @@ func (h *ProductionOrderHandler) PDF(w http.ResponseWriter, r *http.Request) {
 		Logo:          e.Logo,
 		BrandColorHex: e.Cor,
 	}
-	pdf := manufacturing.RenderFichaDaOrdemPor(impressa.Ficha, b, time.Now(), impressa.EmitidaPor)
+	docs := make([]manufacturing.DocumentoImpresso, 0, len(impressa.Documentos))
+	for _, d := range impressa.Documentos {
+		docs = append(docs, manufacturing.DocumentoImpresso{Etapa: d.Etapa, Codigo: d.Codigo, Revisao: strconv.Itoa(d.Revisao), Titulo: d.Titulo, Observacao: d.Observacao})
+	}
+	anexos := make([]manufacturing.AnexoDaOrdem, 0, len(impressa.Anexos))
+	for _, a := range impressa.Anexos {
+		x := manufacturing.AnexoDaOrdem{Codigo: a.Codigo, Revisao: a.Revisao, Titulo: a.Titulo, Etapa: a.Etapa, Texto: a.Texto, Bytes: a.Conteudo}
+		if a.Arquivo != nil {
+			x.Nome, x.PDF = a.Arquivo.Nome, a.Arquivo.Formato == arquivo.PDF
+		}
+		anexos = append(anexos, x)
+	}
+	pdf, err := manufacturing.RenderFichaComDocumentos(impressa.Ficha, b, time.Now(), impressa.EmitidaPor, docs, anexos)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="OF-%d.pdf"`, impressa.Ficha.ID))
 	w.WriteHeader(http.StatusOK)

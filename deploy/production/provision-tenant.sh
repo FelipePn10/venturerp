@@ -328,6 +328,15 @@ else
   fi
 fi
 
+# ── 6b. Pasta dos arquivos enviados (desenhos, modelos 3D, PDFs) ──────────────
+# Uma por empresa, do appuser do contêiner (10001). Sem ela o Docker cria a
+# pasta como root e a API sobe sem conseguir gravar (envio de arquivos fica
+# indisponível). backup-arquivos.sh a encontra sozinho no backup diário.
+ARQUIVOS_ROOT="${ARQUIVOS_ROOT:-/mnt/HC_Volume_105957343/venturerp-arquivos}"
+install -d -m 0750 "${ARQUIVOS_ROOT}"
+install -d -m 0750 -o 10001 -g 10001 "${ARQUIVOS_ROOT}/${TENANT}"
+info "pasta de arquivos ${ARQUIVOS_ROOT}/${TENANT} pronta (monte em /var/lib/venturerp-arquivos no bloco api-${TENANT} do compose)"
+
 # ── 7. Registro no ciclo de atualização ───────────────────────────────────────
 if [[ -f "${UPDATE_ENV}" ]]; then
   if grep -q "TENANT_${TENANT^^}_DATABASE_URL" "${UPDATE_ENV}"; then

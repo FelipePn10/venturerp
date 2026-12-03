@@ -31,11 +31,16 @@ services:
       SERVER_ADDR: "5070"
       ENV: production
       SYSTEM_UPDATE_DIR: /var/lib/venturerp-update
+      # Desenhos, modelos 3D e PDFs enviados (docs/dev/documentos-e-anexos.md).
+      ARQUIVOS_DIR: /var/lib/venturerp-arquivos
       # Modo simulação: pedido de cópia para o treino (scripts/refresh-training.sh).
       SIMULATION_DIR: /var/lib/venturerp-simulacao
     volumes:
       - /var/lib/venturerp-update:/var/lib/venturerp-update
       - /var/lib/venturerp-simulacao/principal:/var/lib/venturerp-simulacao
+      # Uma pasta por empresa, gravável pelo appuser (10001); entra no backup
+      # diário (backup-arquivos.sh). Nenhum contêiner vê os arquivos de outro.
+      - ${VENTURERP_ARQUIVOS_ROOT:-/mnt/HC_Volume_105957343/venturerp-arquivos}/principal:/var/lib/venturerp-arquivos
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -61,6 +66,8 @@ services:
       ENV: production
       DATA_ENVIRONMENT: production
       SYSTEM_UPDATE_DIR: /var/lib/venturerp-update
+      # Desenhos, modelos 3D e PDFs enviados (docs/dev/documentos-e-anexos.md).
+      ARQUIVOS_DIR: /var/lib/venturerp-arquivos
       # Modo simulação: pedido de cópia para o treino (scripts/refresh-training.sh).
       SIMULATION_DIR: /var/lib/venturerp-simulacao
     # Somente leitura: a fila de atualização é do tenant principal, que é quem
@@ -68,6 +75,9 @@ services:
     volumes:
       - /var/lib/venturerp-update:/var/lib/venturerp-update:ro
       - /var/lib/venturerp-simulacao/usimac:/var/lib/venturerp-simulacao
+      # Uma pasta por empresa, gravável pelo appuser (10001); entra no backup
+      # diário (backup-arquivos.sh). Nenhum contêiner vê os arquivos de outro.
+      - ${VENTURERP_ARQUIVOS_ROOT:-/mnt/HC_Volume_105957343/venturerp-arquivos}/usimac:/var/lib/venturerp-arquivos
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -94,11 +104,16 @@ services:
       ENV: production
       DATA_ENVIRONMENT: production
       SYSTEM_UPDATE_DIR: /var/lib/venturerp-update
+      # Desenhos, modelos 3D e PDFs enviados (docs/dev/documentos-e-anexos.md).
+      ARQUIVOS_DIR: /var/lib/venturerp-arquivos
       # Modo simulação: pedido de cópia para o treino (scripts/refresh-training.sh).
       SIMULATION_DIR: /var/lib/venturerp-simulacao
     volumes:
       - /var/lib/venturerp-update:/var/lib/venturerp-update:ro
       - /var/lib/venturerp-simulacao/truckparts:/var/lib/venturerp-simulacao
+      # Uma pasta por empresa, gravável pelo appuser (10001); entra no backup
+      # diário (backup-arquivos.sh). Nenhum contêiner vê os arquivos de outro.
+      - ${VENTURERP_ARQUIVOS_ROOT:-/mnt/HC_Volume_105957343/venturerp-arquivos}/truckparts:/var/lib/venturerp-arquivos
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -124,8 +139,13 @@ services:
       ENV: production
       DATA_ENVIRONMENT: training
       SYSTEM_UPDATE_DIR: /var/lib/venturerp-update
+      # Desenhos, modelos 3D e PDFs enviados (docs/dev/documentos-e-anexos.md).
+      ARQUIVOS_DIR: /var/lib/venturerp-arquivos
     volumes:
       - /var/lib/venturerp-update:/var/lib/venturerp-update:ro
+      # Uma pasta por empresa, gravável pelo appuser (10001); entra no backup
+      # diário (backup-arquivos.sh). Nenhum contêiner vê os arquivos de outro.
+      - ${VENTURERP_ARQUIVOS_ROOT:-/mnt/HC_Volume_105957343/venturerp-arquivos}/training:/var/lib/venturerp-arquivos
     security_opt:
       - no-new-privileges:true
     cap_drop:

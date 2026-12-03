@@ -14,6 +14,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/domain/production_order/entity"
 	stockentity "github.com/FelipePn10/panossoerp/internal/domain/stock/entity"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/database/sqlc"
+	ofdocrepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/ofdocumento"
 	stockrepository "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/stock"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -119,6 +120,11 @@ func (r *ProductionOrderRepositoryPGX) ExecuteScan(ctx context.Context, command 
 			}
 			message = strings.Join(avisos, "; ")
 		}
+		// Documentos controlados: a mesma conferência e o mesmo congelamento da
+		// liberação pela tela.
+		if err := ofdocrepo.LiberarNaTx(ctx, tx, command.EnterpriseID, orderID, command.UserID); err != nil {
+			return nil, err
+		}
 		if _, err = tx.Exec(ctx, `UPDATE production_orders SET status='IN_PROGRESS',start_date=COALESCE(start_date,CURRENT_DATE),updated_at=NOW() WHERE id=$1 AND enterprise_id=$2`, orderID, command.EnterpriseID); err != nil {
 			return nil, err
 		}
@@ -135,6 +141,13 @@ func (r *ProductionOrderRepositoryPGX) ExecuteScan(ctx context.Context, command 
 			}
 			if current.Status != "PENDING" && current.Status != "IN_PROGRESS" {
 				return nil, errorsuc.NewValidationError("retome a etapa pausada ou interrompida antes de apontar; etapas concluídas não aceitam novos apontamentos")
+			}
+			// A leitura põe a etapa pendente em andamento: a ciência dos
+			// documentos vale aqui como no início pela tela.
+			if current.Status == "PENDING" {
+				if err := ofdocrepo.ConferirCienciaNaTx(ctx, tx, command.EnterpriseID, *operationID, command.UserID); err != nil {
+					return nil, err
+				}
 			}
 			// A etapa em terceiro anda pela OS, também pelo leitor do posto.
 			os, err := q.OpenServiceOrderOfOperation(ctx, sqlc.OpenServiceOrderOfOperationParams{OperationID: *operationID, EnterpriseID: command.EnterpriseID})

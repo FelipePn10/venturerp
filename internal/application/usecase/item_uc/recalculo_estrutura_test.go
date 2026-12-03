@@ -36,7 +36,7 @@ func TestTrocarUnidadeDeEstoqueRecalculaAsEstruturas(t *testing.T) {
 	}
 	metro := types.M
 	rec := &recalculoFake{n: 3, avisos: []string{"linha sem conversão"}}
-	uc := NewUpdateItemUseCase(updateRepo{item: novoItem()}, updateAuth{})
+	uc := novoUpdate(updateRepo{item: novoItem()}, usoFixo{})
 	uc.Estruturas = rec
 	res, err := uc.Execute(context.Background(), 101, request.UpdateItemDTO{Warehouse: &request.UpdateWarehouseDTO{UnitOfMeasurement: &metro}})
 	if err != nil {
@@ -50,7 +50,7 @@ func TestTrocarUnidadeDeEstoqueRecalculaAsEstruturas(t *testing.T) {
 	}
 
 	rec2 := &recalculoFake{}
-	uc2 := NewUpdateItemUseCase(updateRepo{item: novoItem()}, updateAuth{})
+	uc2 := novoUpdate(updateRepo{item: novoItem()}, usoFixo{})
 	uc2.Estruturas = rec2
 	nome := "Tubo 1\""
 	if _, err := uc2.Execute(context.Background(), 101, request.UpdateItemDTO{Name: &nome}); err != nil {

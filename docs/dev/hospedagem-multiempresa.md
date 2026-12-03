@@ -267,6 +267,70 @@ restaurar. Cada base tem dump próprio, verificação com `pg_restore --list`,
 e a execução termina com código diferente de zero para que o timer do systemd
 mostre o problema.
 
+### Arquivos enviados (desenhos, modelos 3D, PDFs)
+
+O banco guarda só o registro de cada arquivo. O conteúdo fica em
+`/mnt/HC_Volume_105957343/venturerp-arquivos/<empresa>`, montado em
+`/var/lib/venturerp-arquivos` no contêiner da própria empresa (`compose.yml`).
+Nenhum contêiner enxerga a pasta de outro. Ao fim do backup do banco,
+`backup-databases.sh` chama `backup-arquivos.sh`, que funciona assim:
+
+- **Snapshot:** cria um snapshot completo por empresa com `rsync --link-dest` em
+  `venturerp-backups/arquivos/<empresa>/<data>/`, e `ultimo` aponta para o mais
+  recente. O que não mudou vira hard link, então só o arquivo novo ocupa espaço.
+  O conteúdo nunca é reescrito, porque o nome é o sha256 dele.
+- **Conferência:** o sha256 de cada arquivo novo é conferido contra o nome. Um
+  arquivo que não confere marca a empresa com falha, e o snapshot anterior
+  continua valendo.
+- **Retenção:** é a mesma do banco (`RETENTION_DAYS`), contada pelo nome do
+  snapshot. O último snapshot nunca sai.
+- **Trava de disco:** independe do backup. A API recusa envios quando o disco
+  ficaria com menos que o maior entre 10% e 2 GB livres
+  (`docs/dev/documentos-e-anexos.md` §1).
+- **Exclusões e alertas:** `training` e `development` ficam de fora, pelo mesmo
+  contrato do banco. Quando o disco passa de 85%, sai um `backup_alerta`.
+- **Script ausente:** se `backup-arquivos.sh` faltar e houver arquivos para
+  proteger, o backup do banco termina com falha.
+
+**Restaurar** (`restore-arquivos.sh <empresa> [snapshot|ultimo]`):
+- **Padrão:** repõe o que falta ou está corrompido, compara pelo conteúdo e não
+  apaga nada.
+- **`--espelhar`:** deixa a pasta igual ao snapshot. Use junto com o restore do
+  banco da mesma data.
+- Nos dois casos o script ajusta o dono para o appuser (10001) e confere todos os
+  sha256.
+
+**Ativação na VPS** (como root, uma vez):
+```bash
+cd <checkout do backend>/deploy/production
+./provision-updater.sh                      # cria as pastas de arquivos (dono 10001)
+install -m 0755 backup-databases.sh backup-arquivos.sh restore-arquivos.sh limite-arquivos.sh /opt/venturerp/database/
+# ExecStart de venturerp-db-backup.service → /opt/venturerp/database/backup-databases.sh
+systemctl daemon-reload && systemctl start venturerp-db-backup.service
+journalctl -u venturerp-db-backup.service -n 20   # backup_arquivos_ok … / backup_resumo … falhas=0
+```
+Depois, suba as APIs de novo com o `compose.yml` atualizado (próxima atualização
+ou `docker compose up -d`). Até isso acontecer, a API sobe normalmente e só o
+envio de arquivos responde que não está configurado.
+
+**Limite de arquivos de uma empresa** (VADM0300 — o cliente só vê; quem muda é a
+VentureERP, conforme o plano contratado):
+```bash
+cd /opt/venturerp/database   # ou o checkout, em deploy/production
+./limite-arquivos.sh venturerp_usimac 1 --ver
+./limite-arquivos.sh venturerp_usimac 1 20G 1G --responsavel "Nome (VentureERP)" --motivo "plano ampliado"
+./limite-arquivos.sh venturerp_usimac 1 --padrao --responsavel "Nome (VentureERP)"   # volta a 5G / 500M
+```
+Faixas: cota de 100M a 10T, arquivo de 1M a 4G e nunca acima da cota (o banco
+confere as mesmas faixas). Vale no próximo envio, sem reiniciar. Antes de ampliar,
+olhe o disco: a trava recusa envio de todas as empresas quando sobraria menos que
+o maior entre 10% do disco e 2 GB.
+
+⚠️ **O backup fica no mesmo volume dos arquivos.** Ele protege contra exclusão,
+corrupção e erro de operação. O volume da Hetzner é replicado, mas uma cópia
+fora da VPS (outro provedor ou outra região) é o próximo passo para resistir à
+perda do volume ou da conta. Essa cópia vale também para os dumps do banco.
+
 ## Capacidade da VPS com duas empresas
 
 Medido em 27/09/2026 na VPS atual (3 vCPU, 3,7 GB, 75 GB): **1,2 GB em uso, 2,3 GB
@@ -378,4 +442,6 @@ Também: o arquivo de token do Prometheus precisa pertencer ao usuário do cont�
   pelo `defaultApiUrl`, mas listar explicitamente deixa o encaminhamento óbvio e
   libera o `defaultApiUrl` para outro uso. **Falta informar qual é o domínio.**
 - O script de backup que roda hoje na VPS (`/opt/venturerp/database/backup.sh`)
-  não era versionado e cobre uma base só. Substituir pelo versionado.
+  não era versionado e cobre uma base só. Substituir pelo versionado
+  (`backup-databases.sh`, que agora inclui os arquivos enviados — ver "Backup").
+- Cópia dos backups (dumps e arquivos) fora da VPS.

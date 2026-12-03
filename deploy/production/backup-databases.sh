@@ -13,7 +13,7 @@
 # volume de uma empresa não expulse o backup da outra.
 #
 # Instalação (como root, na VPS):
-#   install -m 0755 backup-databases.sh /opt/venturerp/database/backup-databases.sh
+#   install -m 0755 backup-databases.sh backup-arquivos.sh /opt/venturerp/database/
 #   # aponte o ExecStart de venturerp-db-backup.service para este arquivo
 #   systemctl daemon-reload && systemctl start venturerp-db-backup.service
 #
@@ -24,6 +24,9 @@
 #   BACKUP_DIR        destino          (padrão: /mnt/HC_Volume_105957343/venturerp-backups)
 #   RETENTION_DAYS    retenção         (padrão: 30)
 #   DATABASE_CONTAINER contêiner       (padrão: venturerp-postgres)
+#   ARQUIVOS_ROOT     arquivos enviados, uma pasta por empresa — entram no mesmo
+#                     backup por backup-arquivos.sh (padrão:
+#                     /mnt/HC_Volume_105957343/venturerp-arquivos)
 #   SKIP_DATABASES    bases a ignorar, separadas por espaço
 #                     (padrão: postgres template0 template1 venturerp_training
 #                      venturerp_development)
@@ -115,6 +118,22 @@ done
 
 # Partials de execuções interrompidas não devem acumular no volume.
 find "${BACKUP_DIR}" -maxdepth 1 -type f -name '.*.dump.partial' -mtime +1 -delete 2>/dev/null || true
+
+# ── Arquivos enviados (desenhos, modelos 3D, PDFs) ─────────────────────────────
+# O banco guarda só o registro do arquivo; sem esta etapa o restore traria o
+# documento de volta sem o desenho. Mesma retenção e mesmo destino do banco.
+ARQUIVOS_ROOT="${ARQUIVOS_ROOT:-/mnt/HC_Volume_105957343/venturerp-arquivos}"
+BACKUP_ARQUIVOS="${BACKUP_ARQUIVOS:-$(dirname "$(readlink -f "$0")")/backup-arquivos.sh}"
+if [[ -x "${BACKUP_ARQUIVOS}" ]]; then
+  if ! ARQUIVOS_ROOT="${ARQUIVOS_ROOT}" BACKUP_DIR="${BACKUP_DIR}" RETENTION_DAYS="${RETENTION_DAYS}" "${BACKUP_ARQUIVOS}"; then
+    falhas=$((falhas + 1))
+  fi
+elif [[ -d "${ARQUIVOS_ROOT}" ]]; then
+  # Há arquivos para proteger e o script não está instalado: falha visível,
+  # não um "backup em dia" que deixa os desenhos de fora.
+  printf 'backup_erro etapa=arquivos motivo=script_ausente script=%s\n' "${BACKUP_ARQUIVOS}" >&2
+  falhas=$((falhas + 1))
+fi
 
 printf 'backup_resumo bases=%d falhas=%d\n' "${#alvos[@]}" "${falhas}"
 [[ "${falhas}" -eq 0 ]]

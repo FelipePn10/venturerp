@@ -61,6 +61,15 @@ install -m 0644 "${SCRIPT_DIR}/../../scripts/simulacao-saneamento.sql" "${UPDATE
 for empresa in principal usimac truckparts; do
   install -d -m 0750 -o 10001 -g 10001 "/var/lib/venturerp-simulacao/${empresa}"
 done
+# Arquivos enviados (desenhos, modelos 3D, PDFs): uma pasta por empresa no
+# volume, gravável pela API e coberta pelo backup diário (backup-arquivos.sh).
+ARQUIVOS_ROOT="${ARQUIVOS_ROOT:-/mnt/HC_Volume_105957343/venturerp-arquivos}"
+install -d -m 0750 "${ARQUIVOS_ROOT}"
+for empresa in principal usimac truckparts training; do
+  install -d -m 0750 -o 10001 -g 10001 "${ARQUIVOS_ROOT}/${empresa}"
+done
+# A ativação do backup (backup-databases.sh + backup-arquivos.sh no timer) é um
+# passo manual descrito em docs/dev/hospedagem-multiempresa.md, "Backup".
 
 if [[ -f "${CONFIG_DIR}/update.env" ]]; then
   echo "provision: ${CONFIG_DIR}/update.env já existe — preservando"

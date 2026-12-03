@@ -45,6 +45,9 @@ var rotasPorModulo = []struct {
 	{"/api/customers", acesso.Comercial},
 	{"/api/restriction", acesso.Comercial},
 	{"/api/restriction-reason", acesso.Comercial},
+	// Espaço para arquivos (VADM0300): uso, limites (só leitura) e remoção.
+	{"/api/arquivos/parametros", acesso.Administracao},
+	{"/api/arquivos/espaco", acesso.Administracao},
 	// Suprimentos
 	{"/api/purchase-order", acesso.Suprimentos},
 	{"/api/purchase-order-tolerances", acesso.Suprimentos},
@@ -173,6 +176,9 @@ var leituraDeReferencia = []string{
 	"/api/cost-center", "/api/financial/condicoes-pagamento", "/api/financial/centros-custo", "/api/financial/plano-contas",
 	"/api/notifications/alerts", "/api/cnpj", "/api/stock/balances", "/api/routing", "/api/machine",
 	"/api/setores", "/api/delivery-promise/lines", "/api/units-of-measure",
+	// Documento controlado (desenho, instrução): todo perfil lê — o operador no
+	// posto, a engenharia no item, o PCP na OF. Gravar e aprovar é da Qualidade.
+	"/api/quality/documentos",
 }
 
 // rotasLivres valem para qualquer usuário autenticado, com ou sem perfil: o
@@ -188,6 +194,15 @@ var rotasLivres = []struct {
 	{http.MethodGet, regexp.MustCompile(`^/api/acesso/minhas-preferencias$`)},
 	{http.MethodPut, regexp.MustCompile(`^/api/acesso/minhas-preferencias$`)},
 	{http.MethodGet, regexp.MustCompile(`^/api/version$`)},
+	// Envio de arquivo: quem grava o documento/anexo é que precisa do módulo;
+	// subir o conteúdo é livre (limitado pela cota). O download é sempre do
+	// módulo dono — não existe rota genérica de leitura de arquivo.
+	{http.MethodGet, regexp.MustCompile(`^/api/arquivos/formatos$`)},
+	{http.MethodPost, regexp.MustCompile(`^/api/arquivos/envios$`)},
+	{http.MethodGet, regexp.MustCompile(`^/api/arquivos/envios/[^/]+$`)},
+	{http.MethodPut, regexp.MustCompile(`^/api/arquivos/envios/[^/]+/partes$`)},
+	{http.MethodPost, regexp.MustCompile(`^/api/arquivos/envios/[^/]+/concluir$`)},
+	{http.MethodDelete, regexp.MustCompile(`^/api/arquivos/envios/[^/]+$`)},
 	// Aprovações: quem pode aprovar é decidido pela alçada da política, não
 	// pelo módulo — o aprovador de crédito pode ter perfil só financeiro.
 	{http.MethodGet, regexp.MustCompile(`^/api/aprovacoes/solicitacoes(/[^/]+)?$`)},

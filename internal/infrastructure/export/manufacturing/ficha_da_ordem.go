@@ -66,6 +66,11 @@ type OrdemImpressa struct {
 	// Assinaturas: emissão (PCP), separação, execução e qualidade.
 	Assinaturas [4]AssinaturaImpressa
 	Inspecao    InspecaoImpressa
+	// Documentos controlados da OF e as folhas impressas junto (instrução
+	// em texto e imagens); os PDFs entram depois, no RenderFichaComDocumentos.
+	Documentos []DocumentoImpresso
+	Folhas     []AnexoDaOrdem
+	gerado     time.Time
 }
 
 // MontarOrdemImpressa formata a ficha da ordem para impressão.
@@ -205,6 +210,7 @@ func MontarOrdemImpressa(f *entity.FichaDaOrdem, gerado time.Time) OrdemImpressa
 	if q := f.InspecaoFinal; q != nil {
 		o.Inspecao = InspecaoImpressa{Marcado: rotuloDecisao(q.Decisao), QtdAprovada: qtd(q.QtdAceita) + " " + un, Inspetor: q.Inspetor, Data: q.Quando.Format("02/01/2006")}
 	}
+	o.gerado = gerado
 	return o
 }
 
@@ -353,11 +359,12 @@ type folha struct {
 	w, h, cw float64
 	y        float64
 	secoes   int
+	gerado   time.Time
 }
 
 func desenharOrdem(o OrdemImpressa, b Branding) []byte {
 	doc := pdfkit.New()
-	f := &folha{doc: doc, th: temaPretoEBranco(), b: b, o: o}
+	f := &folha{doc: doc, th: temaPretoEBranco(), b: b, o: o, gerado: o.gerado}
 	f.logo, _ = doc.AddImage(logoEmCinza(b.Logo))
 	f.w, f.h = doc.Size()
 	f.cw = f.w - 2*mg
@@ -388,7 +395,11 @@ func desenharOrdem(o OrdemImpressa, b Branding) []byte {
 	if len(o.Terceiros) > 0 {
 		f.terceiros()
 	}
+	if len(o.Documentos) > 0 {
+		f.documentos()
+	}
 	f.liberacao()
+	f.folhas()
 	return doc.Render()
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/FelipePn10/panossoerp/internal/domain/enums/types"
@@ -305,6 +306,11 @@ func (r *RepositoryItemSQLC) atualizarComAutor(ctx context.Context, p sqlc.Updat
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `SELECT set_config('venture.item_actor', $1, true)`, tenant.Ator(ctx)); err != nil {
 		return sqlc.Item{}, fmt.Errorf("registrar o autor da alteração do item: %w", err)
+	}
+	if m := strings.TrimSpace(entidade.MotivoDaAlteracao); m != "" {
+		if _, err := tx.Exec(ctx, `SELECT set_config('venture.item_reason', $1, true)`, m); err != nil {
+			return sqlc.Item{}, fmt.Errorf("registrar o motivo da alteração do item: %w", err)
+		}
 	}
 	item, err := r.q.WithTx(tx).UpdateItemFolders(ctx, p)
 	if err != nil {

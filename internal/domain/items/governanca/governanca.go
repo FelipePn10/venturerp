@@ -354,6 +354,14 @@ type Uso struct {
 	PedidosCompra    int64    `json:"pedidos_compra_abertos"`
 	OrdensFabricacao int64    `json:"ordens_fabricacao_abertas"`
 	EstruturasPai    []string `json:"estruturas_pai"`
+	// OrdensComoMaterial: OFs abertas que consomem o item como componente.
+	OrdensComoMaterial int64 `json:"ordens_consumindo_abertas"`
+	// NotasEmAndamento: NF de saída em rascunho, aguardando autorização ou
+	// rejeitada com o item.
+	NotasEmAndamento int64 `json:"notas_saida_em_andamento"`
+	// MesmoNome: código do outro item ativo da empresa com o nome pretendido
+	// (preenchido só na conferência de uma troca de nome).
+	MesmoNome string `json:"mesmo_nome,omitempty"`
 }
 
 // Candidato a duplicado.
@@ -386,6 +394,7 @@ type Repository interface {
 	MudarStatus(ctx context.Context, itemCode int64, atual string, m Mudanca) error
 	Historico(ctx context.Context, itemCode int64, limite int) ([]Evento, error)
 	Uso(ctx context.Context, itemCode int64) (*Uso, error)
+	ItemAtivoComNome(ctx context.Context, nomeNormalizado string, exceto int64) (string, error)
 	// EmCadastro: itens da empresa com status EM_CADASTRO.
 	EmCadastro(ctx context.Context) ([]Situacao, error)
 	// CandidatosParecidos: itens da empresa com alguma palavra em comum ou o

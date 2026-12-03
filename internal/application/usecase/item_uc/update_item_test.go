@@ -8,6 +8,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
 	"github.com/FelipePn10/panossoerp/internal/domain/enums/types"
 	"github.com/FelipePn10/panossoerp/internal/domain/items/entity"
+	"github.com/FelipePn10/panossoerp/internal/domain/items/governanca"
 	"github.com/FelipePn10/panossoerp/internal/domain/items/valueobject"
 )
 
@@ -25,6 +26,27 @@ func (r updateRepo) FindItemByCode(context.Context, valueobject.ItemCode) (*enti
 }
 func (r updateRepo) UpdateFolders(_ context.Context, item *entity.Item) (*entity.Item, error) {
 	return item, nil
+}
+
+// usoFixo responde a conferência de uso com o que o teste quiser (zero = sem uso).
+type usoFixo struct {
+	uso       governanca.Uso
+	mesmoNome string
+}
+
+func (u usoFixo) UsoDoItem(context.Context, int64) (*governanca.Uso, error) {
+	v := u.uso
+	return &v, nil
+}
+func (u usoFixo) ItemComMesmoNome(context.Context, string, int64) (string, error) {
+	return u.mesmoNome, nil
+}
+
+// novoUpdate monta a alteração com a conferência de uso ligada, como em produção.
+func novoUpdate(repo updateRepo, uso usoFixo) *UpdateItemUseCase {
+	uc := NewUpdateItemUseCase(repo, updateAuth{})
+	uc.Uso = uso
+	return uc
 }
 
 func TestUpdateItemMergesOmittedFolderFields(t *testing.T) {
@@ -67,7 +89,7 @@ func TestUpdateItemAlteraIdentificacaoMarcadoresEPastas(t *testing.T) {
 	fantasma := true
 	descricaoTecnica := "Porta MDF 450x1800"
 
-	res, err := NewUpdateItemUseCase(updateRepo{item: item}, updateAuth{}).Execute(
+	res, err := novoUpdate(updateRepo{item: item}, usoFixo{}).Execute(
 		context.Background(), 1,
 		request.UpdateItemDTO{
 			Name:         &nome,

@@ -43,6 +43,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/amostragem_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/aprovacao_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/aps_uc"
+	"github.com/FelipePn10/panossoerp/internal/application/usecase/arquivo_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/bom_header_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/capa_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/certificado_uc"
@@ -99,6 +100,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/mrp_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/nfse_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/notification_uc"
+	"github.com/FelipePn10/panossoerp/internal/application/usecase/of_documento_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/ordem_servico_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/order_priority_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/overhead_allocation_uc"
@@ -147,6 +149,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/warehouse_uc"
 	"github.com/FelipePn10/panossoerp/internal/domain/aprovacao"
 	mrpservice "github.com/FelipePn10/panossoerp/internal/domain/mrp_calculation/service"
+	"github.com/FelipePn10/panossoerp/internal/infrastructure/armazenamento"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/audit"
 	infraauth "github.com/FelipePn10/panossoerp/internal/infrastructure/auth"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/clientereceita"
@@ -170,6 +173,7 @@ import (
 	amostragemRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/amostragem"
 	aprovacaoRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/aprovacao"
 	apsRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/aps"
+	arquivoRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/arquivo"
 	bomHeaderRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/bom_header"
 	capaRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/capa"
 	certificadoRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/certificado"
@@ -218,6 +222,7 @@ import (
 	mrpReportRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/mrp_report"
 	nfseRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/nfse"
 	notificationRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/notification"
+	ofDocumentoRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/ofdocumento"
 	ordemServicoRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/ordemservico"
 	op "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/order_priority"
 	over "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/overhead_allocation"
@@ -295,6 +300,8 @@ type application struct {
 	clienteReceitaScheduler *clientereceita.Scheduler
 	// xmlNotasScheduler guarda o XML das notas emitidas que ainda não o têm.
 	xmlNotasScheduler *xmlnotas.Scheduler
+	// arquivosVarredura apaga envios abandonados e arquivos sem vínculo.
+	arquivosVarredura *armazenamento.Varredura
 	// creditoRevisaoScheduler revê o limite de crédito no intervalo da política.
 	creditoRevisaoScheduler *creditorevisao.Scheduler
 }
@@ -742,9 +749,22 @@ func (app *application) mount() chi.Router {
 		Metrologia: metrologiaRepository}
 	qualityUC.Lotes = loteUC
 	loteHandler := handler.NewLoteHandler(loteUC)
+	// Arquivos (desenho, 3D, instrução): disco do servidor, sem custo. Sem
+	// ARQUIVOS_DIR o envio responde que não está configurado.
+	arquivoRepository := arquivoRepo.New(app.db.Pool)
+	arquivoUC := &arquivo_uc.UseCase{Repo: arquivoRepository, Auth: authService}
+	if app.config.ArquivosDir != "" {
+		if disco, err := armazenamento.NovoDisco(app.config.ArquivosDir); err != nil {
+			app.logger.Error("armazenamento de arquivos indisponível", "error", err)
+		} else {
+			arquivoUC.Disco = disco
+			app.arquivosVarredura = armazenamento.NovaVarredura(arquivoRepository, disco, app.logger)
+		}
+	}
+	arquivoHandler := handler.NewArquivoHandler(arquivoUC)
 	qualidadeDocsHandler := handler.NewQualidadeDocsHandler(
 		&certificado_uc.UseCase{Repo: certificadoRepo.New(app.db.Pool), Fontes: certificadoRepo.New(app.db.Pool), Lotes: loteRepo.New(app.db.Pool), Auth: authService},
-		&documento_uc.UseCase{Repo: documentoRepo.New(app.db.Pool), Auth: authService}).
+		&documento_uc.UseCase{Repo: documentoRepo.New(app.db.Pool), Auth: authService, Arquivos: arquivoUC}).
 		WithLogo(func(ctx context.Context) []byte {
 			if cfg, err := fiscalRepo.NewFiscalRepositoryPG(app.db.Pool).GetFiscalConfig(ctx); err == nil && cfg != nil {
 				return cfg.Logo
@@ -884,7 +904,11 @@ func (app *application) mount() chi.Router {
 	app.materiaisOFRotina = materiaisof.NewRotina(prodOrderRepo, &productionOrderUc.CompletarMateriaisDaOFUseCase{Montador: prodOrderCreateUC, Repo: prodOrderRepo}, app.logger)
 	prodOrderGetByCodeUC := &productionOrderUc.GetProductionOrderUseCase{Repo: prodOrderRepo, Auth: authService}
 	prodOrderListUC := &productionOrderUc.ListProductionOrdersUseCase{Repo: prodOrderRepo, Auth: authService}
-	prodOrderStartUC := &productionOrderUc.StartProductionOrderUseCase{Repo: prodOrderRepo, Auth: authService}
+	// Documentos controlados da OF: congelados na liberação, ciência antes da
+	// etapa e atualização de revisão pelo PCP.
+	ofDocumentoUC := &of_documento_uc.UseCase{Repo: ofDocumentoRepo.New(app.db.Pool), Auth: authService, Arquivos: arquivoUC}
+	ofDocumentoHandler := handler.NewOFDocumentoHandler(ofDocumentoUC)
+	prodOrderStartUC := &productionOrderUc.StartProductionOrderUseCase{Repo: prodOrderRepo, Auth: authService, Documentos: ofDocumentoUC}
 	prodOrderAddAppointmentUC := &productionOrderUc.AddAppointmentUseCase{Repo: prodOrderRepo, Auth: authService, Employees: employeeRepo}
 	prodOrderAddConsumptionUC := &productionOrderUc.AddConsumptionUseCase{Repo: prodOrderRepo, Auth: authService}
 	prodOrderCompleteUC := &productionOrderUc.CompleteProductionOrderUseCase{Perdas: mrpRepo, Repo: prodOrderRepo, Auth: authService}
@@ -905,7 +929,7 @@ func (app *application) mount() chi.Router {
 	prodOrderCompleteUC.CustoAutomatico = prodOrderSettleCostUC
 	// Scrap return (sucata valorizada). StockRepo is wired below once available.
 	prodOrderReturnScrapUC := &productionOrderUc.ReturnScrapUseCase{Repo: prodOrderRepo, Auth: authService}
-	orderOpsUC := &productionOrderUc.OrderOperationsUseCase{Q: queries, MachinePlanning: mrpRepo, Auth: authService, Routing: rRepo, Lotes: loteUC, CustoAutomatico: prodOrderSettleCostUC,
+	orderOpsUC := &productionOrderUc.OrderOperationsUseCase{Q: queries, MachinePlanning: mrpRepo, Auth: authService, Routing: rRepo, Lotes: loteUC, CustoAutomatico: prodOrderSettleCostUC, Documentos: ofDocumentoUC,
 		WithinTransaction: func(ctx context.Context, fn func(*sqlc.Queries) error) error {
 			tx, err := app.db.Pool.Begin(ctx)
 			if err != nil {
@@ -1361,7 +1385,7 @@ func (app *application) mount() chi.Router {
 	// NF-e de remessa para industrialização (OS de terceiro, CFOP 5901/6901).
 	thirdPartyServiceHandler.Remessa = &fiscalUC.RemessaIndustrializacaoUseCase{Repo: fiscalRepository, Auth: authService, Leitor: thirdPartyServiceRepository.(*thirdPartyServiceRepo.Repo)}
 	// Ordem de fabricação impressa: o timbre vem da configuração fiscal.
-	prodOrderHandler.WithFicha(&productionOrderUc.FichaDaOrdemUseCase{Repo: prodOrderRepo, Marca: fiscalRepository, Auth: authService})
+	prodOrderHandler.WithFicha(&productionOrderUc.FichaDaOrdemUseCase{Repo: prodOrderRepo, Marca: fiscalRepository, Auth: authService, Documentos: ofDocumentoUC})
 	prodOrderHandler.WithCadastrosDoPosto(&productionOrderUc.CadastrosDoPostoUseCase{Repo: prodOrderRepo, Auth: authService})
 	// CIAP: o crédito do ICMS do ativo imobilizado, em parcelas (VFIS0345).
 	ciapHandler := &handler.CIAPHandler{UC: &fiscalUC.CIAPUseCase{Repo: fiscalRepo.NewCIAPPG(app.db.Pool), Fiscal: fiscalRepository, Auth: authService}}
@@ -2269,6 +2293,12 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER", "OPERATOR")).Get("/{id}/operational", prodOrderHandler.Operational)
 			r.With(httpmw.RequireRole("ADMIN", "USER", "OPERATOR")).Get("/{id}/pdf", prodOrderHandler.PDF)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{id}/start", prodOrderHandler.Start)
+			// Documentos da OF: o posto lê e dá ciência; o PCP atualiza a revisão.
+			r.With(httpmw.RequireRole("ADMIN", "USER", "OPERATOR")).Get("/{id}/documents", ofDocumentoHandler.Listar)
+			r.With(httpmw.RequireRole("ADMIN", "USER", "OPERATOR")).Get("/{id}/documents/events", ofDocumentoHandler.Eventos)
+			r.With(httpmw.RequireRole("ADMIN", "USER", "OPERATOR"), httpmw.RequirePermission(httpmw.PermProductionReport)).Post("/{id}/documents/{linha}/ack", ofDocumentoHandler.Ciencia)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{id}/documents/refresh", ofDocumentoHandler.Atualizar)
+			r.With(httpmw.RequireRole("ADMIN", "USER", "OPERATOR")).Get("/{id}/documents/{doc}/files/{arquivo}/download", ofDocumentoHandler.Download)
 			r.With(httpmw.RequireRole("ADMIN", "USER", "OPERATOR"), httpmw.RequirePermission(httpmw.PermProductionReport), httpmw.RequireIdempotencyKey).Post("/appointment", prodOrderHandler.AddAppointment)
 			r.With(httpmw.RequireRole("ADMIN", "USER", "OPERATOR"), httpmw.RequirePermission(httpmw.PermProductionReport)).Post("/consumption", prodOrderHandler.AddConsumption)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{id}/complete", prodOrderHandler.Complete)
@@ -2602,6 +2632,20 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/os/{id}/pecas", osHandler.AddPeca())
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/os/{id}/despesas", osHandler.AddDespesa())
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/os/{id}/{tipo}/{lancamento}", osHandler.Remover)
+		})
+		// Envio de arquivos em partes (qualquer usuário autenticado, limitado pela
+		// cota da empresa). Download só pelo módulo dono do arquivo.
+		r.Route("/api/arquivos", func(r chi.Router) {
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/formatos", arquivoHandler.Formatos)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/envios", arquivoHandler.IniciarEnvio)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/envios/{id}", arquivoHandler.Envio)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/envios/{id}/partes", arquivoHandler.EnviarParte)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/envios/{id}/concluir", arquivoHandler.Concluir)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/envios/{id}", arquivoHandler.Cancelar)
+			// Limites: só leitura. Quem altera é a VentureERP (deploy/production/limite-arquivos.sh).
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/parametros", arquivoHandler.Parametros)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/espaco", arquivoHandler.Espaco)
+			r.With(httpmw.RequireRole("ADMIN")).Post("/espaco/remover", arquivoHandler.RemoverConteudo)
 		})
 		r.Route("/api/technical-assistance", func(r chi.Router) {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/defect-groups", technicalAssistanceHandler.CreateDefectGroup)
@@ -3767,6 +3811,7 @@ func (app *application) mount() chi.Router {
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/", qualidadeDocsHandler.ListarDocumentos)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/", qualidadeDocsHandler.CriarDocumento)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/revisoes/{rev}/arquivo", qualidadeDocsHandler.ArquivoDaRevisao)
+				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/revisoes/{rev}/arquivos/{arquivo}/download", qualidadeDocsHandler.ArquivoDaRevisaoDownload)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{id}", qualidadeDocsHandler.ObterDocumento)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/{id}", qualidadeDocsHandler.AtualizarDocumento)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/{id}/rascunho", qualidadeDocsHandler.GravarRascunho)
@@ -4345,6 +4390,9 @@ func (app *application) run(r chi.Router) error {
 	}
 	if app.xmlNotasScheduler != nil {
 		go app.xmlNotasScheduler.Run(ctx)
+	}
+	if app.arquivosVarredura != nil {
+		go app.arquivosVarredura.Run(ctx)
 	}
 	if app.revisoesScheduler != nil {
 		go app.revisoesScheduler.Run(ctx)

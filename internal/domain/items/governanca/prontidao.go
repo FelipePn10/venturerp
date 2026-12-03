@@ -271,6 +271,8 @@ const (
 // Retrato são os campos do cadastro cuja mudança tem consequência fora dele.
 type Retrato struct {
 	Unidade, UnidadeCompra, Tipo, Saude, GTIN, TipoEFD, UnidadeTributavel, Fator, Validade, Roteiro string
+	// Nome entra para a conferência da troca de nome (AvaliarTrocaDeNome).
+	Nome string
 }
 
 // Impacto é uma consequência de alterar um campo crítico.
@@ -281,6 +283,8 @@ type Impacto struct {
 	Depois     string `json:"depois"`
 	Severidade string `json:"severidade"`
 	Mensagem   string `json:"mensagem"`
+	// ExigeMotivo: a alteração só grava com o motivo, que vai ao histórico.
+	ExigeMotivo bool `json:"exige_motivo,omitempty"`
 }
 
 // AvaliarImpacto compara o cadastro antes e depois e diz o que a mudança quebra.
@@ -288,7 +292,7 @@ type Impacto struct {
 func AvaliarImpacto(antes, depois Retrato, uso Uso) []Impacto {
 	out := []Impacto{}
 	add := func(campo, rotulo, a, d, sev, msg string) {
-		out = append(out, Impacto{campo, rotulo, a, d, sev, msg})
+		out = append(out, Impacto{Campo: campo, Rotulo: rotulo, Antes: a, Depois: d, Severidade: sev, Mensagem: msg})
 	}
 	saldo, err := decimal.NewFromString(strings.TrimSpace(uso.Saldo))
 	temSaldo := err == nil && !saldo.IsZero()
@@ -337,7 +341,7 @@ func AvaliarImpacto(antes, depois Retrato, uso Uso) []Impacto {
 	if antes.Roteiro != depois.Roteiro && uso.PedidosCompra > 0 {
 		add("receipt_routing", "Roteiro de recebimento", antes.Roteiro, depois.Roteiro, ImpactoAtencao, "Vale para os próximos recebimentos, inclusive dos pedidos já abertos.")
 	}
-	return out
+	return append(out, AvaliarTrocaDeNome(antes.Nome, depois.Nome, uso)...)
 }
 
 // TemBloqueio diz se a alteração não pode ser gravada, e por quê.

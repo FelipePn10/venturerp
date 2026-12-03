@@ -20,6 +20,16 @@ type StartProductionOrderUseCase struct {
 	// Etapas gera as etapas da OF pelo roteiro vigente quando ela ainda não
 	// tem (OF antiga, criada antes do roteiro). Opcional.
 	Etapas geradorDeEtapas
+	// Documentos confere e congela os documentos controlados da OF na
+	// liberação. Opcional.
+	Documentos documentosDaLiberacao
+}
+
+// documentosDaLiberacao: recusa a liberação sem revisão vigente exigida e
+// congela a revisão vigente de cada documento da OF.
+type documentosDaLiberacao interface {
+	ConferirLiberacao(ctx context.Context, ordem int64) error
+	Congelar(ctx context.Context, ordem int64) error
 }
 
 type geradorDeEtapas interface {
@@ -78,6 +88,17 @@ func (uc *StartProductionOrderUseCase) Execute(
 	avisos, err := conferirInicio(ctx, uc.Repo, dto.ID)
 	if err != nil {
 		return nil, err
+	}
+
+	// Documentos: confere antes de mudar a OF e congela as revisões vigentes
+	// (com as etapas já geradas, para valer também o que é da etapa).
+	if uc.Documentos != nil {
+		if err := uc.Documentos.ConferirLiberacao(ctx, dto.ID); err != nil {
+			return nil, err
+		}
+		if err := uc.Documentos.Congelar(ctx, dto.ID); err != nil {
+			return nil, err
+		}
 	}
 
 	// Default to the real start moment (today) when no valid date is sent,

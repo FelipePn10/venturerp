@@ -142,10 +142,16 @@ PUT /api/items/{code}
   "commercial": {"description": "CADEIRA PREMIUM", "warranty_days": 730},
   "accounting": {"origin": 1, "cest": "2101700"}
 }
+-- Troca de nome: {"name": "PARAFUSO SEXTAVADO M8 ZINCADO", "motivo": "acabamento no nome"}
+-- "motivo" (opcional) vai ao histórico do item; é obrigatório quando a conferência de
+-- impacto devolve exige_motivo=true (troca de nome de item em uso). A troca é recusada
+-- (422) quando o item em uso viraria outro produto (palavras ou medidas do nome atual
+-- trocadas/retiradas), quando outro item ativo da empresa já tem o nome, ou quando há NF
+-- de saída em rascunho, aguardando autorização ou rejeitada com o item.
 
 POST /api/items/{code}/impacto
 -- Mesmo corpo do PUT. Simula a alteração sem gravar e devolve as consequências:
--- [{"campo","rotulo","antes","depois","severidade":"BLOQUEIA|ATENCAO","mensagem"}].
+-- [{"campo","rotulo","antes","depois","severidade":"BLOQUEIA|ATENCAO","mensagem","exige_motivo"}].
 
 POST /api/pdm/descricao
 {"group_code": 7001, "modifier_id": 9, "attributes": [{"name": "DIAMETRO", "value": "6"}], "exclude": "RN-01001"}
@@ -864,6 +870,32 @@ POST /api/production-order/{id}/start
   "id": 1,
   "start_date": "2025-06-10"
 }
+-- Na liberação a OF congela a revisão vigente dos documentos do item, das etapas, das
+-- operações e dos planos de inspeção. Documento com exige_vigente_para_of sem revisão
+-- vigente recusa (422): "a OF não pode ser liberada: sem revisão vigente em DES-1001".
+
+GET /api/production-order/{id}/documents
+-- OF aberta: prévia (revisões vigentes de hoje, "id": 0). Depois: as linhas congeladas.
+-- [{"id","documento_id","codigo","titulo","tipo","mostrar_no_posto","imprimir_com_of",
+--   "exige_ciencia","exige_vigente_para_of","origem":"ITEM|ETAPA|OPERACAO|PLANO_INSPECAO",
+--   "etapa_id","sequencia","etapa_nome","revisao_id","revisao","conteudo",
+--   "arquivos":[{"id","nome","formato","tamanho",...}],"revisao_vigente","congelado_em","ciencia_em"}]
+-- revisao_vigente ≠ revisao = saiu revisão nova (aviso). ciencia_em é do usuário logado.
+
+POST /api/production-order/{id}/documents/{linha}/ack
+-- Sem corpo. Confirma a leitura da revisão congelada (por usuário). OF em produção.
+-- Devolve a lista acima. A etapa que exige leitura só inicia depois (422 antes).
+
+POST /api/production-order/{id}/documents/refresh
+{"motivo": "ECO 77: furo 12 mm"}
+-- ADMIN/USER, OF em produção, motivo com 5+ caracteres. Troca para a revisão vigente o
+-- que mudou e inclui documento vinculado depois. Devolve {"atualizados": 1, "documentos": [...]}.
+
+GET /api/production-order/{id}/documents/events
+-- [{"codigo","revisao_de","revisao_para","motivo","usuario","em"}]
+
+GET /api/production-order/{id}/documents/{doc}/files/{arquivo}/download
+-- Só arquivo da revisão congelada na OF (senão 404). Aceita Range.
 
 POST /api/production-order/appointment
 {
@@ -4244,3 +4276,70 @@ POST/PUT de operação externa — campos adicionais
 
 POST/PUT de operação do roteiro — overrides adicionais
 {"supplier_id":88,"service_item_code":90002,"cost_per_unit":24.50,"lead_time_days":2,"third_party_remittance":"GENERIC"}
+
+══════════════════════════════════════════════════════════════════════════════
+ARQUIVOS E DOCUMENTOS CONTROLADOS (docs/dev/documentos-e-anexos.md)
+══════════════════════════════════════════════════════════════════════════════
+
+GET /api/arquivos/formatos
+-- {"extensoes": [".pdf", ".step", ...]} — para o seletor de arquivo.
+
+POST /api/arquivos/envios
+{"nome": "DES-1001 rev 0.pdf", "tamanho": 27398}
+-- 201 {"id": "<uuid>", "nome", "tamanho", "recebido": 0, "expira_em", "tamanho_da_parte": 8388608}
+
+PUT /api/arquivos/envios/{id}/partes?inicio=0
+-- Corpo: bytes (application/octet-stream), até tamanho_da_parte, a partir de "inicio".
+-- 200 {"recebido": N, ...}. "inicio" diferente do recebido = 422 e outra parte sendo gravada = 409:
+-- nos dois casos consulte o GET e retome pelo "recebido".
+
+GET /api/arquivos/envios/{id}
+-- {"recebido": N, ...} — retomada depois de queda.
+
+POST /api/arquivos/envios/{id}/concluir
+-- 201 {"id": "<uuid do arquivo>", "nome", "tipo_conteudo", "formato": "PDF|IMAGEM|VIDEO|DXF|DWG|
+--   STEP|IGES|STL|OBJ|GLTF|CAD_NATIVO|OFFICE|TEXTO|ZIP", "tamanho", "sha256", "criado_por", "criado_em"}
+-- Conteúdo que não confere com a extensão (executável renomeado etc.) = 422.
+
+DELETE /api/arquivos/envios/{id}
+-- Cancela o envio em andamento.
+
+GET /api/arquivos/parametros
+-- Só leitura: os limites são alterados pela VentureERP (deploy/production/limite-arquivos.sh).
+-- 200 {"cota_bytes", "tamanho_maximo", "usado_bytes", "arquivos", "personalizado",
+--   "atualizado_em", "atualizado_por", "alterado_por", "observacao", "armazenamento_ativo",
+--   "disco_livre", "disco_total", "disco_reserva", "cota_minima", "cota_maxima",
+--   "tamanho_maximo_minimo", "tamanho_maximo_teto", "cota_padrao", "tamanho_maximo_padrao"}
+
+GET /api/arquivos/espaco
+-- 200 {"por_situacao": [{"chave": "VIGENTE|RASCUNHO|OBSOLETA_EM_OF|OBSOLETA_REMOVIVEL|SEM_VINCULO|
+--   ENVIO_EM_ANDAMENTO", "rotulo", "bytes", "arquivos"}], "por_tipo": [{"chave": "DESENHO|…|SEM_DOCUMENTO",
+--   "rotulo", "bytes", "arquivos"}], "maiores": [{…vínculo, "usos"}], "removiveis": [{"vinculo_id",
+--   "arquivo_id", "nome", "formato", "tamanho", "documento_id", "documento_codigo", "documento_titulo",
+--   "documento_tipo", "revisao_id", "revisao", "status_revisao", "em_of", "obsoleta_em", "situacao"}],
+--   "removiveis_bytes"}
+
+POST /api/arquivos/espaco/remover   (ADMIN)
+{"vinculos": [41, 42], "motivo": "norma substituída pela revisão 2026"}
+-- Só revisão OBSOLETA fora de OF; tudo ou nada. Vigente/rascunho/em OF/já removido = 422;
+-- vínculo de outra empresa = 404; motivo com menos de 5 caracteres = 422.
+-- 200 {"removidos": 2, "liberado_bytes": 8912952}
+
+POST /api/quality/documentos
+{"codigo": "DES-1001", "titulo": "Suporte soldado", "tipo": "DESENHO",
+ "vinculos": [{"alvo": "ITEM", "item_code": "RN-01001"}, {"alvo": "ETAPA", "route_operation_id": 24},
+              {"alvo": "OPERACAO", "operation_id": 3}, {"alvo": "PLANO_INSPECAO", "inspection_plan_id": 7}],
+ "mostrar_no_posto": true, "imprimir_com_of": true, "exige_ciencia": false, "exige_vigente_para_of": true}
+-- tipo: IT|PROCEDIMENTO|FORMULARIO|PLANO_INSPECAO|ESPECIFICACAO|DESENHO|MODELO_3D|NORMA|FISPQ|
+--   CERTIFICADO|OUTRO. Distribuição omitida = padrão do tipo. PUT /{id}: mesmo corpo; "vinculos"
+--   omitido mantém os atuais (lista enviada substitui). item_code aceita o código comercial.
+
+GET /api/quality/documentos?item_code=RN-01001&etapa=24&operacao=3&plano=7&tipo=&busca=&todos=
+-- Traz "vigente" e "rascunho" completos, com "arquivos". "item" (código interno) também vale.
+
+PUT /api/quality/documentos/{id}/rascunho
+{"descricao_mudanca": "Furo de 12 mm", "conteudo": "1. Conferir...", "arquivo_ids": ["<uuid>", "<uuid>"]}
+-- arquivo_ids = lista completa da revisão (omitido mantém os atuais). Sem texto e sem arquivo = 422.
+
+GET /api/quality/documentos/revisoes/{rev}/arquivos/{arquivo}/download
+-- Só arquivo daquela revisão. Aceita Range; PDF/imagem/vídeo inline (?baixar=1 força download).

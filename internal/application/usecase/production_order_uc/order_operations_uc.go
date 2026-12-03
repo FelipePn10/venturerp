@@ -41,6 +41,13 @@ type OrderOperationsUseCase struct {
 	}
 	// Lotes calcula a amostragem do lote de inspeção de processo (opcional).
 	Lotes AmostragemDeProcesso
+	// Documentos exige a ciência dos documentos da OF antes de a etapa
+	// entrar em andamento (opcional).
+	Documentos cienciaDaEtapa
+}
+
+type cienciaDaEtapa interface {
+	ConferirInicioDaEtapa(ctx context.Context, etapa int64) error
 }
 
 // ExplodeRoute creates production_order_operations from a manufacturing route.
@@ -462,6 +469,13 @@ func (uc *OrderOperationsUseCase) AdvanceOperation(ctx context.Context, dto requ
 		}
 		if err := orderentity.ValidateOperationTransition(prior.Status, dto.Status, reason); err != nil {
 			return errorsuc.NewValidationError(err.Error())
+		}
+		// Ciência: quem vai executar a etapa confirma a leitura dos documentos
+		// que a pedem (revisão congelada na OF) antes de começar.
+		if dto.Status == "IN_PROGRESS" && uc.Documentos != nil {
+			if err := uc.Documentos.ConferirInicioDaEtapa(ctx, dto.OperationID); err != nil {
+				return err
+			}
 		}
 		if dto.Status == "IN_PROGRESS" || dto.Status == "SKIPPED" {
 			blocked, err := q.OperationPredecessorsPending(ctx, dto.OperationID)

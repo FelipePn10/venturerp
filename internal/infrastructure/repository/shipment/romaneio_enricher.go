@@ -142,7 +142,7 @@ func (a *RomaneioEnricherAdapter) GetItemDetails(ctx context.Context, code int64
 	return romaneioExport.RomaneioItem{
 		ItemCode:    code,
 		Codigo:      string(it.BusinessCode),
-		Description: it.PDM.DescriptionTechnique,
+		Description: it.Descricao(),
 		Cuidados:    strings.Join(cuidados, " — "),
 		Unit:        string(it.Warehouse.UnitOfMeasurement),
 	}, nil
