@@ -133,9 +133,16 @@ func TestRenomearItemAtualizaEstruturaOndeUsadoERomaneio(t *testing.T) {
 		t.Fatal("a empresa B alterou o item da A pelo código interno")
 	}
 
-	// A troca ficou no histórico do item, campo a campo.
+	// A descrição técnica gravada é a cópia do nome, nunca vazia: a VENT0210 e
+	// várias consultas leem só ela (regressão da v1.19.23).
+	var tecA string
+	if err := pool.QueryRow(bg, `SELECT pdm_description_technique FROM items WHERE code=$1`, filho).Scan(&tecA); err != nil || tecA != "Z" {
+		t.Fatalf("descrição técnica gravada: %v %q, quer a cópia do nome %q", err, tecA, "Z")
+	}
+
+	// A troca ficou no histórico do item, campo a campo: X→Y e Y→Z.
 	var trocas int
-	if err := pool.QueryRow(bg, `SELECT COUNT(*) FROM item_historico WHERE item_code=$1 AND campo='pdm_description_technique'`, filho).Scan(&trocas); err != nil || trocas != 1 {
+	if err := pool.QueryRow(bg, `SELECT COUNT(*) FROM item_historico WHERE item_code=$1 AND campo='pdm_description_technique'`, filho).Scan(&trocas); err != nil || trocas != 2 {
 		t.Fatalf("histórico da descrição técnica: %v trocas=%d", err, trocas)
 	}
 }

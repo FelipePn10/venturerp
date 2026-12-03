@@ -2,14 +2,15 @@ package entity
 
 import "strings"
 
-// A descrição técnica (PDM) só é gravada quando é DIFERENTE do nome: a gerada
-// pelo padrão descritivo do PDM ou a que o usuário digitou de propósito. Vazia
-// quer dizer "use o nome".
+// A descrição técnica (PDM) fica SEMPRE preenchida: a gerada pelo padrão
+// descritivo do PDM, a que o usuário digitou de propósito ou, sem nenhuma das
+// duas, uma cópia do nome.
 //
-// Antes, o cadastro gravava uma cópia do nome quando o campo vinha vazio
-// (a VENT0200 manda `descrição || nome`, a entrada pela nota manda o nome). A
-// estrutura, as buscas e o romaneio mostram a descrição técnica antes do nome,
-// então trocar o nome de X para Y deixava o "X" congelado em todo lugar.
+// A cópia do nome é o que a estrutura (VENT0210), as buscas, o romaneio, os
+// relatórios e dezenas de consultas leem — muitas sem cair para o nome quando
+// o campo está vazio. A v1.19.23 (migração 000513) chegou a gravar vazio para
+// dizer "use o nome", e a descrição sumiu da estrutura de produto: a correção
+// é manter a cópia, mas fazê-la acompanhar o nome quando ele é trocado.
 
 // Descricao é o texto com que o item aparece fora do cadastro (estrutura,
 // buscas, romaneio): a descrição técnica, ou o nome quando ela não existe. É a
@@ -22,25 +23,25 @@ func (i *Item) Descricao() string {
 	return strings.TrimSpace(i.Name)
 }
 
-// NormalizarDescricaoTecnica descarta a descrição técnica que é só cópia do
-// nome, para que ela acompanhe o nome quando ele mudar.
+// NormalizarDescricaoTecnica preenche a descrição técnica com o nome quando
+// ela vem vazia e faz a cópia do nome acompanhar o nome novo.
 //
 // nomeAnterior e descricaoAnterior são o que estava gravado antes da
-// alteração (vazios na criação). Cadastro antigo guarda a cópia: se a
-// descrição gravada era igual ao nome gravado e não foi alterada agora, ela
-// era cópia e segue o nome novo. A descrição gerada pelo padrão do PDM
-// (Signature preenchida) não é tocada aqui — quem a refaz é o PDM.
+// alteração (vazios na criação). A descrição gravada era cópia quando igual ao
+// nome gravado, ou vazia (cadastro deixado assim pela migração 000513); se ela
+// não foi alterada agora, segue o nome novo. Descrição própria (diferente do
+// nome) é preservada. A gerada pelo padrão do PDM (Signature preenchida) não é
+// tocada aqui — quem a refaz é o PDM.
 func (i *Item) NormalizarDescricaoTecnica(nomeAnterior, descricaoAnterior string) {
 	if i.PDM.Signature != nil {
 		return
 	}
+	nome := strings.TrimSpace(i.Name)
 	d := strings.TrimSpace(i.PDM.DescriptionTechnique)
 	anterior := strings.TrimSpace(descricaoAnterior)
-	if anterior != "" && anterior == strings.TrimSpace(nomeAnterior) && d == anterior {
-		d = ""
-	}
-	if d == strings.TrimSpace(i.Name) {
-		d = ""
+	eraCopia := anterior == "" || anterior == strings.TrimSpace(nomeAnterior)
+	if d == "" || (eraCopia && d == anterior) {
+		d = nome
 	}
 	i.PDM.DescriptionTechnique = d
 }
