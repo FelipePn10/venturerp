@@ -1559,6 +1559,7 @@ func (app *application) mount() chi.Router {
 
 	contaPagarParceladaHandler := handler.NewContaPagarParceladaHandler(&financial_uc.CreateContaPagarParceladaUseCase{Repo: fRepo, Auth: authService})
 	cpPorPlanoHandler := handler.NewContasPagarPorPlanoHandler(&financial_uc.ContasPagarPorPlanoUseCase{Repo: fRepo, Auth: authService})
+	financiamentoHandler := handler.NewFinanciamentoHandler(&financial_uc.FinanciamentoUseCase{Repo: fRepo, Financ: financialRepo.NewFinanciamentoRepositoryPG(app.db.Pool), Auth: authService})
 
 	// fiscal module
 	// Customers/SalesOrders completam o destinatário da nota (endereço exigido
@@ -3286,6 +3287,12 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/contas-pagar/{id}/cancel", financialHandler.CancelContaPagar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/contas-pagar/aging", financialHandler.GetAgingPagar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/contas-pagar/por-plano-contas", cpPorPlanoHandler.List)
+			// Contratos de financiamento/empréstimo: geram todos os títulos das parcelas de uma vez.
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/financiamentos/simular", financiamentoHandler.Simular)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/financiamentos", financiamentoHandler.Criar)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/financiamentos", financiamentoHandler.Listar)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/financiamentos/{id}", financiamentoHandler.Detalhar)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/financiamentos/{id}/cancelar", financiamentoHandler.Cancelar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/contas-receber/create", financialHandler.CreateContaReceber)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/contas-receber/list", financialHandler.ListContasReceber)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/contas-receber/{id}", financialHandler.GetContaReceber)
