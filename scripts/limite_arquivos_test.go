@@ -91,7 +91,7 @@ exec /usr/bin/docker exec -i ` + conteiner + ` "${out[0]}" -U ` + usuario + ` "$
 		t.Fatalf("empresa inexistente: %v\n%s", err, out)
 	}
 	if out, err = rodarLimite(t, docker, base, empresa, "--padrao", "--responsavel", "Felipe (VentureERP)"); err != nil ||
-		!strings.Contains(out, "cota_bytes=5368709120 tamanho_maximo=524288000 alterado_por=padrão") {
+		!strings.Contains(out, "cota_bytes=2147483648 tamanho_maximo=524288000 alterado_por=padrão") {
 		t.Fatalf("padrão: %v\n%s", err, out)
 	}
 }

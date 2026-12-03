@@ -34,7 +34,7 @@ controlada.
     (grava `alterado_por` e `observacao`, `updated_by` nulo). A API só lê:
     `GET /parametros` (ADMIN e USER); não existe `PUT`. O banco confere as faixas
     (`arquivo_parametros_faixas`) e exige autor (`arquivo_parametros_autor`).
-  - **Padrões e faixas:** sem linha em `arquivo_parametros` vale o padrão, 5 GB de
+  - **Padrões e faixas:** sem linha em `arquivo_parametros` vale o padrão, 2 GB de
     cota e 500 MB por arquivo, e a resposta vem com `personalizado: false`. A cota
     aceita de 100 MB a 10 TB, o arquivo de 1 MB a 4 GB, e o arquivo não pode
     passar da cota.
