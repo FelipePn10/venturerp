@@ -40,13 +40,17 @@ func (v variaveisFixas) GetMaskAnswersWithNames(context.Context, int64, string) 
 // componentes de todas as variantes), não olhava vigência (componente vencido
 // entrava) e usava a quantidade fixa em vez da fórmula da configuração.
 func TestCriarOFRespeitaMascaraVigenciaEFormula(t *testing.T) {
-	d := func(s string) *time.Time { v, _ := time.Parse("2006-01-02", s); return &v }
+	// Datas relativas a hoje: a OF com início no passado começa hoje, então
+	// datas fixas viravam bomba-relógio (o "ainda não vale" de 01/12/2026
+	// passou a valer nesse dia e o teste reprovou sem mudança de código).
+	hoje := time.Now().UTC().Truncate(24 * time.Hour)
+	d := func(dias int) *time.Time { v := hoje.AddDate(0, 0, dias); return &v }
 	formula := "COMPRIMENTO/1000"
 	estrutura := &estruturaPorMascara{filhos: []*structentity.ItemStructure{
-		{ChildCode: 20, Quantity: decimal.NewFromFloat(1)},                             // vigente
-		{ChildCode: 30, Quantity: decimal.NewFromFloat(1), EndDate: d("2026-08-12")},   // vencido
-		{ChildCode: 40, Quantity: decimal.NewFromFloat(1), StartDate: d("2026-12-01")}, // ainda não vale
-		{ChildCode: 50, Quantity: decimal.NewFromFloat(9), QuantityFormula: &formula},  // paramétrico
+		{ChildCode: 20, Quantity: decimal.NewFromFloat(1)},                            // vigente
+		{ChildCode: 30, Quantity: decimal.NewFromFloat(1), EndDate: d(-30)},           // vencido
+		{ChildCode: 40, Quantity: decimal.NewFromFloat(1), StartDate: d(60)},          // ainda não vale
+		{ChildCode: 50, Quantity: decimal.NewFromFloat(9), QuantityFormula: &formula}, // paramétrico
 	}}
 	repo := &fakePORepo{automatic: map[int64]int64{}}
 	uc := CreateProductionOrderUseCase{
@@ -54,7 +58,7 @@ func TestCriarOFRespeitaMascaraVigenciaEFormula(t *testing.T) {
 		MaskVars: variaveisFixas{"COMPRIMENTO": decimal.NewFromFloat(2000)},
 		Items:    &fakeOrderItems{item: &itementity.Item{Code: 10, BusinessCode: "MOVEL-10"}},
 	}
-	inicio := "2026-09-15"
+	inicio := d(10).Format("2006-01-02")
 	if _, err := uc.Execute(context.Background(), request.CreateProductionOrderDTO{
 		ItemCode: "MOVEL-10", Mask: "2000#600", PlannedQty: decimal.RequireFromString("5"), StartDate: &inicio, CreatedBy: uuid.New(),
 	}); err != nil {
