@@ -258,7 +258,9 @@ Se preciso de 200 assentos, tenho 30 em estoque e já tenho uma ordem de fabrica
 
 Se a necessidade líquida for negativa (tenho mais do que preciso), o MRP não sugere nenhuma ordem.
 
-O estoque disponível é o saldo menos as reservas e o estoque de segurança — mas a
+O estoque disponível é o saldo menos as reservas (o estoque de segurança **não** sai
+daqui: ele já entra como demanda `SAFETY_STOCK`, e descontar dos dois lados contava
+a segurança duas vezes) — e a
 **reserva feita para o próprio pedido de venda não sai**: o pedido já entra como
 demanda, e descontar os dois contava o pedido duas vezes
 (`StockSnapshot.DisponivelParaNecessidade`). Vale só para a reserva do pedido que
@@ -337,7 +339,9 @@ O cadastro central de tudo que a empresa produz, compra ou vende. Cada item tem 
 | **Tipo** (FABRICADO / COMPRADO / DE_TERCEIRO) | Define que tipo de ordem o MRP vai sugerir |
 | **Tipo MRP** (NORMAL_MRP / PROJETO) | NORMAL_MRP entra no cálculo automático; PROJETO é planejado separadamente |
 | **LLC** | Em que nível da estrutura esse item está (calculado automaticamente) |
-| **Estoque mínimo** | Adicionado à demanda como segurança |
+| **Estoque de segurança** (Planejamento, `planning_safety_stock`) | Vira demanda `SAFETY_STOCK` do item, mesmo sem saldo e mesmo num plano sem outra demanda; o fabricado entra como raiz da árvore |
+| **Estoque mínimo** (aba Estoque, `warehouse_minimum_stock`) | Mínimo do modo mínimo-máximo (sem ele, vale o estoque de segurança) |
+| **Aceita quantidade fracionada** | Desmarcado: toda sugestão (MRP, MPS, mínimo-máximo, ponto de pedido) é arredondada para cima ao inteiro, e o lote máximo parte em inteiros |
 | **Tipo de estrutura** (INDUSTRIAL / COMERCIAL) | Apenas INDUSTRIAL entra no cálculo de produção |
 
 ---
@@ -380,9 +384,27 @@ Uma fotografia do estoque no momento em que o MRP é executado. Contém:
 - **Item** e **armazém**
 - **Quantidade disponível**
 - **Quantidade reservada** (já comprometida com outras ordens)
-- **Estoque de segurança** (mínimo obrigatório)
+- **Estoque de segurança** e **estoque mínimo** — lidos do **cadastro do item**
+  (`items.planning_safety_stock` e `items.warehouse_minimum_stock`). O campo
+  `stock_balances.safety_stock` nenhuma tela grava; só vale quando o cadastro não
+  informa.
 
-O estoque líquido disponível = Quantidade disponível − Quantidade reservada − Estoque de segurança.
+`ListAllStockSnapshots` parte do saldo e **inclui o item sem nenhuma linha de saldo**
+quando ele tem segurança, mínimo ou ponto de pedido no cadastro (quantidade 0):
+matéria-prima que nunca teve entrada também é reposta. Item desligado no MRP,
+protótipo, sucata e item de processo não entram.
+
+O estoque líquido disponível = Quantidade disponível − Quantidade reservada (a
+segurança entra como demanda).
+
+Falha ao ler saldo, estrutura ou regras configuradas encerra o cálculo com
+**ERRO** (`load_stock`, `load_bom`, `load_rules`): seguir com o mapa vazio
+compraria tudo de novo e terminaria "Concluído".
+
+Mínimo-máximo e ponto de pedido aplicam lote mínimo, lote múltiplo e quantidade
+inteira do item, sugerem **FABRICACAO** para item fabricado (era sempre COMPRA) e
+leem o suprimento firme de todos os itens repostos (antes só dos itens com
+demanda, e o pedido de compra em aberto era ignorado).
 
 ---
 
@@ -926,7 +948,7 @@ estoque projetado e, quando aplicável, estoque atual.
 As mensagens comparam cada **ordem planejada firme** com a necessidade que ela
 de fato cobre (pegging), não com a primeira necessidade do item:
 
-1. O estoque disponível antes do cálculo (saldo − reservado − segurança) cobre
+1. O estoque disponível antes do cálculo (saldo − reservado) cobre
    as primeiras necessidades brutas, em ordem de data.
 2. As ordens firmes, em ordem de chegada, cobrem as necessidades seguintes. A
    data da necessidade que a ordem cobre é a data **sugerida**.

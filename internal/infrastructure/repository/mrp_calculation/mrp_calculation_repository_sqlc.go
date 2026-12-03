@@ -701,19 +701,43 @@ func (r *MRPCalculationRepositorySQLC) ListAllStockSnapshots(
 			  FROM stock_lot_balances b
 			 WHERE b.enterprise_id = $1 AND b.quantity > 0 AND `+stockrepo.LoteForaDoDisponivelSQL+` AND `+saldoPlanejavel+`
 			 GROUP BY b.item_code
+		),
+		saldo AS (
+			SELECT b.item_code,
+			       COALESCE(SUM(b.quantity), 0)     AS quantity,
+			       COALESCE(SUM(b.reserved_qty), 0) AS reserved_qty,
+			       COALESCE(SUM(b.safety_stock), 0) AS safety_stock
+			  FROM stock_balances b
+			 WHERE b.enterprise_id = $1 AND `+saldoPlanejavel+`
+			 GROUP BY b.item_code
+		),
+		-- Item com reposição configurada no cadastro entra mesmo sem nenhuma
+		-- linha de saldo: o item que nunca teve entrada é justamente o que mais
+		-- precisa de sugestão (as matérias-primas novas).
+		reposicao AS (
+			SELECT i.code AS item_code,
+			       COALESCE(i.planning_safety_stock, 0)::numeric   AS seguranca,
+			       COALESCE(i.warehouse_minimum_stock, 0)::numeric AS minimo
+			  FROM items i
+			 WHERE i.enterprise_id = $1 AND i.planning_active
+			   AND NOT i.is_prototype AND NOT i.is_scrap AND NOT i.is_process_item
+			   AND (COALESCE(i.planning_safety_stock, 0) > 0 OR COALESCE(i.warehouse_minimum_stock, 0) > 0
+			        OR (i.planning_reorder_point IS NOT NULL AND jsonb_typeof(i.planning_reorder_point) = 'object'))
 		)
 		SELECT
-			b.item_code,
-			COALESCE(SUM(b.quantity), 0) - COALESCE(MAX(rt.qtd), 0) AS quantity,
-			COALESCE(SUM(b.reserved_qty), 0)  AS reserved_qty,
-			COALESCE(MAX(v.qtd), 0) + COALESCE(MAX(c.qtd), 0) AS sales_reserved_qty,
-			COALESCE(SUM(b.safety_stock), 0)  AS safety_stock
-		FROM stock_balances b
-		LEFT JOIN venda v ON v.item_code = b.item_code
-		LEFT JOIN componente c ON c.item_code = b.item_code
-		LEFT JOIN retido rt ON rt.item_code = b.item_code
-		WHERE b.enterprise_id = $1 AND `+saldoPlanejavel+`
-		GROUP BY b.item_code
+			COALESCE(s.item_code, r.item_code) AS item_code,
+			COALESCE(s.quantity, 0) - COALESCE(rt.qtd, 0) AS quantity,
+			COALESCE(s.reserved_qty, 0) AS reserved_qty,
+			COALESCE(v.qtd, 0) + COALESCE(c.qtd, 0) AS sales_reserved_qty,
+			-- O estoque de segurança é o do cadastro (VENT0200); o do saldo só
+			-- quando o cadastro não informa.
+			CASE WHEN COALESCE(r.seguranca, 0) > 0 THEN r.seguranca ELSE COALESCE(s.safety_stock, 0) END AS safety_stock,
+			COALESCE(r.minimo, 0) AS minimum_stock
+		FROM saldo s
+		FULL JOIN reposicao r ON r.item_code = s.item_code
+		LEFT JOIN venda v ON v.item_code = COALESCE(s.item_code, r.item_code)
+		LEFT JOIN componente c ON c.item_code = COALESCE(s.item_code, r.item_code)
+		LEFT JOIN retido rt ON rt.item_code = COALESCE(s.item_code, r.item_code)
 	`, enterpriseID)
 	if err != nil {
 		return nil, fmt.Errorf("loading stock balances for MRP: %w", err)
@@ -723,8 +747,8 @@ func (r *MRPCalculationRepositorySQLC) ListAllStockSnapshots(
 	m := make(map[int64]*entity.StockSnapshot)
 	for rows.Next() {
 		var itemCode int64
-		var qty, reservedQty, salesReserved, safetyStock decimal.Decimal
-		if err := rows.Scan(&itemCode, &qty, &reservedQty, &salesReserved, &safetyStock); err != nil {
+		var qty, reservedQty, salesReserved, safetyStock, minimumStock decimal.Decimal
+		if err := rows.Scan(&itemCode, &qty, &reservedQty, &salesReserved, &safetyStock, &minimumStock); err != nil {
 			return nil, fmt.Errorf("scanning stock balance: %w", err)
 		}
 		m[itemCode] = &entity.StockSnapshot{
@@ -733,6 +757,7 @@ func (r *MRPCalculationRepositorySQLC) ListAllStockSnapshots(
 			ReservedQty:      reservedQty,
 			SalesReservedQty: salesReserved,
 			SafetyStock:      safetyStock,
+			MinimumStock:     minimumStock,
 		}
 	}
 	if err := rows.Err(); err != nil {

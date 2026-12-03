@@ -321,6 +321,8 @@ func (r *Repository) Explosion(ctx context.Context, itemCode int64, quantity dec
 	return result, rows.Err()
 }
 
+// ReorderPoint: o estoque de segurança é o do cadastro do item (VENT0200), o
+// mesmo que o MRP e a cobertura usam; o campo do saldo só sem ele.
 func (r *Repository) ReorderPoint(ctx context.Context, filter mrp_report_uc.Filter) ([]mrp_report_uc.ReportRow, error) {
 	enterpriseID, err := tenant.ID(ctx)
 	if err != nil {
@@ -335,7 +337,7 @@ func (r *Repository) ReorderPoint(ctx context.Context, filter mrp_report_uc.Filt
 		FROM sales_needs needs JOIN item_structures structure ON structure.parent_code=needs.item_code AND structure.is_active AND NOT structure.customer_supplied WHERE NOT structure.child_code=ANY(needs.path)
 	)
 	SELECT balance.item_code,COALESCE(SUM(CASE WHEN $8 THEN `+saldoDaLinha+` ELSE balance.quantity END),0),
-		COALESCE(MAX(balance.safety_stock),0),COALESCE(MAX(balance.maximum_stock),0),COALESCE(avg.avg_monthly_consumption,0),
+		COALESCE(NULLIF(MAX(item.planning_safety_stock),0)::numeric,MAX(balance.safety_stock),0),COALESCE(MAX(balance.maximum_stock),0),COALESCE(avg.avg_monthly_consumption,0),
 		COALESCE((SELECT SUM(material.quantity-material.attended_quantity) FROM production_order_materials material JOIN production_orders production ON production.id=material.production_order_id WHERE material.enterprise_id=$1 AND material.item_code=balance.item_code AND material.material_kind='DEMAND' AND production.status IN ('OPEN','IN_PROGRESS') AND ($9::date IS NULL OR production.end_date >= $9) AND ($10::date IS NULL OR production.end_date <= $10)),0)
 		+COALESCE((SELECT SUM(need.quantity) FROM sales_needs need WHERE need.item_code=balance.item_code),0),
 		COALESCE((SELECT SUM(line.requested_qty-line.received_qty-line.cancelled_qty) FROM purchase_order_items line JOIN purchase_orders header ON header.code=line.purchase_order_code JOIN enterprise company ON company.code=header.enterprise_code WHERE company.id=$1 AND line.item_code=balance.item_code AND line.status IN ('OPEN','PARTIAL') AND line.is_active AND ($9::date IS NULL OR line.delivery_date >= $9) AND ($10::date IS NULL OR line.delivery_date <= $10)),0)
