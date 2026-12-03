@@ -46,6 +46,8 @@ scripts/*
 !scripts/self-update.sh
 !scripts/test-self-update.sh
 !scripts/self_update_test.go
+!scripts/backup_arquivos_test.go
+!scripts/limite_arquivos_test.go
 # Modo simulação: agente do host e saneamento da cópia (sem segredo — tudo vem
 # do update.env da VPS).
 !scripts/refresh-training.sh
