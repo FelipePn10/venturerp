@@ -6,6 +6,12 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.26] — 2026-12-03
+
+- fix(mrp): estoque de segurança e mínimo do cadastro do item, quantidade inteira e falhas de leitura (`6c9531ce`)
+- feat(financeiro): financiamentos e empréstimos (VFIN0220) com todas as parcelas no Contas a Pagar (`3a84b4bd`)
+- fix(fiscal): entrada de NF-e fecha com a nota (base reduzida, CFOP 5101, CFOP manual, aviso DF-e) (`d7df028f`)
+
 ## [v1.19.25] — 2026-12-03
 
 - fix(item): descrição técnica volta a ficar sempre preenchida (`b870870e`)
