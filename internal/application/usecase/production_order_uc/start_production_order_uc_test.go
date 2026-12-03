@@ -108,3 +108,35 @@ func TestIniciarOFJaIniciadaExplicaASituacao(t *testing.T) {
 		t.Fatal("não deveria tentar iniciar")
 	}
 }
+
+type docsDaLiberacao struct {
+	recusa    error
+	congelada bool
+}
+
+func (d *docsDaLiberacao) ConferirLiberacao(context.Context, int64) error { return d.recusa }
+func (d *docsDaLiberacao) Congelar(context.Context, int64) error {
+	d.congelada = true
+	return nil
+}
+
+// Documento sem revisão vigente (exigida) recusa o início sem tocar na OF;
+// com tudo em ordem, congela antes de iniciar.
+func TestInicioDaOFConfereECongelaOsDocumentos(t *testing.T) {
+	repo := &inicioRepo{modo: entity.ConferenciaInicioNao}
+	docs := &docsDaLiberacao{recusa: domainerr.NewValidation("sem revisão vigente em DES-1")}
+	uc := &StartProductionOrderUseCase{Repo: repo, Auth: scannerAuth{}, Documentos: docs}
+	if _, err := uc.Execute(context.Background(), request.StartProductionOrderDTO{ID: 5}); err == nil || !strings.Contains(err.Error(), "DES-1") {
+		t.Fatalf("erro = %v", err)
+	}
+	if repo.iniciada || docs.congelada {
+		t.Fatal("OF iniciada ou documentos congelados apesar da recusa")
+	}
+	docs.recusa = nil
+	if _, err := uc.Execute(context.Background(), request.StartProductionOrderDTO{ID: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if !repo.iniciada || !docs.congelada {
+		t.Fatalf("iniciada=%v congelada=%v", repo.iniciada, docs.congelada)
+	}
+}

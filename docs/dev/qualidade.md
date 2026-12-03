@@ -355,14 +355,18 @@ inspecionado no material vendido:
 
 ### Documentos controlados (VINS0800, `/api/quality/documentos`)
 
-Tipos de documento: IT, procedimento, formulário, plano de inspeção,
-especificação e outro, opcionalmente ligados a um item ou operação. O desenho de
-engenharia continua no cadastro de desenhos (`/api/drawings`), que já tem
-revisões.
+Tipos: IT, procedimento, formulário, plano de inspeção, especificação, desenho,
+modelo 3D, norma, FISPQ, certificado e outro. Desde as migrações 000515/000516
+o documento tem **vários arquivos por revisão** (serviço de arquivos, envio em
+partes), **vínculos** a item, etapa, operação e plano de inspeção, parâmetros de
+**distribuição** (posto, OF impressa, ciência, revisão vigente para liberar) e é
+**congelado na OF** na liberação. Detalhes em `documentos-e-anexos.md`. O
+cadastro de desenhos (`/api/drawings`) continua existindo à parte.
 
 **Revisão:** RASCUNHO → VIGENTE → OBSOLETA.
 - Há um rascunho e uma vigente por documento, garantido por índices únicos.
-- O rascunho leva texto e/ou arquivo (até 10 MB, em base64 no JSON).
+- O rascunho leva texto e/ou arquivos (`arquivo_ids`, enviados antes por `/api/arquivos`;
+  o arquivo único legado em base64 continua legível).
 - **Aprovar** (`POST /{id}/aprovar`, permissão APROVAR): torna o rascunho
   vigente e a vigente anterior obsoleta, na mesma transação.
 - **Segregação:** quem elaborou não aprova (regra no domínio e CHECK no banco).

@@ -6,6 +6,45 @@ pipeline de release.
 
 ## Unreleased
 
+### Novidades
+- feat(documentos): arquivos de verdade no item, na etapa do roteiro e no plano de inspeção — desenho 2D/3D,
+  modelo STEP/IGES/STL, PDF de instrução, imagem e vídeo, em documento controlado com revisões (quem elabora não
+  aprova; revisão aprovada não muda). Envio em partes retomável (queda no meio continua de onde parou), conteúdo
+  conferido pela assinatura (executável renomeado é recusado), guardado em disco por sha256 sem custo novo, com
+  cota por empresa. Visualizador embutido de PDF, imagem, vídeo, STL/OBJ/GLB, STEP/IGES e DXF. Migrações
+  000514–000516.
+- feat(OF): a OF congela na liberação a revisão vigente dos documentos (do item, das etapas e dos planos);
+  desenho sem revisão vigente bloqueia a liberação; a etapa que exige ciência só inicia depois da leitura do
+  operador (também pelo leitor do chão); revisão nova vira aviso até o PCP atualizar a OF com motivo (histórico);
+  a OF impressa lista os documentos e anexa as folhas carimbadas "CÓPIA CONTROLADA". Aba Documentos na VPRO0900,
+  na VENT0200, na etapa da VENT0202 e no plano de inspeção; VINS0800 com distribuição, vínculos e vários arquivos.
+- feat(arquivos): VADM0300 — Espaço para Arquivos. Mostra o uso da empresa (conteúdo distinto mais reservas de
+  envio) contra a cota, com duas roscas (por situação e por tipo de documento), "o que mais ocupa" e
+  "liberar espaço". Os limites (cota 100 MB a 10 TB, padrão 5 GB; arquivo 1 MB a 4 GB, padrão 500 MB) são da
+  VentureERP: na tela são só leitura e mudam por `deploy/production/limite-arquivos.sh` (com responsável; o
+  banco confere faixas e autor). Liberar espaço (ADMIN, com motivo): só sai o conteúdo de revisão OBSOLETA que
+  nenhuma OF usa e que não está em outra revisão viva — vigente, rascunho e revisão em OF são recusados também
+  pelo banco (gatilho). A revisão fica no histórico com "conteúdo removido em … por … motivo" (VINS0800) e o
+  arquivo deixa de abrir. Migração 517.
+  Reserva do disco: seja qual for a cota, o servidor recusa envio (na abertura e em cada parte) quando sobraria
+  menos que o maior entre 10% do disco e 2 GB — protege o banco e as outras empresas do mesmo servidor.
+- infra(backup): os arquivos enviados entram no backup diário — snapshot por empresa com `rsync --link-dest` (só
+  o arquivo novo ocupa espaço), sha256 conferido, mesma retenção do banco e alerta de disco
+  (`deploy/production/backup-arquivos.sh`, chamado por `backup-databases.sh`), restauração com
+  `restore-arquivos.sh` (repor ou espelhar). `compose.yml` monta uma pasta por empresa e os scripts de provisionamento
+  a criam com dono 10001.
+
+### Correções
+- fix(item): trocar o nome do item passa a refletir na estrutura, no onde-usado, nas buscas e no romaneio. A
+  descrição técnica guardava uma cópia do nome (gravada quando o campo vinha vazio) e era mostrada antes dele;
+  agora ela só é gravada quando difere do nome, e a migração 000513 saneia os cadastros antigos (inclusive os
+  já renomeados, pelo histórico do item). O alerta de item configurado e o romaneio usam o nome como reserva.
+- feat(item): travas da troca de nome — item em uso não vira outro produto (palavras ou medidas do nome atual
+  trocadas), nome repetido de outro item ativo da empresa e NF de saída em andamento bloqueiam; a troca segura de
+  item em uso exige motivo, gravado no histórico. A VENT0200 pede o motivo no aviso de impacto, não grava mais a
+  cópia do nome na descrição técnica e mostra como o item aparece na estrutura e nas buscas.
+- test(OF): teste de vigência da lista de materiais com datas relativas a hoje (reprovava desde 01/12/2026).
+
 ## [v1.19.22] — 2026-11-25
 
 - feat(estrutura): validações completas de indicadores, vigência, histórico e herança de máscara (`49e3648b`)

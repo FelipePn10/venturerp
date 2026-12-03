@@ -34,6 +34,9 @@ type FichaImpressa struct {
 	Empresa EmpresaDaFicha
 	// EmitidaPor: quem imprimiu (vai no rodapé e no campo do PCP).
 	EmitidaPor string
+	// Documentos controlados da OF e o que vai impresso junto.
+	Documentos []DocumentoDaFicha
+	Anexos     []AnexoDaFicha
 }
 
 type nomeDoUsuario interface {
@@ -46,6 +49,8 @@ type FichaDaOrdemUseCase struct {
 	Repo  LeitorDaFicha
 	Marca LeitorDaMarca
 	Auth  ports.AuthService
+	// Documentos: os documentos controlados da OF (opcional).
+	Documentos documentosDaFicha
 }
 
 func (uc *FichaDaOrdemUseCase) Execute(ctx context.Context, id int64) (*FichaImpressa, error) {
@@ -69,6 +74,11 @@ func (uc *FichaDaOrdemUseCase) Execute(ctx context.Context, id int64) (*FichaImp
 				return nil, err
 			}
 			out.EmitidaPor = nome
+		}
+	}
+	if uc.Documentos != nil {
+		if out.Documentos, out.Anexos, err = documentosParaImpressao(ctx, uc.Documentos, id); err != nil {
+			return nil, err
 		}
 	}
 	if uc.Marca != nil {

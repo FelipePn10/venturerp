@@ -44,6 +44,9 @@ type Config struct {
 	// SimulationDir: a fila do pedido de cópia para o treino (modo simulação),
 	// uma por empresa e gravável pela API. Vazio desliga o recurso.
 	SimulationDir string `mapstructure:"SIMULATION_DIR"`
+	// ArquivosDir: onde ficam os arquivos enviados (desenhos, modelos 3D,
+	// instruções). Vazio desliga o envio de arquivos.
+	ArquivosDir string `mapstructure:"ARQUIVOS_DIR"`
 	// Integrações externas (docs/dev/integracoes-provedores.md). Vazio = desligada.
 	InterClientID        string `mapstructure:"INTER_CLIENT_ID"`
 	InterClientSecret    string `mapstructure:"INTER_CLIENT_SECRET"`
@@ -99,7 +102,7 @@ func Load() (*Config, error) {
 		"TRUSTED_PROXY_CIDRS",
 		"METRICS_ENABLED", "METRICS_TOKEN", "SHUTDOWN_TIMEOUT_SEC",
 		"OTEL_SERVICE_NAME", "OTEL_SERVICE_NAMESPACE",
-		"SYSTEM_UPDATE_DIR", "BACKEND_RELEASE_URL", "SIMULATION_DIR",
+		"SYSTEM_UPDATE_DIR", "BACKEND_RELEASE_URL", "SIMULATION_DIR", "ARQUIVOS_DIR",
 		"INTER_CLIENT_ID", "INTER_CLIENT_SECRET", "INTER_CERT_FILE", "INTER_KEY_FILE", "INTER_CONTA_CORRENTE", "INTER_SANDBOX",
 		"INTER_CONTA_BANCARIA_ID", "INTER_WEBHOOK_TOKEN", "INTER_EMPRESA_ID",
 		"WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_TEMPLATE", "WHATSAPP_TEMPLATE_LANG",

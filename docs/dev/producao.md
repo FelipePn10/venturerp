@@ -42,6 +42,12 @@ em [`visao-geral.md`](visao-geral.md) §5.1.
 > ambos atualizam saldo/custo. Ver `production_order_uc/add_consumption_uc.go` e
 > `complete_production_order_uc.go`.
 
+> 📎 **Documentos da OF:** na liberação a OF congela a revisão vigente dos documentos
+> (desenho, modelo 3D, IT) do item, das etapas e dos planos de inspeção; a etapa que
+> exige ciência só inicia depois da leitura do operador; revisão nova vira aviso até o
+> PCP atualizar com motivo; a OF impressa leva as folhas carimbadas. Ver
+> `documentos-e-anexos.md` §3.
+
 ---
 
 ## 2. Operações da OF
