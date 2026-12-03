@@ -1272,6 +1272,29 @@ cálculo do item e do ICMS/IPI, alíquota de IPI pela tabela NCM, alíquota
 interestadual de ICMS (4% para importados — origem 1/2/3/8), NCM da nota × do
 cadastro, item sem a linha do pedido citado (`PEDIDO`/`PEDIDO_ITEM`, bloqueiam),
 preço e quantidade × pedido e totais da nota. Só as de nível `IMPEDE` bloqueiam.
+Aviso (não bloqueia) quando a soma do valor contábil dos itens difere do `vNF`
+em mais de R$ 0,05.
+
+**Valor contábil do item (XML).** `vProd − vDesc − vICMSDeson (se indDeduzDeson=1)
++ vST + vFCPST + vFrete + vSeg + vOutro + vII + vIPI + vIPIDevol` — a mesma
+composição do `vNF` da NF-e. O parser lê também `pRedBC`, `vFCP`, `vFCPST`,
+`vICMSDeson`/`indDeduzDeson`, `II.vII` e `impostoDevol.IPI.vIPIDevol`.
+
+**CFOP de entrada informado na conferência.** Aceita 1xxx–3xxx (entrada) e
+5xxx–7xxx (saída, como está impresso na nota). O CFOP de saída é convertido
+(`entrada.CFOPEntrada`: 5→1, 6→2, 7→3); digitar o próprio CFOP do item na nota
+volta ao cálculo automático (que considera a finalidade: 1556/2556 uso e
+consumo, 1551 ativo); campo vazio também. Outros dígitos iniciais são recusados.
+O CFOP informado fica marcado (`fiscal_entry_items.cfop_entrada_manual`,
+migração 000520) e a preparação da nota não o recalcula — antes, a gravação
+seguinte da conferência ou a resolução de unidade devolvia o CFOP automático.
+
+**Lançamento manual — base do ICMS.** Cada item envia `base_icms` (padrão: valor
+total do item). Com base reduzida, o ICMS é `base × alíquota`: 18% sobre
+10.094,22 = 1.816,96, não 18% sobre 14.664,00. A base pode passar do valor do
+item (frete, despesas e IPI na compra para uso/consumo); base negativa ou ICMS
+maior que a base são recusados. As duplicatas podem ir com
+vencimento e valor livres (`parcelas[]`), copiadas da nota.
 
 ### Contabilização automática
 
@@ -1463,7 +1486,11 @@ token da Focus e o CNPJ na configuração fiscal.
 
 - `GET /api/fiscal/recebidas/status` — `{automatico, sincronizado_em,
   ultima_tentativa, ultimo_erro, prazo_proximo, prazo_vencido,
-  intervalo_minutos, alerta_prazo_dias}`.
+  intervalo_minutos, alerta_prazo_dias, ambiente, aviso}`. `ambiente` vem de
+  `fiscal_configs.focus_nfe_ambiente`; `aviso` só aparece em `homologacao`: a
+  SEFAZ de homologação não distribui notas reais (a Focus responde `200 []`) e o
+  token de homologação é recusado em produção (`401`). Lista vazia em
+  homologação é configuração, não falha da sincronização.
 - `PUT /api/fiscal/recebidas/automatico` (ADMIN) — `{"ativo": true}` liga a
   sincronização automática da empresa (`fiscal_configs.dfe_sync_automatico`).
 
@@ -1894,6 +1921,35 @@ boleto que o banco paga inteiro —, e o rateio diz para onde vai cada parte.
 - `GET /api/financial/contas-pagar/por-plano-contas?start_date&end_date&date_field&status&fornecedor_id`
   agrupa por plano/centro de custo: `qtd_titulos`, `valor_total`, `valor_pago`
   (proporcional ao pagamento do título), `valor_aberto`, `valor_vencido`.
+
+### Financiamentos e empréstimos (migração 000519, tela VFIN0220)
+
+Contrato (`financiamentos`) com cronograma (`financiamento_parcelas`); cada
+parcela gera um título em `contas_pagar` (`tipo_documento = 'FINANCIAMENTO'`,
+documento `<contrato> k/N`, `parcela_pai_id` = 1º título) na mesma transação.
+
+- `POST /api/financial/financiamentos/simular` — calcula sem gravar.
+- `POST /api/financial/financiamentos` — grava contrato, parcelas e títulos.
+- `GET /api/financial/financiamentos?status=&busca=` e `GET .../{id}` — com a
+  situação de cada título (pago, em aberto, cancelado), saldo devedor e próximo
+  vencimento.
+- `POST /api/financial/financiamentos/{id}/cancelar` — cancela os títulos em
+  aberto sem baixa e sem adiantamento abatido; o contrato fica `QUITADO` se alguma parcela foi paga, senão
+  `CANCELADO`.
+
+Sistemas: `PRICE` (PMT = P·i·(1+i)^n / ((1+i)^n − 1)), `SAC`, `PARCELA_FIXA`
+(taxa implícita por bisseção quando há valor financiado; o float serve só à busca
+da taxa, arredondada a 8 casas — valores em `decimal`) e `SEM_JUROS`. Price e
+parcela fixa: o saldo segue a conta exata e o principal de cada mês é a
+diferença dos saldos arredondados, então toda parcela tem o mesmo valor e o
+principal soma o financiado. SAC e sem juros: amortização truncada no centavo,
+a última leva a diferença. Recusa taxa acima de 100% a.m., valor acima de
+NUMERIC(15,2) e parcela de R$ 0,00. Vencimento mensal no mesmo dia, limitado ao último dia do
+mês. Até 600 parcelas. Principal e juros vão para planos distintos no rateio do
+título quando `plano_contas_juros_id` é informado. Número do contrato único por
+empresa entre os não cancelados. Isolamento: FK composta (empresa, id) e
+`instalar_conferencia_de_empresa()`; fornecedor, conta bancária e planos são
+conferidos na empresa do contexto.
 
 ---
 

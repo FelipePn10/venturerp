@@ -191,6 +191,19 @@ func TestConferirNotaManual(t *testing.T) {
 	if err := conferirNotaManual(st, emissao, entrada, "PR", agora); err != nil {
 		t.Fatalf("nota com ICMS-ST e outras despesas fecha: %v", err)
 	}
+	// Base reduzida (o caso da Usimac) e base acima do item (frete e IPI na
+	// base) são notas corretas.
+	reduzida := manualBoa()
+	reduzida.Itens[0].BaseICMS = decimal.RequireFromString("66.67")
+	reduzida.Itens[0].AliqICMS = decimal.RequireFromString("0.18")
+	if err := conferirNotaManual(reduzida, emissao, entrada, "PR", agora); err != nil {
+		t.Fatalf("base reduzida: %v", err)
+	}
+	maior := manualBoa()
+	maior.Itens[0].BaseICMS = decimal.NewFromInt(115)
+	if err := conferirNotaManual(maior, emissao, entrada, "PR", agora); err != nil {
+		t.Fatalf("base com frete e IPI: %v", err)
+	}
 	chaveBoa := validation.MontarChaveNFe("41", "2610", cnpjEmitenteTeste, 1, 555, 1)
 	comChave := manualBoa()
 	comChave.ChaveAcesso = &chaveBoa
@@ -226,6 +239,8 @@ func TestConferirNotaManual(t *testing.T) {
 		{"ICMS do cabeçalho", func(d *request.CreateFiscalEntryDTO) { d.ValorICMS = decimal.NewFromFloat(20) }},
 		{"total digitado errado", func(d *request.CreateFiscalEntryDTO) { d.ValorTotal = decimal.NewFromFloat(200) }},
 		{"ST negativo", func(d *request.CreateFiscalEntryDTO) { d.ValorICMSST = decimal.NewFromInt(-1) }},
+		{"base negativa", func(d *request.CreateFiscalEntryDTO) { d.Itens[0].BaseICMS = decimal.NewFromInt(-1) }},
+		{"ICMS maior que a base", func(d *request.CreateFiscalEntryDTO) { d.Itens[0].BaseICMS = decimal.NewFromInt(10) }},
 	}
 	for _, c := range recusa {
 		t.Run(c.nome, func(t *testing.T) {

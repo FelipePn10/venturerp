@@ -217,8 +217,13 @@ func (s *EntradaServico) Preparar(ctx context.Context, e *entity.FiscalEntry) er
 		if e.UFEmitente != nil {
 			ufForn = *e.UFEmitente
 		}
-		if cfop := entrada.CFOPEntradaComFinalidade(it.Cfop, natureza, finalidade, ufForn, uf); cfop != "" {
+		// O CFOP corrigido na conferência fica: recalcular a cada gravação
+		// desfazia a correção (1556 de uso e consumo voltava a 1101).
+		if it.CfopEntradaManual && it.CfopEntrada != nil && *it.CfopEntrada != "" {
+			// mantém
+		} else if cfop := entrada.CFOPEntradaComFinalidade(it.Cfop, natureza, finalidade, ufForn, uf); cfop != "" {
 			it.CfopEntrada = &cfop
+			it.CfopEntradaManual = false
 		}
 		// O fator do pedido é refeito abaixo: se o vínculo com o pedido saiu,
 		// não pode ficar o fator velho.

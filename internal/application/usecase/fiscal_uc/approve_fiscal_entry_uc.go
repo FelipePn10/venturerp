@@ -534,7 +534,7 @@ func conciliacoesDoDoc(doc *entity.FiscalEntry) []repository.ItemConciliation {
 			PlanoContasID: it.PlanoContasID, CentroCustoID: it.CentroCustoID,
 			FatorConversao: it.FatorConversao, QuantidadeEstoque: it.QuantidadeEstoque,
 			UnidadeNormalizada: it.UnidadeNormalizada, OrigemConversao: it.OrigemConversao, CaminhoConversao: it.CaminhoConversao,
-			CfopEntrada: it.CfopEntrada, EntryOperationCode: it.EntryOperationCode,
+			CfopEntrada: it.CfopEntrada, CfopEntradaManual: it.CfopEntradaManual, EntryOperationCode: it.EntryOperationCode,
 			MovimentaEstoque: it.MovimentaEstoque, GeraFinanceiro: it.GeraFinanceiro, WarehouseID: it.WarehouseID,
 			PurchaseOrderCode: it.PurchaseOrderCode, PurchaseOrderItemCode: it.PurchaseOrderItemCode,
 			GeraCreditoICMS: it.GeraCreditoICMS, GeraCreditoIPI: it.GeraCreditoIPI, GeraCreditoPIS: it.GeraCreditoPIS,

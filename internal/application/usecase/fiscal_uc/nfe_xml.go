@@ -107,6 +107,17 @@ type NFeItemLido struct {
 	ValorICMS decimal.Decimal
 	BaseST    decimal.Decimal
 	ValorST   decimal.Decimal
+	// PercRedBC: redução da base do ICMS (pRedBC, em %), como no XML.
+	PercRedBC decimal.Decimal
+	ValorFCP  decimal.Decimal
+	// FCP-ST, II e IPI devolvido são cobrados por fora do preço e entram no
+	// total da nota (vNF); o ICMS desonerado sai do total quando a nota diz
+	// que o abateu do preço (indDeduzDeson = 1).
+	ValorFCPST     decimal.Decimal
+	ValorII        decimal.Decimal
+	ValorIPIDevol  decimal.Decimal
+	ValorICMSDeson decimal.Decimal
+	DeduzICMSDeson bool
 
 	CSTIPI   string
 	BaseIPI  decimal.Decimal
@@ -139,9 +150,19 @@ func (n *NFeLida) TotalRetencoes() decimal.Decimal {
 // ValorContabil é quanto o item custa de fato na nota: o que vai para o plano
 // de contas e o que o contas a pagar rateia. ICMS próprio, PIS e COFINS não
 // somam — já estão dentro do preço; IPI e ICMS-ST são cobrados por fora.
+//
+// Fecha com o vNF da NF-e (regra de validação W16-xx do Manual de Orientação):
+// vProd − vDesc − vICMSDeson (se deduzido) + vST + vFCPST + vFrete + vSeg +
+// vOutro + vII + vIPI + vIPIDevol. Sem FCP-ST, II e IPI devolvido, a soma dos
+// itens ficava abaixo do total da nota e as parcelas não fechavam.
 func (i NFeItemLido) ValorContabil() decimal.Decimal {
-	return i.ValorProduto.Add(i.ValorFrete).Add(i.ValorSeguro).Add(i.ValorOutras).
-		Sub(i.ValorDesconto).Add(i.ValorIPI).Add(i.ValorST)
+	v := i.ValorProduto.Add(i.ValorFrete).Add(i.ValorSeguro).Add(i.ValorOutras).
+		Sub(i.ValorDesconto).Add(i.ValorIPI).Add(i.ValorST).
+		Add(i.ValorFCPST).Add(i.ValorII).Add(i.ValorIPIDevol)
+	if i.DeduzICMSDeson {
+		v = v.Sub(i.ValorICMSDeson)
+	}
+	return v
 }
 
 type NFeDuplicata struct {
@@ -289,6 +310,12 @@ type xmlGrupoTributo struct {
 	VIPI    string `xml:"vIPI"`
 	VPIS    string `xml:"vPIS"`
 	VCOFINS string `xml:"vCOFINS"`
+	// Base reduzida, FCP e desoneração (ICMS20, ICMS40, ICMS70, ICMS90…).
+	PRedBC        string `xml:"pRedBC"`
+	VFCP          string `xml:"vFCP"`
+	VFCPST        string `xml:"vFCPST"`
+	VICMSDeson    string `xml:"vICMSDeson"`
+	IndDeduzDeson string `xml:"indDeduzDeson"`
 }
 
 type xmlDet struct {
@@ -349,7 +376,16 @@ type xmlDet struct {
 		IS struct {
 			VIS string `xml:"vIS"`
 		} `xml:"IS"`
+		II struct {
+			VII string `xml:"vII"`
+		} `xml:"II"`
 	} `xml:"imposto"`
+	// IPI devolvido (nota de devolução): soma no total da nota (vIPIDevol).
+	ImpostoDevol struct {
+		IPI struct {
+			VIPIDevol string `xml:"vIPIDevol"`
+		} `xml:"IPI"`
+	} `xml:"impostoDevol"`
 }
 
 // LerNFe interpreta o XML da NF-e. Aceita a nota com <NFe> na raiz e dentro do
@@ -481,7 +517,14 @@ func LerNFe(conteudo []byte) (*NFeLida, error) {
 			it.ValorICMS = dec(g.VICMS)
 			it.BaseST = dec(g.VBCST)
 			it.ValorST = dec(g.VICMSST)
+			it.PercRedBC = dec(g.PRedBC)
+			it.ValorFCP = dec(g.VFCP)
+			it.ValorFCPST = dec(g.VFCPST)
+			it.ValorICMSDeson = dec(g.VICMSDeson)
+			it.DeduzICMSDeson = strings.TrimSpace(g.IndDeduzDeson) == "1"
 		}
+		it.ValorII = dec(det.Imposto.II.VII)
+		it.ValorIPIDevol = dec(det.ImpostoDevol.IPI.VIPIDevol)
 		// No IPI o grupo <cEnq> vem antes do <IPITrib>: o grupo que interessa é o
 		// que traz CST.
 		if g := grupoComCST(det.Imposto.IPI.Grupos); g != nil {

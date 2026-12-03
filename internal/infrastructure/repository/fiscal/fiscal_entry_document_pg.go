@@ -316,7 +316,7 @@ func (r *FiscalRepositoryPG) GetEntryDocument(ctx context.Context, id int64) (*e
 		        i.ean, i.cest, i.origem_mercadoria, i.valor_frete, i.valor_seguro, i.valor_desconto, i.valor_outras,
 		        i.base_icms_st, i.valor_icms_st, i.valor_contabil, i.fator_conversao, i.quantidade_estoque,
 		        i.pedido_compra_xml, i.item_pedido_xml, i.plano_contas_id, i.centro_custo_id,
-		        i.cfop_entrada, i.entry_operation_code, i.movimenta_estoque, i.gera_financeiro, i.warehouse_id,
+		        i.cfop_entrada, i.cfop_entrada_manual, i.entry_operation_code, i.movimenta_estoque, i.gera_financeiro, i.warehouse_id,
 		        i.purchase_order_code, i.purchase_order_item_code, i.qtd_recebida_antes, i.stock_movement_id, i.custo_aquisicao,
 		        i.cst_ibscbs, i.cclass_trib, i.base_ibscbs, i.aliq_ibs_uf, i.valor_ibs_uf, i.aliq_ibs_mun, i.valor_ibs_mun,
 		        i.valor_ibs, i.aliq_cbs, i.valor_cbs, i.valor_is, i.gera_credito_ibscbs,
@@ -349,7 +349,7 @@ func (r *FiscalRepositoryPG) GetEntryDocument(ctx context.Context, id int64) (*e
 			&it.EAN, &it.CEST, &it.Origem, &it.ValorFrete, &it.ValorSeguro, &it.ValorDesconto, &it.ValorOutras,
 			&it.BaseICMSST, &it.ValorICMSST, &it.ValorContabil, &it.FatorConversao, &it.QuantidadeEstoque,
 			&it.PedidoCompraXML, &it.ItemPedidoXML, &it.PlanoContasID, &it.CentroCustoID,
-			&it.CfopEntrada, &it.EntryOperationCode, &it.MovimentaEstoque, &it.GeraFinanceiro, &it.WarehouseID,
+			&it.CfopEntrada, &it.CfopEntradaManual, &it.EntryOperationCode, &it.MovimentaEstoque, &it.GeraFinanceiro, &it.WarehouseID,
 			&it.PurchaseOrderCode, &it.PurchaseOrderItemCode, &it.QtdRecebidaAntes, &it.StockMovementID, &it.CustoAquisicao,
 			&it.CSTIBSCBS, &it.ClassTrib, &it.BaseIBSCBS, &it.AliqIBSUF, &it.ValorIBSUF, &it.AliqIBSMun, &it.ValorIBSMun,
 			&it.ValorIBS, &it.AliqCBS, &it.ValorCBS, &it.ValorIS, &it.GeraCreditoIBSCBS,
@@ -439,13 +439,13 @@ func (r *FiscalRepositoryPG) SaveConciliation(ctx context.Context, entryID int64
 			        cfop_entrada=$10, entry_operation_code=$11, movimenta_estoque=$12, gera_financeiro=$13, warehouse_id=$14,
 			        purchase_order_code=$15, purchase_order_item_code=$16,
 			        gera_credito_icms=$17, gera_credito_ipi=$18, gera_credito_pis=$19, gera_credito_cofins=$20, gera_credito_ibscbs=$21,
-			        unidade_normalizada=$22, origem_conversao=$23, caminho_conversao=$24
+			        unidade_normalizada=$22, origem_conversao=$23, caminho_conversao=$24, cfop_entrada_manual=$25
 			  WHERE id=$1 AND fiscal_entry_id=$2`,
 			c.ItemID, entryID, c.ItemCode, c.ItemSupplierID, c.ResolutionStrategy, c.PlanoContasID, c.CentroCustoID, c.FatorConversao, c.QuantidadeEstoque,
 			truncar(c.CfopEntrada, 4), c.EntryOperationCode, c.MovimentaEstoque, c.GeraFinanceiro, c.WarehouseID,
 			c.PurchaseOrderCode, c.PurchaseOrderItemCode,
 			c.GeraCreditoICMS, c.GeraCreditoIPI, c.GeraCreditoPIS, c.GeraCreditoCOFINS, c.GeraCreditoIBSCBS,
-			truncar(c.UnidadeNormalizada, 10), c.OrigemConversao, c.CaminhoConversao)
+			truncar(c.UnidadeNormalizada, 10), c.OrigemConversao, c.CaminhoConversao, c.CfopEntradaManual)
 		if err != nil {
 			return fmt.Errorf("gravando conciliação do item %d: %w", c.ItemID, err)
 		}

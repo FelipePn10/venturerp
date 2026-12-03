@@ -247,6 +247,52 @@ func TestIntegration_NotaDeEntradaEnterprise(t *testing.T) {
 		t.Fatalf("nota deveria estar pronta: pendências %+v divergências %+v", nota.Pendencias, nota.Divergencias)
 	}
 
+	// O usuário copia o CFOP da nota (5101, do fornecedor) no campo do CFOP de
+	// entrada: vale a conversão para o de entrada, não um erro. Outro CFOP de
+	// saída digitado vira o de entrada equivalente.
+	autoItem2 := deref(nota.Itens[1].CfopEntrada)
+	if nota.Itens[1].CfopEntradaManual {
+		t.Fatal("CFOP calculado não pode vir marcado como manual")
+	}
+	cfopNota, cfopOutro := nota.Itens[0].Cfop, "5102" // o item 2 vem com 6102 na nota
+	nota, err = conciliar.Execute(ctx, nota.ID, request.SaveFiscalEntryConciliationDTO{Itens: []request.FiscalEntryItemConciliationDTO{
+		{ID: nota.Itens[0].ID, ItemCode: &chapa, PlanoContasID: &planoMP, CfopEntrada: &cfopNota},
+		{ID: nota.Itens[1].ID, ItemCode: &luva, PlanoContasID: &planoEPI, CfopEntrada: &cfopOutro},
+	}})
+	if err != nil {
+		t.Fatalf("CFOP da nota no campo de entrada deveria ser aceito: %v", err)
+	}
+	if deref(nota.Itens[0].CfopEntrada) != "1101" || deref(nota.Itens[1].CfopEntrada) != "1102" {
+		t.Fatalf("CFOP de saída digitado: quer 1101 e 1102, veio %q e %q", deref(nota.Itens[0].CfopEntrada), deref(nota.Itens[1].CfopEntrada))
+	}
+	if nota.Itens[0].CfopEntradaManual || !nota.Itens[1].CfopEntradaManual {
+		t.Fatalf("o CFOP da nota é o automático e o 5102 digitado é manual: veio %v e %v", nota.Itens[0].CfopEntradaManual, nota.Itens[1].CfopEntradaManual)
+	}
+	invalido := "4101"
+	if _, err = conciliar.Execute(ctx, nota.ID, request.SaveFiscalEntryConciliationDTO{Itens: []request.FiscalEntryItemConciliationDTO{
+		{ID: nota.Itens[0].ID, ItemCode: &chapa, PlanoContasID: &planoMP, CfopEntrada: &invalido},
+	}}); err == nil {
+		t.Fatal("CFOP 4101 não existe e deveria ser recusado")
+	}
+	// Gravar de novo sem mexer no CFOP (outro campo mudou) não desfaz a
+	// correção: antes a preparação recalculava e o 1102 voltava ao automático.
+	nota, err = conciliar.Execute(ctx, nota.ID, request.SaveFiscalEntryConciliationDTO{Itens: []request.FiscalEntryItemConciliationDTO{
+		{ID: nota.Itens[0].ID, ItemCode: &chapa, PlanoContasID: &planoMP},
+		{ID: nota.Itens[1].ID, ItemCode: &luva, PlanoContasID: &planoEPI},
+	}})
+	if err != nil || deref(nota.Itens[1].CfopEntrada) != "1102" || !nota.Itens[1].CfopEntradaManual {
+		t.Fatalf("a correção do CFOP sumiu na gravação seguinte: %q manual=%v (%v)", deref(nota.Itens[1].CfopEntrada), nota.Itens[1].CfopEntradaManual, err)
+	}
+	// Apagar o campo volta ao calculado.
+	vazio := ""
+	nota, err = conciliar.Execute(ctx, nota.ID, request.SaveFiscalEntryConciliationDTO{Itens: []request.FiscalEntryItemConciliationDTO{
+		{ID: nota.Itens[0].ID, ItemCode: &chapa, PlanoContasID: &planoMP},
+		{ID: nota.Itens[1].ID, ItemCode: &luva, PlanoContasID: &planoEPI, CfopEntrada: &vazio},
+	}})
+	if err != nil || !nota.PodeAprovar || deref(nota.Itens[1].CfopEntrada) != autoItem2 || nota.Itens[1].CfopEntradaManual {
+		t.Fatalf("voltando ao CFOP automático: %q manual=%v, quer %q (%v)", deref(nota.Itens[1].CfopEntrada), nota.Itens[1].CfopEntradaManual, autoItem2, err)
+	}
+
 	// Outra empresa não enxerga a nota.
 	outra := testutil.TenantContext(t, pool)
 	if _, err := docs.GetEntryDocument(outra, nota.ID); err == nil {
