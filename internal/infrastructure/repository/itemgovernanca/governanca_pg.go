@@ -537,8 +537,12 @@ func (r *PG) Uso(ctx context.Context, itemCode int64) (*dom.Uso, error) {
 		  (SELECT COUNT(DISTINCT po.code) FROM purchase_order_items pi JOIN purchase_orders po ON po.code=pi.purchase_order_code
 		    WHERE pi.item_code=$2 AND po.enterprise_code=(SELECT code FROM enterprise WHERE id=$1) AND pi.is_active AND po.is_active
 		      AND po.status NOT IN ('CANCELLED','CANCELED','CLOSED') AND pi.requested_qty-pi.received_qty-pi.cancelled_qty > 0),
-		  (SELECT COUNT(*) FROM production_orders o WHERE o.enterprise_id=$1 AND o.item_code=$2 AND o.status IN ('OPEN','IN_PROGRESS'))`,
-		empresa, itemCode).Scan(&u.Saldo, &u.PedidosVenda, &u.PedidosCompra, &u.OrdensFabricacao)
+		  (SELECT COUNT(*) FROM production_orders o WHERE o.enterprise_id=$1 AND o.item_code=$2 AND o.status IN ('OPEN','IN_PROGRESS')),
+		  (SELECT COUNT(DISTINCT o.id) FROM production_order_materials m JOIN production_orders o ON o.id=m.production_order_id AND o.enterprise_id=m.enterprise_id
+		    WHERE m.enterprise_id=$1 AND m.item_code=$2 AND o.status IN ('OPEN','IN_PROGRESS')),
+		  (SELECT COUNT(DISTINCT f.id) FROM fiscal_exit_items fi JOIN fiscal_exits f ON f.id=fi.fiscal_exit_id
+		    WHERE f.enterprise_id=$1 AND fi.item_code=$2 AND f.status IN ('DRAFT','AGUARDANDO_AUTORIZACAO','REJECTED'))`,
+		empresa, itemCode).Scan(&u.Saldo, &u.PedidosVenda, &u.PedidosCompra, &u.OrdensFabricacao, &u.OrdensComoMaterial, &u.NotasEmAndamento)
 	if err != nil {
 		return nil, fmt.Errorf("lendo o uso do item: %w", err)
 	}
@@ -557,6 +561,29 @@ func (r *PG) Uso(ctx context.Context, itemCode int64) (*dom.Uso, error) {
 		u.EstruturasPai = append(u.EstruturasPai, c)
 	}
 	return &u, rows.Err()
+}
+
+// ItemAtivoComNome devolve o código do outro item ativo da empresa cujo nome,
+// normalizado como em governanca.Normalizar (sem acento, minúsculas, só letras
+// e números), é o informado; vazio quando não há.
+func (r *PG) ItemAtivoComNome(ctx context.Context, nomeNormalizado string, exceto int64) (string, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return "", err
+	}
+	var codigo string
+	err = r.pool.QueryRow(ctx, `SELECT COALESCE(i.business_code, i.code::text)
+		  FROM items i LEFT JOIN item_governanca g ON g.item_code=i.code AND g.enterprise_id=i.enterprise_id
+		 WHERE i.enterprise_id=$1 AND i.code<>$2 AND i.health='ATIVO' AND COALESCE(g.status,'LIBERADO')<>'DESCONTINUADO'
+		   AND btrim(regexp_replace(lower(translate(i.name, 'ÁÀÂÃÄÉÊÈËÍÎÌÏÓÔÕÒÖÚÛÙÜÇÑáàâãäéêèëíîìïóôõòöúûùüçñ', 'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn')), '[^a-z0-9]+', ' ', 'g')) = $3
+		 ORDER BY i.code LIMIT 1`, empresa, exceto, nomeNormalizado).Scan(&codigo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("procurando item com o mesmo nome: %w", err)
+	}
+	return codigo, nil
 }
 
 func (r *PG) EmCadastro(ctx context.Context) ([]dom.Situacao, error) {

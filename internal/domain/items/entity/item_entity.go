@@ -20,6 +20,9 @@ type Item struct {
 	EnterpriseID int64
 	Name         string
 	Complement   *string
+	// MotivoDaAlteracao não é coluna: é o motivo que a alteração em curso leva
+	// ao histórico do item (item_historico.motivo).
+	MotivoDaAlteracao string
 	// DescriptionEN: a descrição da nota de exportação (CFOP 7xxx).
 	DescriptionEN *string
 	// Descrição longa e observações gerais do item; a descrição técnica do PDM

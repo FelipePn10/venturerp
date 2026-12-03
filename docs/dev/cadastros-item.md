@@ -32,6 +32,30 @@ Grupo: CHAPAS  ·  Modificador: Chapa Aço Carbono  ·  Atributos: {Liga: 1020, 
 → DescriçãoTécnica: "Chapa Aço Carbono 1020 6,35mm 3000x1200"
 ```
 
+**Descrição técnica vazia = "use o nome".** Ela só é gravada quando é diferente do nome:
+a gerada pelo padrão descritivo do PDM ou a digitada de propósito. Igual ao nome, o
+cadastro grava vazio (`Item.NormalizarDescricaoTecnica`), e a descrição exibida fora do
+cadastro — estrutura, onde-usado, buscas, romaneio, alerta de item configurado — é
+`técnica || nome` (`Item.Descricao()` no Go, `COALESCE(NULLIF(pdm_description_technique,''), name)`
+no SQL). Assim, trocar o nome do item de X para Y aparece em todo lugar. Cadastro antigo
+que guardava a cópia do nome (atual ou de um nome anterior, conforme `item_historico`)
+foi saneado pela migração 000513. Documento já emitido (nota, pedido) guarda a descrição
+da época e não muda.
+
+**Travas da troca de nome** (`governanca.AvaliarTrocaDeNome`, dentro da conferência de
+impacto — a VENT0200 mostra antes de gravar e o PUT recusa pelo mesmo caminho):
+
+| Situação | Resultado |
+|---|---|
+| Outro item **ativo da mesma empresa** com o mesmo nome (sem diferenciar acento, caixa, espaços) | Bloqueia |
+| NF de saída em rascunho, aguardando autorização ou rejeitada com o item | Bloqueia |
+| Item **em uso** (saldo, OF do item, OF que o consome, pedido de venda/compra aberto, estrutura) e o nome novo troca ou retira uma **medida** do atual (M8→M10; 3 = 3,00 vale) | Bloqueia |
+| Item em uso e o nome novo não mantém ao menos 80% das **palavras** do atual (vale igual, grafia corrigida ou abreviada; acrescentar é livre) | Bloqueia — cadastre um item novo |
+| Item em uso, troca segura | Avisa onde o nome aparece e **exige motivo** (vai a `item_historico.motivo`) |
+| Item sem uso | Livre |
+
+Sem a conferência de uso configurada, a troca de nome é recusada.
+
 Cadastre antes (uma vez): **Grupo** (`/api/group`), **Modificador** (`/api/modifier`)
 e, para itens configurados, as **Perguntas** que viram a máscara.
 

@@ -99,6 +99,9 @@ func (uc *UpdateItemUseCase) update(ctx context.Context, item *entity.Item, dto 
 	if err := validarSegundaUnidade(ctx, uc.Unidades, item, segundaAntes, fatorAntes); err != nil {
 		return nil, err
 	}
+	if dto.Motivo != nil {
+		item.MotivoDaAlteracao = strings.TrimSpace(*dto.Motivo)
+	}
 	if uc.Uso != nil {
 		impactos, err := uc.impactos(ctx, antes, item)
 		if err != nil {
@@ -107,6 +110,12 @@ func (uc *UpdateItemUseCase) update(ctx context.Context, item *entity.Item, dto 
 		if err := governanca.TemBloqueio(impactos); err != nil {
 			return nil, err
 		}
+		if err := governanca.FaltaMotivo(impactos, item.MotivoDaAlteracao); err != nil {
+			return nil, err
+		}
+	} else if strings.TrimSpace(antes.Nome) != strings.TrimSpace(item.Name) {
+		// Sem a conferência de uso não há como saber se a troca é segura.
+		return nil, errorsuc.NewValidationError("a troca do nome do item está indisponível: conferência de uso não configurada")
 	}
 	updated, err := uc.Repo.UpdateFolders(ctx, item)
 	if err != nil {
@@ -323,6 +332,8 @@ func cleanUpdate(v *string) *string {
 // applyIdentity aplica identificação, marcadores de natureza e PDM. Cada campo é
 // ponteiro: ausente preserva o que já está gravado.
 func applyIdentity(item *entity.Item, dto request.UpdateItemDTO) {
+	// A descrição técnica que era cópia do nome acompanha o nome novo.
+	defer item.NormalizarDescricaoTecnica(item.Name, item.PDM.DescriptionTechnique)
 	if dto.Name != nil {
 		item.Name = strings.TrimSpace(*dto.Name)
 	}

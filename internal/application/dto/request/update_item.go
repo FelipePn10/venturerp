@@ -33,6 +33,10 @@ type UpdateItemDTO struct {
 	Commercial  *UpdateCommercialDTO  `json:"commercial,omitempty"`
 	Accounting  *UpdateAccountingDTO  `json:"accounting,omitempty"`
 	Warehouse   *UpdateWarehouseDTO   `json:"warehouse,omitempty"`
+
+	// Motivo da alteração: vai ao histórico do item. Obrigatório quando a
+	// conferência de impacto pede (ex.: troca de nome de item em uso).
+	Motivo *string `json:"motivo,omitempty"`
 }
 
 type UpdatePDMDTO struct {

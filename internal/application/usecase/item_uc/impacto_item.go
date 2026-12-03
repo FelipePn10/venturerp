@@ -3,6 +3,7 @@ package item_uc
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
@@ -17,6 +18,8 @@ type aplicadorDePDM interface {
 
 type leitorDeUso interface {
 	UsoDoItem(ctx context.Context, itemCode int64) (*governanca.Uso, error)
+	// ItemComMesmoNome: outro item ativo da empresa com o nome (normalizado).
+	ItemComMesmoNome(ctx context.Context, nome string, exceto int64) (string, error)
 }
 
 func retratoDoItem(i *entity.Item) governanca.Retrato {
@@ -29,7 +32,7 @@ func retratoDoItem(i *entity.Item) governanca.Retrato {
 	r := governanca.Retrato{
 		Unidade: i.Warehouse.UnitOfMeasurement.String(), Tipo: i.Engineering.Type.String(), Saude: i.Health.String(),
 		GTIN: texto(i.Accounting.GTIN), TipoEFD: texto(i.Accounting.EFDItemType), UnidadeTributavel: texto(i.Accounting.TaxUnit),
-		Roteiro: i.Supplies.ReceiptRouting,
+		Roteiro: i.Supplies.ReceiptRouting, Nome: i.Name,
 	}
 	if i.Supplies.PurchaseUOM != nil {
 		r.UnidadeCompra = i.Supplies.PurchaseUOM.String()
@@ -47,6 +50,11 @@ func (uc *UpdateItemUseCase) impactos(ctx context.Context, antes governanca.Retr
 	uso, err := uc.Uso.UsoDoItem(ctx, int64(depois.Code))
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(antes.Nome) != strings.TrimSpace(depois.Name) {
+		if uso.MesmoNome, err = uc.Uso.ItemComMesmoNome(ctx, depois.Name, int64(depois.Code)); err != nil {
+			return nil, err
+		}
 	}
 	return governanca.AvaliarImpacto(antes, retratoDoItem(depois), *uso), nil
 }
