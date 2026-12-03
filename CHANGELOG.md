@@ -6,6 +6,13 @@ pipeline de release.
 
 ## Unreleased
 
+### Correções
+- fix(item): a descrição dos componentes e do item pai voltou a aparecer na Estrutura de Produto (VENT0210). A
+  v1.19.23 gravava a descrição técnica vazia quando era igual ao nome ("vazia = use o nome"), mas a estrutura e
+  várias consultas (entrega de OF, MRP, beneficiamento, relatórios) leem só a descrição técnica. Agora ela fica
+  sempre preenchida — sem padrão PDM, é a cópia do nome — e a cópia acompanha o nome quando ele é trocado.
+  Migração 000518 devolve a cópia do nome aos itens esvaziados pela 000513.
+
 ## [v1.19.24] — 2026-12-03
 
 - feat(arquivos): cota padrão de 2 GB por empresa (`39e91fd9`)

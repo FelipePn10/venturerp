@@ -94,8 +94,8 @@ func (uc *CreateItemUseCase) Execute(
 			return nil, err
 		}
 	}
-	// Descrição técnica igual ao nome não é gravada: vazia, ela acompanha o
-	// nome quando ele for trocado. A do padrão PDM é gerada logo abaixo.
+	// Sem descrição técnica própria, grava a cópia do nome (a estrutura e as
+	// consultas leem só ela). A do padrão PDM é gerada logo abaixo.
 	item.NormalizarDescricaoTecnica("", "")
 	if uc.PDM != nil {
 		if err = uc.PDM.AplicarNoItem(ctx, item, false); err != nil {

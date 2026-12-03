@@ -40,13 +40,13 @@ func TestRenomearItemFazADescricaoAcompanharONome(t *testing.T) {
 				x := "X"
 				return request.UpdateItemDTO{Name: nome, PDM: &request.UpdatePDMDTO{DescriptionTechnique: &x}}
 			},
-			querTec: "", querDes: "Y",
+			querTec: "Y", querDes: "Y",
 		},
 		{
 			caso:    "alteração só do nome (sem PDM no corpo)",
 			tecnica: "X",
 			dto:     func(nome *string) request.UpdateItemDTO { return request.UpdateItemDTO{Name: nome} },
-			querTec: "", querDes: "Y",
+			querTec: "Y", querDes: "Y",
 		},
 		{
 			caso:    "descrição técnica própria não é apagada",
@@ -88,14 +88,16 @@ func TestSemNormalizarADescricaoFicaCongelada(t *testing.T) {
 	}
 }
 
-func TestCriarItemNaoGravaACopiaDoNome(t *testing.T) {
+// A estrutura (VENT0210) e várias consultas leem só a descrição técnica: criar
+// sem ela tem de gravar a cópia do nome, nunca vazio (regressão da v1.19.23).
+func TestCriarItemSemDescricaoGravaACopiaDoNome(t *testing.T) {
 	item := itemForCreateTest()
-	item.PDM.DescriptionTechnique = item.Name
+	item.PDM.DescriptionTechnique = ""
 	res, err := NewCreateItemUseCase(&createItemRepository{}, createItemAuth{}).Execute(context.Background(), item)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if item.PDM.DescriptionTechnique != "" || res.PDM.DescriptionTechnique != "" {
-		t.Fatalf("a cópia do nome não deveria ser gravada: entidade=%q resposta=%q", item.PDM.DescriptionTechnique, res.PDM.DescriptionTechnique)
+	if item.PDM.DescriptionTechnique != item.Name || res.PDM.DescriptionTechnique != item.Name {
+		t.Fatalf("a descrição técnica deveria ser a cópia do nome %q: entidade=%q resposta=%q", item.Name, item.PDM.DescriptionTechnique, res.PDM.DescriptionTechnique)
 	}
 }

@@ -32,15 +32,19 @@ Grupo: CHAPAS  ·  Modificador: Chapa Aço Carbono  ·  Atributos: {Liga: 1020, 
 → DescriçãoTécnica: "Chapa Aço Carbono 1020 6,35mm 3000x1200"
 ```
 
-**Descrição técnica vazia = "use o nome".** Ela só é gravada quando é diferente do nome:
-a gerada pelo padrão descritivo do PDM ou a digitada de propósito. Igual ao nome, o
-cadastro grava vazio (`Item.NormalizarDescricaoTecnica`), e a descrição exibida fora do
-cadastro — estrutura, onde-usado, buscas, romaneio, alerta de item configurado — é
-`técnica || nome` (`Item.Descricao()` no Go, `COALESCE(NULLIF(pdm_description_technique,''), name)`
-no SQL). Assim, trocar o nome do item de X para Y aparece em todo lugar. Cadastro antigo
-que guardava a cópia do nome (atual ou de um nome anterior, conforme `item_historico`)
-foi saneado pela migração 000513. Documento já emitido (nota, pedido) guarda a descrição
-da época e não muda.
+**A descrição técnica fica sempre preenchida.** Sem padrão do PDM e sem descrição
+digitada de propósito, ela é a **cópia do nome** (`Item.NormalizarDescricaoTecnica`), e a
+cópia acompanha o nome: trocar o nome de X para Y grava Y também na descrição técnica, que
+é o que a estrutura (VENT0210), onde-usado, buscas, romaneio e relatórios mostram. Descrição
+própria (diferente do nome) é preservada na troca. A descrição exibida fora do cadastro
+continua `técnica || nome` (`Item.Descricao()` no Go, `COALESCE(NULLIF(pdm_description_technique,''), name)`
+no SQL) por segurança, mas muitas consultas e telas leem só a técnica — por isso ela nunca
+pode ficar vazia.
+
+> A v1.19.23 (migração 000513) gravou vazio no lugar da cópia ("vazia = use o nome") e a
+> descrição sumiu da VENT0210, que lê só a técnica. A migração 000518 devolveu a cópia
+> do nome aos itens esvaziados. Documento já emitido (nota, pedido) guarda a descrição da
+> época e não muda.
 
 **Travas da troca de nome** (`governanca.AvaliarTrocaDeNome`, dentro da conferência de
 impacto — a VENT0200 mostra antes de gravar e o PUT recusa pelo mesmo caminho):
