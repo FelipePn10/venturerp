@@ -700,7 +700,8 @@ func (r *FinancialRepositoryPG) CancelContaPagar(ctx context.Context, id int64) 
 	// junto com o cancelamento não pode terminar em título quitado e cancelado.
 	tag, err := r.pool.Exec(ctx,
 		`UPDATE contas_pagar SET status = 'CANCELADO', is_active = false, updated_at = NOW()
-		  WHERE id = $1 AND enterprise_id = $2 AND status IN ('PENDENTE','APROVADO','VENCIDO') AND valor_pago = 0`, id, empresa)
+		  WHERE id = $1 AND enterprise_id = $2 AND status IN ('PENDENTE','APROVADO','VENCIDO') AND valor_pago = 0
+		    AND COALESCE(valor_adiantamento_abatido, 0) = 0`, id, empresa)
 	if err != nil {
 		return fmt.Errorf("cancelling conta pagar %d: %w", id, err)
 	}

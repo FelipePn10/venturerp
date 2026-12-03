@@ -52,9 +52,15 @@ type StockSnapshot struct {
 	// demandas independentes (o produzido para amostra, feira, projeto…) e para
 	// a OF pai (o componente que a OF filha entregou): o que já é necessidade.
 	SalesReservedQty decimal.Decimal
-	SafetyStock      decimal.Decimal
-	SnapshotDate     time.Time
-	CreatedAt        time.Time
+	// SafetyStock: estoque de segurança do CADASTRO do item (VENT0200). O
+	// campo do saldo (stock_balances.safety_stock) só vale quando o cadastro
+	// não informa — nenhuma tela grava nele.
+	SafetyStock decimal.Decimal
+	// MinimumStock: "Estoque mínimo" da aba Estoque do item; é o mínimo do
+	// modo mínimo-máximo.
+	MinimumStock decimal.Decimal
+	SnapshotDate time.Time
+	CreatedAt    time.Time
 }
 
 // DisponivelParaNecessidade é o estoque que cobre a necessidade do MRP. A
@@ -62,9 +68,13 @@ type StockSnapshot struct {
 // demanda, e descontar os dois contava o pedido duas vezes. O mesmo vale para
 // a reserva do produzido para a demanda independente e a do componente para a
 // OF pai (o empenho da OF pai já é demanda).
+//
+// O estoque de segurança também não sai daqui: ele entra no cálculo como
+// DEMANDA (generateSafetyStockDemands), e descontar dos dois lados contava a
+// segurança duas vezes — com segurança 200 e saldo 250 o MRP sugeria 150.
 func (s *StockSnapshot) DisponivelParaNecessidade() decimal.Decimal {
 	reservaDeOutros := decimal.Max(decimal.Zero, s.ReservedQty.Sub(s.SalesReservedQty))
-	return s.Quantity.Sub(reservaDeOutros).Sub(s.SafetyStock)
+	return s.Quantity.Sub(reservaDeOutros)
 }
 
 type SalesOrderDemand struct {

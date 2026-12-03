@@ -119,6 +119,10 @@ func (uc *SaveFiscalEntryConciliationUseCase) Execute(ctx context.Context, entry
 	escolhas := map[int64]escolha{}
 	semVinculoAuto, desvinculados := map[int64]bool{}, map[int64]bool{}
 	cfopManual := map[int64]string{}
+	// cfopSaidaDigitado: o usuário copiou um CFOP de saída (5xxx/6xxx/7xxx) da
+	// nota. A escrituração da entrada exige o de entrada; converter é o que o
+	// livro pede, recusar só fazia o usuário ter de saber a tabela de cor.
+	cfopSaidaDigitado := map[int64]string{}
 	var vinculos []repository.SupplierItemLink
 	for _, c := range dto.Itens {
 		it, ok := porID[c.ID]
@@ -150,11 +154,26 @@ func (uc *SaveFiscalEntryConciliationUseCase) Execute(ctx context.Context, entry
 		}
 		if c.CfopEntrada != nil {
 			cf := soDigitos(*c.CfopEntrada)
-			if cf != "" {
-				if len(cf) != 4 || (cf[0] != '1' && cf[0] != '2' && cf[0] != '3') {
-					return nil, errorsuc.NewValidationError(fmt.Sprintf("item %d da nota: CFOP de entrada %q inválido (1xxx, 2xxx ou 3xxx)", it.Sequence, *c.CfopEntrada))
+			if cf == "" {
+				// Campo apagado: volta ao CFOP calculado.
+				it.CfopEntradaManual = false
+			} else {
+				if len(cf) != 4 || cf[0] < '1' || cf[0] > '7' || cf[0] == '4' {
+					return nil, errorsuc.NewValidationError(fmt.Sprintf("item %d da nota: CFOP %q inválido: são 4 dígitos, como 1101 (entrada) ou o 5101 da nota", it.Sequence, *c.CfopEntrada))
 				}
-				cfopManual[it.ID] = cf
+				switch {
+				case cf[0] <= '3':
+					cfopManual[it.ID] = cf
+				case cf == soDigitos(it.Cfop):
+					// O CFOP da própria nota (5101 do fornecedor): vale a conversão
+					// automática para o de entrada, que considera a finalidade da
+					// compra e a operação (5101 → 1101, ou 1556 se for consumo).
+					it.CfopEntradaManual = false
+				default:
+					// Outro CFOP de saída digitado: converte para o de entrada
+					// equivalente depois da preparação (precisa das UFs).
+					cfopSaidaDigitado[it.ID] = cf
+				}
 			}
 		}
 
@@ -266,10 +285,26 @@ func (uc *SaveFiscalEntryConciliationUseCase) Execute(ctx context.Context, entry
 	if err := servico.Preparar(ctx, doc); err != nil {
 		return nil, err
 	}
+	if len(cfopSaidaDigitado) > 0 {
+		ufEmpresa, err := servico.ufEmpresa(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range doc.Itens {
+			if cf, ok := cfopSaidaDigitado[it.ID]; ok {
+				v := entrada.CFOPEntrada(cf, "", derefStr(doc.UFEmitente), ufEmpresa)
+				if v == "" {
+					return nil, errorsuc.NewValidationError(fmt.Sprintf("item %d da nota: não há CFOP de entrada para o %s", it.Sequence, cf))
+				}
+				cfopManual[it.ID] = v
+			}
+		}
+	}
 	for _, it := range doc.Itens {
 		if cf, ok := cfopManual[it.ID]; ok {
 			v := cf
 			it.CfopEntrada = &v
+			it.CfopEntradaManual = true
 		}
 	}
 
@@ -314,7 +349,7 @@ func (uc *SaveFiscalEntryConciliationUseCase) Execute(ctx context.Context, entry
 			PlanoContasID: it.PlanoContasID, CentroCustoID: it.CentroCustoID,
 			FatorConversao: it.FatorConversao, QuantidadeEstoque: it.QuantidadeEstoque,
 			UnidadeNormalizada: it.UnidadeNormalizada, OrigemConversao: it.OrigemConversao, CaminhoConversao: it.CaminhoConversao,
-			CfopEntrada: it.CfopEntrada, EntryOperationCode: it.EntryOperationCode,
+			CfopEntrada: it.CfopEntrada, CfopEntradaManual: it.CfopEntradaManual, EntryOperationCode: it.EntryOperationCode,
 			MovimentaEstoque: it.MovimentaEstoque, GeraFinanceiro: it.GeraFinanceiro, WarehouseID: it.WarehouseID,
 			PurchaseOrderCode: it.PurchaseOrderCode, PurchaseOrderItemCode: it.PurchaseOrderItemCode,
 			GeraCreditoICMS: it.GeraCreditoICMS, GeraCreditoIPI: it.GeraCreditoIPI, GeraCreditoPIS: it.GeraCreditoPIS,

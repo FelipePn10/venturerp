@@ -43,6 +43,18 @@ func conferirXMLDaEntrada(n *NFeLida, cfg *entity.FiscalConfig) ([]string, error
 		avisos = append(avisos, "este XML é de uma nota de homologação, sem valor fiscal")
 	}
 
+	// Os itens têm de somar o total da nota: é deles que saem o custo, o rateio
+	// das parcelas e o plano de contas. Diferença aqui é tributo que o leitor não
+	// conhece (ou XML montado fora do padrão): o usuário precisa saber antes de aprovar.
+	soma := decimal.Zero
+	for _, it := range n.Itens {
+		soma = soma.Add(it.ValorContabil())
+	}
+	if n.ValorTotal.IsPositive() && soma.Sub(n.ValorTotal).Abs().GreaterThan(decimal.New(5, -2)) {
+		avisos = append(avisos, fmt.Sprintf("a soma dos itens (R$ %s) não fecha com o total da nota (R$ %s): confira os valores antes de aprovar",
+			soma.StringFixed(2), n.ValorTotal.StringFixed(2)))
+	}
+
 	if cfg != nil && cfg.CnpjEmpresa != "" && n.DestinatarioCNPJ != "" {
 		empresa := soDigitos(cfg.CnpjEmpresa)
 		switch {
@@ -140,6 +152,14 @@ func conferirNotaManual(dto request.CreateFiscalEntryDTO, emissao, entrada time.
 		}
 		if it.ValorICMS.IsNegative() || it.ValorIPI.IsNegative() || it.ValorPIS.IsNegative() || it.ValorCOFINS.IsNegative() {
 			return erro("linha %d: os impostos não podem ser negativos", n)
+		}
+		if it.BaseICMS.IsNegative() || it.BaseIPI.IsNegative() {
+			return erro("linha %d: a base de cálculo não pode ser negativa", n)
+		}
+		// A base pode passar do valor do item (frete, despesas e IPI entram
+		// nela), mas o imposto não passa da própria base.
+		if it.BaseICMS.IsPositive() && it.ValorICMS.Sub(it.BaseICMS).GreaterThan(centavo) {
+			return erro("linha %d: o ICMS (%s) é maior que a base de cálculo (%s)", n, it.ValorICMS.StringFixed(2), it.BaseICMS.StringFixed(2))
 		}
 		if conta := qtd.Mul(preco); conta.Sub(total).Abs().GreaterThan(centavo.Add(qtd.Mul(decimal.RequireFromString("0.00005")))) {
 			return erro("linha %d: quantidade × preço dá %s, mas o total da linha é %s", n, conta.StringFixed(2), total.StringFixed(2))

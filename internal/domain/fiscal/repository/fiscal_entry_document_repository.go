@@ -135,6 +135,7 @@ type ItemConciliation struct {
 	OrigemConversao       *string
 	CaminhoConversao      *string
 	CfopEntrada           *string
+	CfopEntradaManual     bool
 	EntryOperationCode    *int64
 	MovimentaEstoque      bool
 	GeraFinanceiro        bool

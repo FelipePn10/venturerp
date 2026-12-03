@@ -169,7 +169,9 @@ type FiscalEntryItem struct {
 	PlanoContasID        *int64
 	CentroCustoID        *int64
 	// Migração 000377: operação (TES), pedido de compra, estoque e Reforma.
-	CfopEntrada           *string
+	CfopEntrada *string
+	// CfopEntradaManual: informado na conferência; a preparação não recalcula.
+	CfopEntradaManual     bool
 	EntryOperationCode    *int64
 	MovimentaEstoque      bool
 	GeraFinanceiro        bool

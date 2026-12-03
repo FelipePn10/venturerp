@@ -154,6 +154,9 @@ type cachedItemMRP struct {
 	// mínimo, então os campos da tela não mudavam o planejamento.
 	minimumLot  decimal.Decimal
 	multipleLot decimal.Decimal
+	// semFracao: o item não aceita quantidade fracionada (aba Estoque): a
+	// ordem sai inteira, arredondada para cima — antes sugeria 0,042 chapa.
+	semFracao bool
 	// prazoBase: prazo do cadastro (fornecedor ou roteiro), lido uma vez por
 	// cálculo. nil = ainda não lido.
 	prazoBase *int
@@ -351,10 +354,45 @@ func (s *MRPServiceImpl) Calculate(ctx context.Context, planCode, initialOrderNu
 		}
 	}
 
+	// Bulk load 2 & 3: snapshots and configured rules.
+	// Sem o saldo o MRP compraria tudo de novo; sem as regras, erraria lote e
+	// prazo. Nos dois casos o cálculo para com ERRO em vez de seguir vazio.
+	// Lidos antes da estrutura: o item com estoque de segurança é raiz da
+	// árvore (o fabricado precisa explodir os componentes).
+	snapshotMap, err := s.MRPRepo.ListAllStockSnapshots(ctx)
+	if err != nil {
+		errs["load_stock"] = err.Error()
+		return s.MRPRepo.FinishCalculation(ctx, log.Code, "ERROR", errs, 0, 0)
+	}
+	rulesMap, err := s.MRPRepo.ListAllConfiguredRules(ctx)
+	if err != nil {
+		errs["load_rules"] = err.Error()
+		return s.MRPRepo.FinishCalculation(ctx, log.Code, "ERROR", errs, 0, 0)
+	}
+	// Estoque de segurança é demanda própria do item (generateSafetyStockDemands):
+	// sem pedido nem previsão o plano ainda precisa repor a segurança — antes o
+	// cálculo terminava em "sem demanda" e o item nunca era reposto.
+	temSeguranca := false
+	if plan.OrderItemCode == nil {
+		for code, snap := range snapshotMap {
+			if snap == nil || !snap.SafetyStock.IsPositive() || !s.itemAllowed(allowedItems, code) {
+				continue
+			}
+			temSeguranca = true
+			if !seen[code] {
+				seen[code] = true
+				raizesDaArvore = append(raizesDaArvore, code)
+			}
+		}
+	}
+
 	// Bulk load 1: entire BOM tree.
+	// Falha de leitura encerra o cálculo como ERRO: com a estrutura vazia o
+	// MRP planejava sem explodir os componentes e terminava "Concluído".
 	bomMap, err := s.StructRepo.LoadBOMForRoots(ctx, raizesDaArvore)
 	if err != nil {
-		bomMap = make(map[int64][]*structentity.ItemStructure)
+		errs["load_bom"] = err.Error()
+		return s.MRPRepo.FinishCalculation(ctx, log.Code, "ERROR", errs, 0, 0)
 	}
 	llcMap := buildLLCFromBOM(bomMap, raizesDaArvore)
 	if len(planejadasSemOF) > 0 {
@@ -362,17 +400,8 @@ func (s *MRPServiceImpl) Calculate(ctx context.Context, planCode, initialOrderNu
 	}
 
 	// Se nenhum item tem demanda, termina cedo.
-	noMRPDemand := len(demands) == 0 && len(demandInputs) == 0
+	noMRPDemand := len(demands) == 0 && len(demandInputs) == 0 && !temSeguranca
 
-	// Bulk load 2 & 3: snapshots and configured rules.
-	snapshotMap, err := s.MRPRepo.ListAllStockSnapshots(ctx)
-	if err != nil {
-		snapshotMap = make(map[int64]*entity.StockSnapshot)
-	}
-	rulesMap, err := s.MRPRepo.ListAllConfiguredRules(ctx)
-	if err != nil {
-		rulesMap = make(map[int64][]*entity.ConfiguredItemRule)
-	}
 	applyScenarioStock(ajustes, snapshotMap)
 	applyScenarioLeadTimes(ajustes, rulesMap)
 	if leitor, ok := s.MRPRepo.(producaoAguardandoRetornoReader); ok {
@@ -392,6 +421,24 @@ func (s *MRPServiceImpl) Calculate(ctx context.Context, planCode, initialOrderNu
 	}
 	for _, fi := range demandInputs {
 		allCodes[fi.ItemCode] = true
+	}
+	// Os itens repostos por segurança, mínimo-máximo, ponto de pedido e
+	// kanban também precisam do suprimento firme e das restrições: sem eles a
+	// reposição ignorava o pedido de compra em aberto e sugeria de novo.
+	reposicaoPorSaldo := false
+	for _, pt := range plan.PlanningTypes {
+		switch strings.ToUpper(strings.TrimSpace(pt)) {
+		case "MIN_MAX", "REORDER_POINT", "KANBAN":
+			reposicaoPorSaldo = true
+		}
+	}
+	for code, snap := range snapshotMap {
+		if snap == nil {
+			continue
+		}
+		if reposicaoPorSaldo || snap.SafetyStock.IsPositive() {
+			allCodes[code] = true
+		}
 	}
 	var allCodeSlice []int64
 	for c := range allCodes {
@@ -897,8 +944,12 @@ func (s *MRPServiceImpl) calculateMinMax(
 			continue
 		}
 
-		// LMI = estoque mínimo do snapshot
-		lmi := snapshot.SafetyStock
+		// LMI = "Estoque mínimo" da aba Estoque do item; sem ele, o estoque de
+		// segurança (antes era só o campo de segurança do saldo, sempre zero).
+		lmi := snapshot.MinimumStock
+		if !lmi.IsPositive() {
+			lmi = snapshot.SafetyStock
+		}
 		if !lmi.IsPositive() {
 			continue
 		}
@@ -943,6 +994,7 @@ func (s *MRPServiceImpl) calculateMinMax(
 			startDate, needDate, inicioPedido = aplicarHorizonteFirme(startDate, needDate, params.Politica(itemCode).HorizonteFirmeDias, today())
 
 			llc := llcMap[itemCode]
+			qtc = cached.quantidadeDaOrdem(qtc)
 			suggestion := &entity.PlannedOrderSuggestion{
 				PlanCode:     planCode,
 				ItemCode:     itemCode,
@@ -951,7 +1003,7 @@ func (s *MRPServiceImpl) calculateMinMax(
 				StartDate:    &startDate,
 				InicioPedido: inicioPedido,
 				Necessidade:  necessidade,
-				OrderType:    "COMPRA",
+				OrderType:    tipoDaReposicao(cached.engineeringType),
 				DemandType:   "MIN_MAX",
 				LLC:          llc,
 			}
@@ -1041,7 +1093,7 @@ func (s *MRPServiceImpl) calculateReorderPoint(
 		qtde := decimal.Max(decimal.Zero, snapshot.Quantity.Sub(snapshot.ReservedQty))
 
 		if qtde.LessThanOrEqual(pr) {
-			loteEconomico := pr.Mul(decimal.NewFromInt(2))
+			loteEconomico := cached.quantidadeDaOrdem(pr.Mul(decimal.NewFromInt(2)))
 			leadTimeDays, errPrazo := s.getLeadTimeDays(ctx, rulesMap, itemCache, itemCode)
 			registrarErro(errs, "prazo", errPrazo)
 			needDate := today().AddDate(0, 0, leadTimeDays)
@@ -1064,7 +1116,7 @@ func (s *MRPServiceImpl) calculateReorderPoint(
 				StartDate:    &startDate,
 				InicioPedido: inicioPedido,
 				Necessidade:  necessidade,
-				OrderType:    "COMPRA",
+				OrderType:    tipoDaReposicao(cached.engineeringType),
 				DemandType:   "REORDER_POINT",
 				LLC:          llc,
 			}
@@ -1097,6 +1149,10 @@ func (s *MRPServiceImpl) calculateReorderPoint(
 
 	return totalItems, totalOrders
 }
+
+// tipoDaReposicao: a reposição (mínimo-máximo, ponto de pedido) de item
+// fabricado pede produção, não compra — era "COMPRA" para qualquer item.
+func tipoDaReposicao(engineeringType int) string { return tipoDoKanban(engineeringType) }
 
 // tipoDoKanban: cartão de item fabricado pede produção, não compra.
 func tipoDoKanban(engineeringType int) string {
@@ -1377,7 +1433,7 @@ func (s *MRPServiceImpl) calcNetReqFast(
 	}
 	// Para cima, na escala em que a ordem é gravada: arredondada para baixo ela
 	// cobriria menos que a necessidade e o recálculo veria uma falta residual.
-	netReq = aplicaPoliticaDeLote(netReq, minLot, cachedItem.multipleLot).RoundCeil(escalaDaOrdem)
+	netReq = cachedItem.inteira(aplicaPoliticaDeLote(netReq, minLot, cachedItem.multipleLot).RoundCeil(escalaDaOrdem))
 
 	orderType := "FABRICACAO"
 	demandType := input.DemandType
@@ -1413,7 +1469,7 @@ func (s *MRPServiceImpl) calcNetReqFast(
 			return nil, err
 		}
 		if fonte != nil {
-			netReq = aplicaPoliticaDeLote(netReq, fonte.MinOrderQty, fonte.OrderMultiple).RoundCeil(escalaDaOrdem)
+			netReq = cached.inteira(aplicaPoliticaDeLote(netReq, fonte.MinOrderQty, fonte.OrderMultiple).RoundCeil(escalaDaOrdem))
 			fonte.Alocado = fonte.Alocado.Add(netReq)
 		}
 	}
@@ -1437,7 +1493,7 @@ func (s *MRPServiceImpl) calcNetReqFast(
 	// por unidade — 60 armários levariam o prazo de um.
 	if orderType == "FABRICACAO" && !s.temPrazoInformado(rulesMap, input.ItemCode, input.Mask) {
 		maiorParte := decimal.Zero
-		for _, q := range entity.DividirPorLoteMaximo(netReq, params.Politica(input.ItemCode).LoteMaximo, cachedItem.multipleLot) {
+		for _, q := range entity.DividirPorLoteMaximo(netReq, params.Politica(input.ItemCode).LoteMaximo, cachedItem.multiploDaOrdem()) {
 			if q.GreaterThan(maiorParte) {
 				maiorParte = q
 			}
@@ -1484,7 +1540,7 @@ func (s *MRPServiceImpl) calcNetReqFast(
 	}
 	// Lote máximo: a necessidade vira tantas ordens quanto precisar, cada uma
 	// com no máximo o lote (múltiplo do lote múltiplo do item).
-	partes := entity.DividirPorLoteMaximo(netReq, params.Politica(input.ItemCode).LoteMaximo, cachedItem.multipleLot)
+	partes := entity.DividirPorLoteMaximo(netReq, params.Politica(input.ItemCode).LoteMaximo, cachedItem.multiploDaOrdem())
 	output.PlannedOrders = make([]*entity.PlannedOrderSuggestion, 0, len(partes))
 	for _, q := range partes {
 		o := *mainOrder
@@ -1963,6 +2019,7 @@ func (s *MRPServiceImpl) ensureItemCache(ctx context.Context, itemCache map[int6
 		cached.reorderPoint = item.Planning.ReorderPoint
 		cached.minimumLot = item.Planning.MinimumLot
 		cached.multipleLot = item.Planning.MultipleLot
+		cached.semFracao = !item.Warehouse.AcceptsFractionalQuantity
 		cached.prazoCompra = item.Planning.PurchaseLeadTimeDays
 		cached.prazoFabricacao = item.Planning.ManufacturingLeadTimeDays
 		cached.foraDoMRP = item.ForaDoMRP()
@@ -2466,6 +2523,36 @@ func mpsPeriodToDate(periodType string, periodValue, year int) time.Time {
 // É a ordem que SAP e FoccoERP usam — primeiro o mínimo, depois o múltiplo —
 // porque arredondar para o múltiplo antes poderia devolver uma quantidade
 // abaixo do mínimo.
+// inteira arredonda para cima a quantidade do item que não aceita fração.
+func (c *cachedItemMRP) inteira(q decimal.Decimal) decimal.Decimal {
+	if c != nil && c.semFracao && q.IsPositive() {
+		return q.Ceil()
+	}
+	return q
+}
+
+// multiploDaOrdem: o lote múltiplo do item; sem ele, 1 para o item que não
+// aceita fração (o lote máximo não pode partir a ordem em pedaços fracionados).
+func (c *cachedItemMRP) multiploDaOrdem() decimal.Decimal {
+	if c == nil {
+		return decimal.Zero
+	}
+	if c.semFracao && !c.multipleLot.IsPositive() {
+		return decimal.NewFromInt(1)
+	}
+	return c.multipleLot
+}
+
+// quantidadeDaOrdem aplica à reposição (mínimo-máximo, ponto de pedido) a
+// mesma política da ordem do MRP: lote mínimo, lote múltiplo e quantidade
+// inteira. Antes a reposição ignorava as três.
+func (c *cachedItemMRP) quantidadeDaOrdem(q decimal.Decimal) decimal.Decimal {
+	if c == nil {
+		return q
+	}
+	return c.inteira(aplicaPoliticaDeLote(q, c.minimumLot, c.multipleLot).RoundCeil(escalaDaOrdem))
+}
+
 func aplicaPoliticaDeLote(necessidade, loteMinimo, loteMultiplo decimal.Decimal) decimal.Decimal {
 	if !necessidade.IsPositive() {
 		return necessidade

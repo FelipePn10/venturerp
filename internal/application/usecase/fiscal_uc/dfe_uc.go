@@ -2,6 +2,7 @@ package fiscal_uc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -328,11 +329,38 @@ func (uc *DFeUseCase) Status(ctx context.Context) (*response.DFeStatusResponse, 
 	if err != nil {
 		return nil, err
 	}
-	return &response.DFeStatusResponse{
+	out := &response.DFeStatusResponse{
 		Automatico: st.Automatico, SincronizadoEm: st.SincronizadoEm, UltimaTentativa: st.UltimaTentativa,
 		UltimoErro: st.UltimoErro, PrazoProximo: st.PrazoProximo, PrazoVencido: st.PrazoVencido,
 		IntervaloMinutos: int(IntervaloSincronizacaoDFe.Minutes()), AlertaPrazoDias: repository.AlertaPrazoDias,
-	}, nil
+	}
+	cfg, err := uc.Repo.GetFiscalConfig(ctx)
+	var semConfig *errorsuc.NotFoundError
+	if err != nil && !errors.As(err, &semConfig) {
+		return nil, err
+	}
+	if cfg != nil {
+		out.Ambiente = cfg.FocusNfeAmbiente
+		out.Aviso = avisoDoAmbienteDFe(cfg.FocusNfeAmbiente)
+	}
+	return out, nil
+}
+
+// avisoDoAmbienteDFe: em homologação a Focus consulta o ambiente de testes da
+// SEFAZ, onde não existe nota real emitida contra a empresa — a busca termina
+// "com sucesso" e a lista fica vazia, sem explicação. Foi o caso da Usimac.
+func avisoDoAmbienteDFe(ambiente string) *string {
+	// Mesma regra do cliente da Focus: só "producao" vai à produção; qualquer
+	// outro valor (inclusive vazio) consulta a homologação.
+	if strings.EqualFold(strings.TrimSpace(ambiente), "producao") {
+		return nil
+	}
+	s := "A Focus NF-e está em HOMOLOGAÇÃO (ambiente de testes) na Configuração Fiscal (VFIS0100). " +
+		"Em homologação a SEFAZ não entrega as notas reais emitidas contra a empresa, por isso a lista fica vazia. " +
+		"Para receber as notas, passe o ambiente para produção com o token de produção da Focus " +
+		"(atenção: as notas emitidas pelo sistema também passam a ter valor fiscal) e confirme no painel da Focus " +
+		"que a empresa está habilitada para receber NF-e (manifestação do destinatário)."
+	return &s
 }
 
 // SetAutomatico liga ou desliga a sincronização agendada da empresa.

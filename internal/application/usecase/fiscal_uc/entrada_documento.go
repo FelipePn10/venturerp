@@ -446,6 +446,7 @@ func toFiscalEntryDocumentResponse(e *entity.FiscalEntry) *response.FiscalEntryR
 		ri.PlanoContasNome = it.PlanoContasNome
 		ri.CentroCustoNome = it.CentroCustoNome
 		ri.CfopEntrada = it.CfopEntrada
+		ri.CfopEntradaManual = it.CfopEntradaManual
 		ri.EntryOperationCode = it.EntryOperationCode
 		ri.EntryOperationName = it.EntryOperationName
 		ri.MovimentaEstoque = it.MovimentaEstoque

@@ -347,6 +347,7 @@ type FiscalEntryItemResponse struct {
 	CentroCustoNome      *string  `json:"centro_custo_nome,omitempty"`
 
 	CfopEntrada           *string `json:"cfop_entrada,omitempty"`
+	CfopEntradaManual     bool    `json:"cfop_entrada_manual"`
 	EntryOperationCode    *int64  `json:"entry_operation_code,omitempty"`
 	EntryOperationName    *string `json:"entry_operation_name,omitempty"`
 	MovimentaEstoque      bool    `json:"movimenta_estoque"`
@@ -584,6 +585,10 @@ type DFeStatusResponse struct {
 	PrazoVencido     int        `json:"prazo_vencido"`
 	IntervaloMinutos int        `json:"intervalo_minutos"`
 	AlertaPrazoDias  int        `json:"alerta_prazo_dias"`
+	// Ambiente da Focus NF-e na configuração fiscal (producao ou homologacao).
+	Ambiente string `json:"ambiente,omitempty"`
+	// Aviso explica por que a busca não vai trazer notas (ambiente de testes).
+	Aviso *string `json:"aviso,omitempty"`
 }
 
 // LinhaPedidoCompraResponse é uma linha de pedido de compra que pode ser
