@@ -22,12 +22,14 @@ const TamanhoDaParte = 8 << 20
 // ValidadeDoEnvio: envio parado por mais tempo que isso é descartado.
 const ValidadeDoEnvio = 24 * time.Hour
 
-// Padrões por empresa enquanto ninguém mudou o parâmetro. A cota é um teto,
-// não reserva disco: 5 GB cobrem anos de desenhos e PDFs de uma fábrica média
-// (o mesmo conteúdo conta uma vez); quem precisa de mais recebe aumento na
-// VADM0300. 500 MB por arquivo cobrem um conjunto STEP grande ou um vídeo curto.
+// Padrões por empresa enquanto a VentureERP não definiu outro limite. A cota é
+// um teto, não reserva disco: 2 GB cobrem bem os desenhos e PDFs de uma fábrica
+// média (o mesmo conteúdo conta uma vez) sem pesar no volume compartilhado da
+// VPS; quem precisa de mais recebe aumento pela VentureERP
+// (deploy/production/limite-arquivos.sh). 500 MB por arquivo cobrem um
+// conjunto STEP grande ou um vídeo curto.
 const (
-	CotaPadrao          int64 = 5 << 30
+	CotaPadrao          int64 = 2 << 30
 	TamanhoMaximoPadrao int64 = 500 << 20
 )
 

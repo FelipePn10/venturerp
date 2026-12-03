@@ -6,6 +6,11 @@ pipeline de release.
 
 ## Unreleased
 
+### Melhorias
+- feat(arquivos): cota padrão de arquivos por empresa reduzida de 5 GB para 2 GB, para não pesar no volume
+  compartilhado da VPS. Só a VentureERP altera a cota (`deploy/production/limite-arquivos.sh`); as três empresas
+  em produção já foram ajustadas para 2 GB pelo script em 03/12/2026.
+
 ## [v1.19.23] — 2026-12-03
 
 - feat(documentos): arquivos reais, documentos controlados na OF e espaço para arquivos (`8b7e1e81`)

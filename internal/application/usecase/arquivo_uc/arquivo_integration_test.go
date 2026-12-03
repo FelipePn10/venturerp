@@ -380,7 +380,7 @@ func TestEnvioRespeitaAReservaDoDisco(t *testing.T) {
 	}
 	// A tela mostra a reserva.
 	p, err := uc.Parametros(a.Ctx)
-	if err != nil || p.DiscoReserva != 10<<30 || p.DiscoTotal != total || p.CotaBytes != 5<<30 {
+	if err != nil || p.DiscoReserva != 10<<30 || p.DiscoTotal != total || p.CotaBytes != 2<<30 {
 		t.Fatalf("parâmetros: reserva %d total %d cota %d %v", p.DiscoReserva, p.DiscoTotal, p.CotaBytes, err)
 	}
 }

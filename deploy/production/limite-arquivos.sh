@@ -13,7 +13,7 @@
 #
 # Faixas (as mesmas que o banco confere): cota de 100M a 10T; arquivo de 1M a
 # 4G; o arquivo não passa da cota. --padrao apaga o limite próprio e a empresa
-# volta ao padrão do sistema (5G / 500M). Vale no próximo envio, sem reiniciar.
+# volta ao padrão do sistema (2G / 500M). Vale no próximo envio, sem reiniciar.
 #
 # Variáveis: DB_DIR (credenciais, padrão /opt/venturerp/database),
 # DATABASE_CONTAINER (padrão venturerp-postgres).
@@ -103,7 +103,7 @@ SQL
 esac
 
 psql_base -tA -F ' ' <<'SQL' | while read -r c m quem quando; do
-SELECT COALESCE(p.cota_bytes, 5368709120), COALESCE(p.tamanho_maximo, 524288000),
+SELECT COALESCE(p.cota_bytes, 2147483648), COALESCE(p.tamanho_maximo, 524288000),
        COALESCE(replace(p.alterado_por, ' ', '_'), CASE WHEN p.enterprise_id IS NULL THEN 'padrão' ELSE 'tela' END),
        COALESCE(to_char(p.updated_at, 'YYYY-MM-DD"T"HH24:MI'), '-')
   FROM (SELECT :'empresa'::bigint AS id) e

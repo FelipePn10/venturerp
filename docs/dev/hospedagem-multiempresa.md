@@ -319,7 +319,7 @@ VentureERP, conforme o plano contratado):
 cd /opt/venturerp/database   # ou o checkout, em deploy/production
 ./limite-arquivos.sh venturerp_usimac 1 --ver
 ./limite-arquivos.sh venturerp_usimac 1 20G 1G --responsavel "Nome (VentureERP)" --motivo "plano ampliado"
-./limite-arquivos.sh venturerp_usimac 1 --padrao --responsavel "Nome (VentureERP)"   # volta a 5G / 500M
+./limite-arquivos.sh venturerp_usimac 1 --padrao --responsavel "Nome (VentureERP)"   # volta a 2G / 500M
 ```
 Faixas: cota de 100M a 10T, arquivo de 1M a 4G e nunca acima da cota (o banco
 confere as mesmas faixas). Vale no próximo envio, sem reiniciar. Antes de ampliar,
