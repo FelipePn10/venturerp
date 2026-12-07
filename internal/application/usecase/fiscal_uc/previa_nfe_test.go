@@ -387,11 +387,16 @@ func TestCSTComBeneficioSemCodigoImpedeNoPR(t *testing.T) {
 	if pend := conferirTributacao(notaBase(), items, configBase()); temPendencia(pend, NivelImpede, "itens[1].codigo_beneficio_fiscal") {
 		t.Fatal("CST 00 não exige cBenef")
 	}
+	// SP também exige (a Usimac teve a nota 5903 rejeitada com 930 em 07/12/2026).
 	cfg := configBase()
 	cfg.UFEmpresa = "SP"
-	items[0].CstICMS = strp("51")
+	items[0].CstICMS = strp("50")
+	if pend := conferirTributacao(notaBase(), items, cfg); !temPendencia(pend, NivelImpede, "itens[1].codigo_beneficio_fiscal") {
+		t.Fatal("CST 50 sem cBenef em SP tem de impedir antes da SEFAZ")
+	}
+	cfg.UFEmpresa = "MG"
 	if pend := conferirTributacao(notaBase(), items, cfg); temPendencia(pend, NivelImpede, "itens[1].codigo_beneficio_fiscal") {
-		t.Fatal("SP não exige cBenef")
+		t.Fatal("UF fora da lista não exige cBenef")
 	}
 	// Bug S: a remessa 5901 (CST 50) sem cBenef no PR é barrada antes da SEFAZ.
 	remessa := notaBase()

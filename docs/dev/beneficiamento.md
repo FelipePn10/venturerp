@@ -182,7 +182,11 @@ real está certa e que **não há hoje situação em que os 5,93% sejam destacad
   (`obs_retorno_industrializacao`): o sistema não inventa fundamento legal.
 - **cBenef por empresa.** Nas UFs que exigem o código (o PR, por exemplo), a linha do
   serviço leva `cbenef_diferimento` e a de retorno leva `cbenef_suspensao`. O código
-  correto é decisão da contadora.
+  correto é decisão da contadora. Em SP, vazio usa `SP054020` (art. 402 do RICMS/SP e
+  Portaria CAT 22/2007, CST 50 e 51 na tabela cBenef da SEFAZ-SP) nas duas linhas e na
+  remessa para industrialização. SP está em `ufExigeBeneficioFiscal`: a prévia e a
+  autorização barram o CST com benefício sem código antes de enviar. Antes da v1.19.28
+  SP ficava fora da lista e a Usimac teve a nota 5903 rejeitada com 930 (07/12/2026).
 - **Destinatário com IE.** CST 51 exige contribuinte; sem inscrição estadual a nota é
   recusada antes de existir, com a mensagem pedindo o cadastro.
 - A observação da nota carrega o fundamento por escrito (é o que sustenta o ICMS zero
