@@ -295,6 +295,11 @@ func montarNota(
 	if err != nil {
 		return nil, err
 	}
+	// A Usimac cita a NF de entrada do cliente pelo número nos dados adicionais;
+	// a chave completa continua no grupo de nota referenciada (NFref) do XML.
+	if ref := citacaoDaNFDeEntrada(remessa); ref != "" {
+		nota.Observacao += " - " + ref
+	}
 
 	sequencia := 1
 
@@ -467,3 +472,12 @@ func montarLinhaDeServico(servico ServicoFaturado, sequencia int) (*LinhaDaNota,
 
 // numeroBR escreve a quantidade como o usuário lê nas mensagens: 2,5 e não 2.5.
 func numeroBR(q decimal.Decimal) string { return strings.Replace(q.String(), ".", ",", 1) }
+
+// citacaoDaNFDeEntrada: "RETORNO REF NF 17242", o texto que a Usimac já usa nas
+// notas de retorno que emitia antes do sistema.
+func citacaoDaNFDeEntrada(r *entity.Remessa) string {
+	if r == nil || r.NFeNumber <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("RETORNO REF NF %d", r.NFeNumber)
+}

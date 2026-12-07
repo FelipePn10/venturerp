@@ -520,3 +520,23 @@ func TestDisputaPelaMesmaRemessaExplicaOQueHouve(t *testing.T) {
 		t.Fatalf("erro = %v", err)
 	}
 }
+
+// Cobrar serviço de remessa sem pedido é recusado antes de gravar: sem pedido a
+// nota não teria condição de pagamento (saía à vista) nem análise de crédito.
+func TestFaturarServicoSemPedidoEhRecusado(t *testing.T) {
+	uc, repo, notas := montarFaturamento()
+	repo.remessa.SalesOrderCode = nil
+	_, err := uc.Faturar(context.Background(), pedidoPadrao(), autorValido)
+	if _, ok := errorsuc.AsValidation(err); !ok || !strings.Contains(err.Error(), "Vincular pedido") {
+		t.Fatalf("serviço sem pedido: %v", err)
+	}
+	if len(notas.itens) != 0 {
+		t.Fatal("gravou a nota mesmo recusando")
+	}
+	// Sem serviço continua sem pedido: só devolve sobra e sucata.
+	sem := pedidoPadrao()
+	sem.SemServico, sem.Servico, sem.Devolucoes = true, ServicoFaturado{}, []DevolucaoDeMaterial{sobra(10, "1")}
+	if _, err := uc.Faturar(context.Background(), sem, autorValido); err != nil {
+		t.Fatalf("sem serviço e sem pedido: %v", err)
+	}
+}

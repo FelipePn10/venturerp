@@ -15,8 +15,9 @@ func dec(v string) decimal.Decimal { return decimal.RequireFromString(v) }
 // remessaDaNF5911 reproduz a remessa que originou a NF-e 5.911 de 02/09/2026 — a
 // única nota de beneficiamento emitida de verdade que temos como referência.
 func remessaDaNF5911() *entity.Remessa {
+	pedido := int64(4321) // nota com serviço exige pedido de beneficiamento
 	return &entity.Remessa{
-		ID: 1, NFeNumber: 16906, CustomerCode: 100, Status: entity.StatusAberta,
+		ID: 1, NFeNumber: 16906, CustomerCode: 100, Status: entity.StatusAberta, SalesOrderCode: &pedido,
 		Itens: []*entity.ItemRemessa{
 			{
 				ID: 10, LineNumber: 1, CustomerItemCode: "11000155",
@@ -277,7 +278,7 @@ func TestOutraUFUsaOTextoDaConfiguracao(t *testing.T) {
 	if err != nil {
 		t.Fatalf("nota interna no PR: %v", err)
 	}
-	if nota.UF != "PR" || nota.Observacao != "TEXTO DO PR" {
+	if nota.UF != "PR" || nota.Observacao != "TEXTO DO PR"+" - RETORNO REF NF 16906" {
 		t.Fatalf("UF/texto = %q/%q", nota.UF, nota.Observacao)
 	}
 	if nota.Linhas[0].CBenef != "PR830001" || nota.Linhas[1].CBenef != "PR840007" {

@@ -618,8 +618,7 @@ func conferirNota(
 			"ajuste os percentuais das parcelas na VFIN0110 — Condições de Pagamento; a nota sai como parcela única enquanto isso")
 	}
 	if plano.Origem == "SEM_CONDICAO" {
-		atencao("pagamento", "a nota não tem condição de pagamento, então sai como à vista e gera um único título",
-			"vincule a condição de pagamento ao pedido de venda, ou defina a condição padrão do cliente em VCLI0500 — Cadastro de Cliente")
+		atencao("pagamento", "a nota não tem condição de pagamento, então sai como à vista e gera um único título", comoInformarACondicao(exit))
 	}
 	for _, parcela := range plano.Parcelas {
 		if parcela.Estimado {
@@ -707,4 +706,18 @@ var ufExigeBeneficioFiscal = map[string]bool{"PR": true, "RS": true, "RJ": true,
 func campoSemValor(valor string) bool {
 	v := strings.TrimSpace(valor)
 	return v == "" || strings.EqualFold(v, "A preencher") || v == "00000000"
+}
+
+// comoInformarACondicao: a condição é sempre do pedido (a mig. 489 tirou a do
+// cliente); a nota a lê do pedido de novo na prévia e na transmissão.
+func comoInformarACondicao(exit *entity.FiscalExit) string {
+	beneficiamento := exit.SourceType != nil && *exit.SourceType == OrigemBeneficiamento
+	switch {
+	case beneficiamento && exit.SalesOrderCode == nil:
+		return "esta nota de beneficiamento não está ligada a um pedido: descarte o rascunho, vincule o pedido de beneficiamento à remessa em VBEN0100 — Beneficiamento (botão Vincular pedido) e fature de novo; a condição de pagamento vem do pedido"
+	case beneficiamento:
+		return "informe a condição de pagamento no pedido de beneficiamento da remessa, em VVND0200 — Pedido de Venda, campo Cond. pagamento"
+	default:
+		return "informe a condição de pagamento no pedido em VVND0200 — Pedido de Venda, campo Cond. pagamento (dá para trocar até o pedido ser faturado)"
+	}
 }

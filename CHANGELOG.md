@@ -6,6 +6,23 @@ pipeline de release.
 
 ## Unreleased
 
+### Melhorias
+- feat(beneficiamento): a nota de retorno (com ou sem serviço) cita a **NF de entrada do cliente** nos dados
+  adicionais — "RETORNO REF NF 17242", o mesmo texto das notas que ela já emitia —, como a Usimac pediu. A chave
+  completa continua no grupo de nota referenciada do XML.
+- feat(vendas): a **condição de pagamento** de um pedido já gravado pode ser trocada até o faturamento
+  (`PATCH /api/sales-order/{code}/payment-term`). Grava só a condição, registra no histórico do pedido
+  (evento `PAYMENT_TERM`, migração 000522) e, no pedido confirmado, refaz a análise de crédito na mesma
+  transação — se passar do limite, o pedido é bloqueado e a liberação é pedida.
+
+- feat(beneficiamento): a nota **com serviço** exige o pedido de beneficiamento vinculado à remessa — é dele
+  que vêm a condição de pagamento e a análise de crédito. Sem pedido, só a nota sem serviço (sobra/sucata).
+
+### Correções
+- fix(fiscal): o aviso "a nota não tem condição de pagamento" mandava definir a condição no cadastro do
+  cliente (VCLI0500), que não tem mais esse campo desde a migração 489. Agora aponta para o pedido (VVND0200)
+  e, na nota de beneficiamento sem pedido, para o Vincular pedido da VBEN0100.
+
 ## [v1.19.28] — 2026-12-07
 
 - fix(fiscal): cBenef obrigatório em SP (SP054020 no beneficiamento e na remessa) (`8c1a5533`)

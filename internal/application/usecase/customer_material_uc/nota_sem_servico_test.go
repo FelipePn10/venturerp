@@ -5,6 +5,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/fiscal_uc"
 	"strings"
 	"testing"
+	"time"
 
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/customer_material/entity"
@@ -59,7 +60,7 @@ func TestNotaSemServicoSoDevolveASobra(t *testing.T) {
 	if nota.NaturezaOperacao != NaturezaSemServico {
 		t.Fatalf("natureza %q", nota.NaturezaOperacao)
 	}
-	if nota.Observacao != ObservacaoSuspensaoSP || strings.Contains(nota.Observacao, "DIFERIMENTO") {
+	if nota.Observacao != ObservacaoSuspensaoSP+" - RETORNO REF NF 16906" || strings.Contains(nota.Observacao, "DIFERIMENTO") {
 		t.Fatalf("observação %q: sem serviço não há diferimento", nota.Observacao)
 	}
 }
@@ -130,7 +131,7 @@ func TestNotaSemServicoForaDeSPExigeOTextoProprio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if nota.Observacao != "Suspensao - retorno nao aplicado RICMS/PR" {
+	if nota.Observacao != "Suspensao - retorno nao aplicado RICMS/PR"+" - RETORNO REF NF 16906" {
 		t.Fatalf("observação %q", nota.Observacao)
 	}
 	if nota.Linhas[0].CBenef != "PR840007" {
@@ -144,7 +145,7 @@ func TestNotaSemServicoEmSPUsaOTextoDaContadoraQuandoHouver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if nota.Observacao != "TEXTO DA CONTADORA" {
+	if nota.Observacao != "TEXTO DA CONTADORA"+" - RETORNO REF NF 16906" {
 		t.Fatalf("observação %q", nota.Observacao)
 	}
 }
@@ -156,7 +157,7 @@ func TestNotaComServicoIgnoraOTextoSemServico(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if nota.Observacao != ObservacaoCAT22 || nota.Linhas[0].CFOP != "5124" {
+	if nota.Observacao != ObservacaoCAT22+" - RETORNO REF NF 16906" || nota.Linhas[0].CFOP != "5124" {
 		t.Fatalf("nota com serviço mudou: obs %q CFOP %s", nota.Observacao, nota.Linhas[0].CFOP)
 	}
 }
@@ -195,6 +196,37 @@ func TestNotaEmSPUsaOCBenefDaIndustrializacao(t *testing.T) {
 	}
 	if pr.Linhas[0].CBenef != "" {
 		t.Fatalf("fora de SP não se presume cBenef: %q", pr.Linhas[0].CBenef)
+	}
+}
+
+// A Usimac cita a NF de entrada do cliente pelo número nos dados adicionais,
+// com série e data; a chave fica só no grupo de nota referenciada.
+func TestObservacaoCitaANFDeEntrada(t *testing.T) {
+	r := remessaDaNF5911()
+	r.NFeNumber, r.NFeSeries, r.IssueDate = 17242, "002", time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
+	chave := "35261143488105000578550020000172421155574310"
+	r.NFeKey = &chave
+	for nome, montar := range map[string]func() (*NotaDeRetorno, error){
+		"sem serviço": func() (*NotaDeRetorno, error) {
+			return MontarNotaDeRetornoSemServico(r, emitenteSP, "SP", []DevolucaoDeMaterial{sobra(10, "1")})
+		},
+		"com serviço": func() (*NotaDeRetorno, error) {
+			return MontarNotaDeRetorno(r, emitenteSP, "SP", servicoDaNF5911(), []DevolucaoDeMaterial{sobra(10, "1")})
+		},
+	} {
+		nota, err := montar()
+		if err != nil {
+			t.Fatal(nome, err)
+		}
+		if !strings.HasSuffix(nota.Observacao, " - RETORNO REF NF 17242") {
+			t.Errorf("%s: observação não cita a NF de entrada: %q", nome, nota.Observacao)
+		}
+		if strings.Contains(nota.Observacao, chave) {
+			t.Errorf("%s: a chave não vai nos dados adicionais: %q", nome, nota.Observacao)
+		}
+	}
+	if got := citacaoDaNFDeEntrada(&entity.Remessa{NFeNumber: 5}); got != "RETORNO REF NF 5" {
+		t.Errorf("citação: %q", got)
 	}
 }
 
@@ -238,7 +270,7 @@ func TestFaturarSemServicoGravaSoODevolvido(t *testing.T) {
 	if cobrado := fiscalentity.ValorCobrado(s, notas.itens); !cobrado.IsZero() {
 		t.Fatalf("valor cobrado %s, esperado zero", cobrado)
 	}
-	if s.InformacoesComplementares == nil || *s.InformacoesComplementares != ObservacaoSuspensaoSP {
+	if s.InformacoesComplementares == nil || !strings.HasPrefix(*s.InformacoesComplementares, ObservacaoSuspensaoSP+" - RETORNO REF NF ") {
 		t.Fatalf("dados adicionais: %v", s.InformacoesComplementares)
 	}
 	if len(notas.itens) != 2 {
@@ -322,7 +354,7 @@ func TestFaturarSemServicoUsaOTextoDaConfiguracao(t *testing.T) {
 	if _, err := uc.Faturar(context.Background(), pedidoSemServico(), autorValido); err != nil {
 		t.Fatal(err)
 	}
-	if *notas.saida.InformacoesComplementares != texto {
+	if !strings.HasPrefix(*notas.saida.InformacoesComplementares, texto+" - RETORNO REF NF ") {
 		t.Fatalf("dados adicionais %q", *notas.saida.InformacoesComplementares)
 	}
 }

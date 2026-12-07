@@ -259,6 +259,8 @@ func conferirLinhasParaConfirmar(ctx context.Context, repo repository.SalesOrder
 type ConfirmacaoRepos struct {
 	Pedidos repository.SalesOrderRepository
 	Estoque stockrepo.StockRepository
+	// Condicao troca a condição de pagamento da capa (AlterarCondicaoPagamento).
+	Condicao CondicaoDoPedido
 }
 
 // EmTransacao roda fn numa transação com os repositórios ligados a ela; erro
