@@ -385,6 +385,7 @@ type FiscalConfigResponse struct {
 	AliquotaCreditoSimples     float64 `json:"aliquota_credito_simples"`
 	CBenefDiferimento          *string `json:"cbenef_diferimento,omitempty"`
 	ObsRetornoIndustrializacao *string `json:"obs_retorno_industrializacao,omitempty"`
+	ObsRetornoSemServico       *string `json:"obs_retorno_sem_servico,omitempty"`
 	CBenefSuspensao            *string `json:"cbenef_suspensao,omitempty"`
 	FocusNfeConfigured         bool    `json:"focus_nfe_configured"`
 	FocusNfeAmbiente           string  `json:"focus_nfe_ambiente"`

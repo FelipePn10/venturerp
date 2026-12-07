@@ -98,6 +98,8 @@ type faturarRequest struct {
 		// só linha em aberto: o servidor escolhe.
 		SalesOrderItemCode *int64 `json:"sales_order_item_code"`
 	} `json:"servico"`
+	// SemServico: nota que só devolve sobra e sucata (5903), sem cobrar serviço.
+	SemServico   bool               `json:"sem_servico"`
 	Devolucoes   []devolucaoRequest `json:"devolucoes"`
 	Destinatario struct {
 		CNPJ            string `json:"cnpj"`
@@ -494,6 +496,7 @@ func (h *CustomerMaterialHandler) Faturar(w http.ResponseWriter, r *http.Request
 
 	pedido := customer_material_uc.PedidoDeFaturamento{
 		RemittanceID: id,
+		SemServico:   body.SemServico,
 		Serie:        body.Serie,
 		DataEmissao:  emissao,
 		Servico: customer_material_uc.ServicoFaturado{

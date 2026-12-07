@@ -234,6 +234,17 @@ func TestNotaSemPedidoAvisaQueEstoqueNaoBaixa(t *testing.T) {
 	}
 }
 
+// A nota de beneficiamento (com ou sem serviço) é da remessa: não baixa estoque
+// próprio, e o aviso de "estoque baixado pela nota" confundia quem emite a sobra.
+func TestNotaDeBeneficiamentoNaoAvisaSobrePedido(t *testing.T) {
+	nota := notaBase()
+	remessa := int64(1)
+	nota.CustomerMaterialRemittanceID = &remessa
+	if pend := conferirNota(nota, itemBase(), configBase(), PlanoDaNota{}); temPendencia(pend, NivelAtencao, "pedido_de_venda") {
+		t.Fatalf("nota de beneficiamento não deveria avisar sobre pedido e estoque: %+v", pend)
+	}
+}
+
 func temPendencia(pend []response.PreviaPendenciaNFe, nivel, campo string) bool {
 	for _, p := range pend {
 		if p.Nivel == nivel && p.Campo == campo {

@@ -630,7 +630,9 @@ func conferirNota(
 	}
 
 	// ── Efeitos fora da nota
-	if exit.SalesOrderCode == nil {
+	// A nota de beneficiamento devolve material do cliente e se liga à remessa,
+	// não ao estoque próprio: o aviso de pedido e estoque não vale para ela.
+	if exit.SalesOrderCode == nil && exit.CustomerMaterialRemittanceID == nil {
 		atencao("pedido_de_venda",
 			// A baixa de estoque acontece de qualquer forma (efeitos da
 			// autorização): o que falta sem pedido é o faturamento e a reserva.
@@ -658,6 +660,8 @@ func rotuloOrigemCondicao(origem string) string {
 	switch origem {
 	case "PEDIDO_DE_VENDA":
 		return "condição de pagamento do pedido de venda"
+	case "SEM_COBRANCA":
+		return "sem cobrança: a nota não gera duplicata (sem pagamento)"
 	default:
 		return "sem condição de pagamento (à vista)"
 	}

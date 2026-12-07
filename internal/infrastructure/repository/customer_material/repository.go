@@ -528,11 +528,6 @@ FOR UPDATE OF i`, mov.RemittanceItemID, enterpriseID).Scan(&saldo, &bloqueada, &
 		valorUnitario = valorDaNota
 	}
 
-	var destino *string
-	if mov.ScrapDestination != nil {
-		d := string(*mov.ScrapDestination)
-		destino = &d
-	}
 	criado, err := scanMovimento(tx.QueryRow(ctx, fmt.Sprintf(`
 INSERT INTO public.customer_material_movements
   (enterprise_id, remittance_item_id, movement_type, quantity, unit_value, cfop, production_order_id,
@@ -541,7 +536,7 @@ VALUES ($1,$2,$3::text::customer_material_movement_type_enum,$4,$5,$6,$7,$8,
         $9::text::customer_material_scrap_destination_enum,$10,$11,$12::uuid)
 RETURNING %s`, strings.ReplaceAll(colunasMovimento, "m.", "")),
 		enterpriseID, mov.RemittanceItemID, string(mov.MovementType), quantidade, valorUnitario,
-		mov.CFOP, mov.ProductionOrderID, mov.FiscalExitID, destino, mov.Reason,
+		mov.CFOP, mov.ProductionOrderID, mov.FiscalExitID, destinoOuNil(mov.ScrapDestination), mov.Reason,
 		mov.IdempotencyKey, usuario))
 	if err != nil {
 		return nil, traduzirErro(err)
@@ -708,6 +703,15 @@ WHERE id = $3 AND enterprise_id = $4`, usuario, motivoGravado, id, enterpriseID)
 	return nil
 }
 
+// destinoOuNil passa a destinação da sucata ao banco como texto.
+func destinoOuNil(d *entity.DestinoSucata) *string {
+	if d == nil {
+		return nil
+	}
+	texto := string(*d)
+	return &texto
+}
+
 // traduzirErro transforma violação de restrição em mensagem que a pessoa entenda.
 // Sem isso, um CHECK do banco chega à tela como texto em inglês do PostgreSQL.
 func traduzirErro(err error) error {
@@ -868,11 +872,12 @@ INSERT INTO public.customer_material_movements
   (enterprise_id, remittance_item_id, movement_type, quantity, unit_value, cfop,
    fiscal_exit_id, scrap_destination, reason, idempotency_key, created_by)
 VALUES ($1,$2,$3::text::customer_material_movement_type_enum,$4,$5,$6,$7,
-        NULL,$8,$9,$10::uuid)
+        $11::text::customer_material_scrap_destination_enum,$8,$9,$10::uuid)
 RETURNING %s`, strings.ReplaceAll(colunasMovimento, "m.", "")),
 			enterpriseID, linha.RemittanceItemID, string(linha.MovementType), quantidade, valor,
 			cfop, fiscalExitID, "baixa pelo faturamento do beneficiamento",
-			chaveDaNota(fiscalExitID, linha.RemittanceItemID, linha.MovementType), usuario))
+			chaveDaNota(fiscalExitID, linha.RemittanceItemID, linha.MovementType), usuario,
+			destinoOuNil(linha.ScrapDestination)))
 		if err != nil {
 			return nil, traduzirErro(err)
 		}

@@ -14,6 +14,10 @@ package customer_material_uc
 //	material         5902   050 (suspensão)       sem destaque
 //	sobra e sucata   5903   050 (suspensão)       sem destaque
 //
+// A nota pode sair SEM serviço quando só sobra e sucata voltam (5903): não há o
+// que cobrar, a nota declara "sem pagamento" e não gera duplicata. O processado
+// (5902) continua exigindo o serviço — é o material aplicado no que se cobra.
+//
 // IRPJ (1,2%) e CSLL (1,08%) NÃO são indicados na NF-e, por orientação da contadora.
 //
 // Somente CFOP interno: a Usimac não faz industrialização interestadual hoje. Os
@@ -73,6 +77,9 @@ type EmitenteDaNota struct {
 	CBenefDiferimento string
 	// CBenefSuspensao vai nas linhas do material que volta (CST 50).
 	CBenefSuspensao string
+	// ObservacaoSemServico é o texto legal da nota sem serviço (só 5903). Vazio só
+	// é aceito em SP.
+	ObservacaoSemServico string
 }
 
 // ObservacaoCAT22 é o texto da nota em São Paulo.
@@ -89,6 +96,27 @@ func (e EmitenteDaNota) observacaoDaNota() (string, error) {
 	return "", errorsuc.NewValidationError(fmt.Sprintf(
 		"informe na Configuração Fiscal o texto legal da nota de retorno de industrialização em %s: "+
 			"a Portaria CAT 22/2007 vale só em São Paulo", e.UF))
+}
+
+// ObservacaoSuspensaoSP é o texto da nota sem serviço em São Paulo: sem a linha do
+// serviço não há diferimento, só a suspensão do material que volta.
+const ObservacaoSuspensaoSP = "SUSPENSAO DO ICMS - ART. 402 DO RICMS/SP - RETORNO DE MERCADORIA NAO APLICADA NA INDUSTRIALIZACAO"
+
+// NaturezaSemServico é a natureza da nota que só devolve sobra e sucata.
+const NaturezaSemServico = "Retorno de mercadoria nao aplicada na industrializacao"
+
+// observacaoSemServico devolve o texto legal da nota sem serviço, com a mesma
+// regra da nota com serviço: nenhum dispositivo é presumido fora de SP.
+func (e EmitenteDaNota) observacaoSemServico() (string, error) {
+	if texto := strings.TrimSpace(e.ObservacaoSemServico); texto != "" {
+		return texto, nil
+	}
+	if e.UF == "SP" {
+		return ObservacaoSuspensaoSP, nil
+	}
+	return "", errorsuc.NewValidationError(fmt.Sprintf(
+		"informe na Configuração Fiscal o texto legal da nota de retorno sem serviço em %s: "+
+			"o art. 402 do RICMS/SP vale só em São Paulo", e.UF))
 }
 
 // NCMServico é o NCM da linha de serviço na nota real: serviço não tem NCM de
@@ -178,6 +206,28 @@ func MontarNotaDeRetorno(
 	servico ServicoFaturado,
 	devolucoes []DevolucaoDeMaterial,
 ) (*NotaDeRetorno, error) {
+	return montarNota(remessa, emitente, ufDestinatario, &servico, devolucoes)
+}
+
+// MontarNotaDeRetornoSemServico monta a nota que só devolve sobra e sucata (5903),
+// sem cobrar serviço. Recusa o processado (5902): ele volta com o serviço cobrado.
+func MontarNotaDeRetornoSemServico(
+	remessa *entity.Remessa,
+	emitente EmitenteDaNota,
+	ufDestinatario string,
+	devolucoes []DevolucaoDeMaterial,
+) (*NotaDeRetorno, error) {
+	return montarNota(remessa, emitente, ufDestinatario, nil, devolucoes)
+}
+
+// montarNota é o montador das duas notas; servico nulo é a nota sem serviço.
+func montarNota(
+	remessa *entity.Remessa,
+	emitente EmitenteDaNota,
+	ufDestinatario string,
+	servico *ServicoFaturado,
+	devolucoes []DevolucaoDeMaterial,
+) (*NotaDeRetorno, error) {
 	if remessa == nil {
 		return nil, errorsuc.NewValidationError("informe a remessa de origem")
 	}
@@ -208,13 +258,12 @@ func MontarNotaDeRetorno(
 	}
 
 	if len(devolucoes) == 0 {
+		if servico == nil {
+			return nil, errorsuc.NewValidationError(
+				"informe a sobra ou a sucata que retorna: a nota sem serviço só devolve material ao cliente")
+		}
 		return nil, errorsuc.NewValidationError(
 			"informe o material que retorna: a nota de beneficiamento devolve o material do cliente junto com o serviço")
-	}
-
-	observacao, err := emitente.observacaoDaNota()
-	if err != nil {
-		return nil, err
 	}
 
 	nota := &NotaDeRetorno{
@@ -222,22 +271,33 @@ func MontarNotaDeRetorno(
 		// entre o que o cliente conhece e o que o sistema emite.
 		NaturezaOperacao: "Venda de mercadoria para industrializacao",
 		UF:               emitente.UF,
-		Observacao:       observacao,
+	}
+	var err error
+	if servico == nil {
+		nota.NaturezaOperacao = NaturezaSemServico
+		nota.Observacao, err = emitente.observacaoSemServico()
+	} else {
+		nota.Observacao, err = emitente.observacaoDaNota()
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	sequencia := 1
 
-	// ── Linha 1: o serviço ────────────────────────────────────────────────────
-	linhaServico, err := montarLinhaDeServico(servico, sequencia)
-	if err != nil {
-		return nil, err
+	// ── Linha 1: o serviço, quando há o que cobrar ────────────────────────────
+	if servico != nil {
+		linhaServico, err := montarLinhaDeServico(*servico, sequencia)
+		if err != nil {
+			return nil, err
+		}
+		linhaServico.CBenef = strings.ToUpper(strings.TrimSpace(emitente.CBenefDiferimento))
+		nota.Linhas = append(nota.Linhas, *linhaServico)
+		nota.ValorServico = linhaServico.ValorTotal
+		nota.ValorPIS = linhaServico.ValorPIS
+		nota.ValorCOFINS = linhaServico.ValorCOFINS
+		sequencia++
 	}
-	linhaServico.CBenef = strings.ToUpper(strings.TrimSpace(emitente.CBenefDiferimento))
-	nota.Linhas = append(nota.Linhas, *linhaServico)
-	nota.ValorServico = linhaServico.ValorTotal
-	nota.ValorPIS = linhaServico.ValorPIS
-	nota.ValorCOFINS = linhaServico.ValorCOFINS
-	sequencia++
 
 	// ── Linhas seguintes: o material do cliente voltando ──────────────────────
 	// Acumula por linha de remessa para conferir o saldo uma vez só: duas
@@ -267,13 +327,18 @@ func MontarNotaDeRetorno(
 		if porItem[item.ID].GreaterThan(item.BalanceQty) {
 			return nil, errorsuc.NewValidationError(fmt.Sprintf(
 				"a devolução de %s do item %s passa do saldo de %s em poder da empresa",
-				porItem[item.ID].String(), item.CustomerItemCode, item.BalanceQty.String()))
+				numeroBR(porItem[item.ID]), item.CustomerItemCode, numeroBR(item.BalanceQty)))
 		}
 
 		cfop := CFOPRetorno
 		movimento := dev.Tipo
 		switch dev.Tipo {
 		case entity.MovimentoRetorno, "":
+			if servico == nil {
+				return nil, errorsuc.NewValidationError(
+					"o item " + item.CustomerItemCode + " está como processado (5902): o processado volta com a cobrança " +
+						"do serviço. Na nota sem serviço devolva só sobra ou sucata (5903)")
+			}
 			cfop = CFOPRetorno
 			movimento = entity.MovimentoRetorno
 		case entity.MovimentoSobra, entity.MovimentoSucata:
@@ -386,3 +451,6 @@ func montarLinhaDeServico(servico ServicoFaturado, sequencia int) (*LinhaDaNota,
 		SalesOrderItemCode: servico.SalesOrderItemCode,
 	}, nil
 }
+
+// numeroBR escreve a quantidade como o usuário lê nas mensagens: 2,5 e não 2.5.
+func numeroBR(q decimal.Decimal) string { return strings.Replace(q.String(), ".", ",", 1) }

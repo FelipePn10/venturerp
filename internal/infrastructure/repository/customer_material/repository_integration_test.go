@@ -572,6 +572,35 @@ func TestBaixaPorNotaNaoPassaDoSaldo(t *testing.T) {
 	}
 }
 
+// TestBaixaPorNotaGravaASucataComDestino: a sucata que sai na nota (5903) volta ao
+// cliente. Sem destino o banco a recusava, e toda nota com sucata ficava em
+// rascunho sem baixa.
+func TestBaixaPorNotaGravaASucataComDestino(t *testing.T) {
+	a := montar(t)
+	r := a.remessa(t, "10")
+	cliente := entity.DestinoCliente
+	movs, err := a.repo.RegistrarMovimentosDaNota(a.ctx, 9004, []domrepo.MovimentoDaNota{
+		{RemittanceItemID: r.Itens[0].ID, MovementType: entity.MovimentoSobra, Quantity: "2", CFOP: "5903"},
+		{RemittanceItemID: r.Itens[0].ID, MovementType: entity.MovimentoSucata, Quantity: "1", CFOP: "5903", ScrapDestination: &cliente},
+	}, a.userID)
+	if err != nil {
+		t.Fatalf("baixa de sobra e sucata pela nota: %v", err)
+	}
+	if len(movs) != 2 || movs[1].ScrapDestination == nil || *movs[1].ScrapDestination != entity.DestinoCliente || movs[0].ScrapDestination != nil {
+		t.Fatalf("destinação gravada errada: %+v", movs)
+	}
+	if got := a.recarregar(t, r.ID).Itens[0].BalanceQty.String(); got != "7" {
+		t.Fatalf("saldo = %s, esperado 7", got)
+	}
+
+	// Sucata sem destino continua recusada, com a mensagem traduzida.
+	if _, err := a.repo.RegistrarMovimentosDaNota(a.ctx, 9005, []domrepo.MovimentoDaNota{
+		{RemittanceItemID: r.Itens[0].ID, MovementType: entity.MovimentoSucata, Quantity: "1", CFOP: "5903"},
+	}, a.userID); err == nil || !strings.Contains(err.Error(), "destinação da sucata") {
+		t.Fatalf("sucata sem destino: erro = %v", err)
+	}
+}
+
 // TestBaixaPorNotaRecusaRemessaBloqueada: material retido não pode virar nota.
 func TestBaixaPorNotaRecusaRemessaBloqueada(t *testing.T) {
 	a := montar(t)

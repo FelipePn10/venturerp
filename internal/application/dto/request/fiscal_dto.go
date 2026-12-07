@@ -316,6 +316,9 @@ type UpdateFiscalConfigDTO struct {
 	// ObsRetornoIndustrializacao: texto legal da nota de retorno do beneficiamento.
 	// Ausente mantém; vazio limpa.
 	ObsRetornoIndustrializacao *string `json:"obs_retorno_industrializacao,omitempty"`
+	// ObsRetornoSemServico: texto legal da nota de retorno sem serviço (só sobra e
+	// sucata). Ausente mantém; vazio limpa.
+	ObsRetornoSemServico *string `json:"obs_retorno_sem_servico,omitempty"`
 	// CBenefSuspensao: cBenef do CST 50 na nota de retorno. Ausente mantém; vazio limpa.
 	CBenefSuspensao *string `json:"cbenef_suspensao,omitempty"`
 }

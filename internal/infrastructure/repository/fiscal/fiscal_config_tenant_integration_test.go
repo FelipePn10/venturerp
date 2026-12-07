@@ -87,6 +87,8 @@ func TestConfiguracaoDoRetornoDeIndustrializacao(t *testing.T) {
 	texto, cbenef := "Suspensao conforme regulamento do Estado", "PR840007"
 	cfg := base()
 	cfg.ObsRetornoIndustrializacao, cfg.CBenefSuspensao = &texto, &cbenef
+	semServico := "  Suspensao do retorno nao aplicado  "
+	cfg.ObsRetornoSemServico = &semServico
 	if _, err := repo.UpdateFiscalConfig(fiscalTenantContext(a), cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -100,11 +102,49 @@ func TestConfiguracaoDoRetornoDeIndustrializacao(t *testing.T) {
 	if got.ObsRetornoIndustrializacao == nil || *got.ObsRetornoIndustrializacao != texto || got.CBenefSuspensao == nil || *got.CBenefSuspensao != cbenef {
 		t.Fatalf("configuração lida errada: %+v", got)
 	}
+	if got.ObsRetornoSemServico == nil || *got.ObsRetornoSemServico != "Suspensao do retorno nao aplicado" {
+		t.Fatalf("texto da nota sem serviço lido errado (deve vir sem espaços nas pontas): %+v", got.ObsRetornoSemServico)
+	}
 	outra, err := repo.GetFiscalConfig(fiscalTenantContext(b))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outra.ObsRetornoIndustrializacao != nil || outra.CBenefSuspensao != nil {
+	if outra.ObsRetornoIndustrializacao != nil || outra.CBenefSuspensao != nil || outra.ObsRetornoSemServico != nil {
 		t.Fatalf("texto legal vazou para outra empresa: %+v", outra)
+	}
+}
+
+// Gravar a configuração com o texto da nota sem serviço vazio limpa o campo (volta ao
+// padrão da UF), e a gravação de outra empresa não o toca.
+func TestTextoDoRetornoSemServicoVazioLimpa(t *testing.T) {
+	pool := testutil.Pool(t)
+	ctx := context.Background()
+	code := int64(1_800_000_000 + testutil.UniqueCode()%100_000_000)
+	var a int64
+	if err := pool.QueryRow(ctx, `INSERT INTO enterprise(code,name) VALUES($1,'Sem servico A') RETURNING id`, code).Scan(&a); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM fiscal_configs WHERE enterprise_id=$1`, a)
+		_, _ = pool.Exec(ctx, `DELETE FROM enterprise WHERE id=$1`, a)
+	})
+	repo := repository.NewFiscalRepositoryPG(pool)
+	cfg := &entity.FiscalConfig{CnpjEmpresa: "12345678000199", RazaoSocial: "Empresa", RegimeTributario: "lucro_real", UFEmpresa: "SP"}
+	texto := "Texto da contadora"
+	cfg.ObsRetornoSemServico = &texto
+	if _, err := repo.UpdateFiscalConfig(fiscalTenantContext(a), cfg); err != nil {
+		t.Fatal(err)
+	}
+	vazio := "   "
+	cfg.ObsRetornoSemServico = &vazio
+	if _, err := repo.UpdateFiscalConfig(fiscalTenantContext(a), cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetFiscalConfig(fiscalTenantContext(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ObsRetornoSemServico != nil {
+		t.Fatalf("texto vazio deveria limpar o campo, ficou %q", *got.ObsRetornoSemServico)
 	}
 }

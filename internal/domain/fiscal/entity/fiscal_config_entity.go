@@ -34,6 +34,10 @@ type FiscalConfig struct {
 	// ObsRetornoIndustrializacao: texto legal da nota de retorno do beneficiamento.
 	// Vazio em SP usa a Portaria CAT 22/2007; nas demais UFs a nota é recusada.
 	ObsRetornoIndustrializacao *string
+	// ObsRetornoSemServico: texto legal da nota de retorno SEM serviço (só sobra e
+	// sucata, CFOP 5903). Vazio em SP usa o art. 402 do RICMS/SP; nas demais UFs a
+	// nota é recusada.
+	ObsRetornoSemServico *string
 	// CBenefSuspensao: cBenef do material que volta (CST 50), na UF que o exige.
 	CBenefSuspensao        *string
 	FocusNfeToken          *string

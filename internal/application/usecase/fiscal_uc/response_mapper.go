@@ -271,6 +271,7 @@ func toFiscalConfigResponse(c *entity.FiscalConfig) *response.FiscalConfigRespon
 		AliquotaCreditoSimples:     c.AliquotaCreditoSimples.InexactFloat64(),
 		CBenefDiferimento:          c.CBenefDiferimento,
 		ObsRetornoIndustrializacao: c.ObsRetornoIndustrializacao,
+		ObsRetornoSemServico:       c.ObsRetornoSemServico,
 		CBenefSuspensao:            c.CBenefSuspensao,
 		FocusNfeConfigured:         c.FocusNfeToken != nil && strings.TrimSpace(*c.FocusNfeToken) != "",
 		FocusNfeAmbiente:           c.FocusNfeAmbiente,

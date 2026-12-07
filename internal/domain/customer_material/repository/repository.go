@@ -128,4 +128,6 @@ type MovimentoDaNota struct {
 	Quantity         string
 	UnitValue        string
 	CFOP             string
+	// ScrapDestination é obrigatório na sucata (CHECK do banco).
+	ScrapDestination *entity.DestinoSucata
 }

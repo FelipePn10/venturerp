@@ -97,6 +97,13 @@ func (uc *UpdateFiscalConfigUseCase) Execute(ctx context.Context, dto request.Up
 		v := strings.TrimSpace(*dto.ObsRetornoIndustrializacao)
 		cfg.ObsRetornoIndustrializacao = &v
 	}
+	if atual != nil && dto.ObsRetornoSemServico == nil {
+		cfg.ObsRetornoSemServico = atual.ObsRetornoSemServico
+	}
+	if dto.ObsRetornoSemServico != nil {
+		v := strings.TrimSpace(*dto.ObsRetornoSemServico)
+		cfg.ObsRetornoSemServico = &v
+	}
 	if atual != nil && dto.CBenefSuspensao == nil {
 		cfg.CBenefSuspensao = atual.CBenefSuspensao
 	}

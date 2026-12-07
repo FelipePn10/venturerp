@@ -150,7 +150,7 @@ func (uc *UseCase) servicoDoPedido(ctx context.Context, remessa *entity.Remessa,
 	if err == nil && qtd.GreaterThan(linha.Saldo()) {
 		return servico, errorsuc.NewValidationError(fmt.Sprintf(
 			"a quantidade do serviço (%s) passa do saldo da linha %d do pedido %d (%s)",
-			qtd.String(), linha.Sequencia, pedido.Numero, linha.Saldo().String()))
+			numeroBR(qtd), linha.Sequencia, pedido.Numero, numeroBR(linha.Saldo())))
 	}
 	code := linha.Code
 	servico.SalesOrderItemCode = &code

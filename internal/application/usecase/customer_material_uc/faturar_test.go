@@ -35,6 +35,8 @@ type notasFalsas struct {
 	// outraCriouORascunho reproduz outra requisição criando o rascunho desta remessa
 	// entre a procura e a gravação.
 	outraCriouORascunho *fiscalentity.FiscalExit
+	// config substitui a configuração fiscal padrão (SP, sem textos).
+	config *fiscalentity.FiscalConfig
 }
 
 // RascunhoDeBeneficiamento devolve o rascunho pendente da remessa, quando o cenário
@@ -66,6 +68,9 @@ func (n *notasFalsas) GetNextNFNumber(context.Context) (int64, error) {
 }
 
 func (n *notasFalsas) GetFiscalConfig(context.Context) (*fiscalentity.FiscalConfig, error) {
+	if n.config != nil {
+		return n.config, nil
+	}
 	return &fiscalentity.FiscalConfig{UFEmpresa: "SP"}, nil
 }
 
