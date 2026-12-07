@@ -26,6 +26,7 @@ package customer_material_uc
 
 import (
 	"fmt"
+	"github.com/FelipePn10/panossoerp/internal/application/usecase/fiscal_uc"
 	"strings"
 
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
@@ -101,6 +102,18 @@ func (e EmitenteDaNota) observacaoDaNota() (string, error) {
 // ObservacaoSuspensaoSP é o texto da nota sem serviço em São Paulo: sem a linha do
 // serviço não há diferimento, só a suspensão do material que volta.
 const ObservacaoSuspensaoSP = "SUSPENSAO DO ICMS - ART. 402 DO RICMS/SP - RETORNO DE MERCADORIA NAO APLICADA NA INDUSTRIALIZACAO"
+
+// cbenef devolve o código configurado ou, em SP, o da industrialização por
+// encomenda: nenhum código é presumido fora de SP.
+func (e EmitenteDaNota) cbenef(configurado string) string {
+	if c := strings.ToUpper(strings.TrimSpace(configurado)); c != "" {
+		return c
+	}
+	if e.UF == "SP" {
+		return fiscal_uc.CBenefIndustrializacaoSP
+	}
+	return ""
+}
 
 // NaturezaSemServico é a natureza da nota que só devolve sobra e sucata.
 const NaturezaSemServico = "Retorno de mercadoria nao aplicada na industrializacao"
@@ -291,7 +304,7 @@ func montarNota(
 		if err != nil {
 			return nil, err
 		}
-		linhaServico.CBenef = strings.ToUpper(strings.TrimSpace(emitente.CBenefDiferimento))
+		linhaServico.CBenef = emitente.cbenef(emitente.CBenefDiferimento)
 		nota.Linhas = append(nota.Linhas, *linhaServico)
 		nota.ValorServico = linhaServico.ValorTotal
 		nota.ValorPIS = linhaServico.ValorPIS
@@ -385,7 +398,7 @@ func montarNota(
 	}
 
 	nota.ValorTotal = nota.ValorServico.Add(nota.ValorMaterial)
-	suspensao := strings.ToUpper(strings.TrimSpace(emitente.CBenefSuspensao))
+	suspensao := emitente.cbenef(emitente.CBenefSuspensao)
 	for i := range nota.Linhas {
 		if nota.Linhas[i].ItemDaRemessa != nil && nota.Linhas[i].CSTICMS == CSTICMSRetorno {
 			nota.Linhas[i].CBenef = suspensao

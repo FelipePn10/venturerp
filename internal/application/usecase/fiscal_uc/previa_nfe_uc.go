@@ -692,9 +692,14 @@ func reais(v decimal.Decimal) string {
 	return "R$ " + strings.Replace(v.StringFixed(2), ".", ",", 1)
 }
 
+// CBenefIndustrializacaoSP: suspensão (CST 50) e diferimento (CST 51) da
+// industrialização por encomenda em SP — art. 402 do RICMS/SP e Portaria CAT
+// 22/2007 (tabela cBenef da SEFAZ-SP). Sem ele a SEFAZ-SP rejeita a nota (930).
+const CBenefIndustrializacaoSP = "SP054020"
+
 // ufExigeBeneficioFiscal: UFs em que a SEFAZ exige o cBenef nos CSTs com
 // benefício (NT 2019.001 e regras próprias de cada estado).
-var ufExigeBeneficioFiscal = map[string]bool{"PR": true, "RS": true, "RJ": true, "SC": true, "GO": true, "DF": true}
+var ufExigeBeneficioFiscal = map[string]bool{"PR": true, "RS": true, "RJ": true, "SC": true, "GO": true, "DF": true, "SP": true}
 
 // campoSemValor reconhece também o que o cadastro da empresa grava enquanto
 // ninguém preencheu ("A preencher", CEP zerado): a SEFAZ aceitaria, e o endereço

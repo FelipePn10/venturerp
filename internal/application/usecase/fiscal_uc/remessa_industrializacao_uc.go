@@ -198,6 +198,10 @@ func (uc *RemessaIndustrializacaoUseCase) Criar(ctx context.Context, osID int64,
 	if cbenef == "" && cst == cstICMSRemessa && cfg.CBenefSuspensao != nil {
 		cbenef = strings.ToUpper(strings.TrimSpace(*cfg.CBenefSuspensao))
 	}
+	// Em SP a suspensão do art. 402 tem código próprio na tabela da SEFAZ-SP.
+	if cbenef == "" && cst == cstICMSRemessa && strings.EqualFold(strings.TrimSpace(cfg.UFEmpresa), "SP") {
+		cbenef = CBenefIndustrializacaoSP
+	}
 	if cbenef == "" && cstComBeneficio[cst] && ufExigeBeneficioFiscal[strings.ToUpper(strings.TrimSpace(cfg.UFEmpresa))] {
 		return nil, errorsuc.NewValidationError(fmt.Sprintf(
 			"no %s a remessa com CST %s exige o código de benefício fiscal (cBenef): informe-o na remessa ou cadastre o cBenef da suspensão em VFIS0100 — Configuração Fiscal (confira o código com a contabilidade)",

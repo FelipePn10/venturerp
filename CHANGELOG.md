@@ -6,6 +6,12 @@ pipeline de release.
 
 ## Unreleased
 
+### Correções
+- fix(fiscal): notas de beneficiamento e remessas para industrialização em **SP** eram rejeitadas pela SEFAZ
+  (930, CST com benefício sem cBenef). SP entrou na lista de UFs que exigem o código — a prévia e a autorização
+  barram antes de enviar — e, sem código na configuração fiscal, a nota em SP usa `SP054020` (art. 402 do
+  RICMS/SP e Portaria CAT 22/2007) no CST 50 e no 51.
+
 ## [v1.19.27] — 2026-12-07
 
 - feat(beneficiamento): nota de retorno sem serviço (só sobra e sucata) (`1e604712`)

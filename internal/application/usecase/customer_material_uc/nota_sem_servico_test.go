@@ -2,6 +2,7 @@ package customer_material_uc
 
 import (
 	"context"
+	"github.com/FelipePn10/panossoerp/internal/application/usecase/fiscal_uc"
 	"strings"
 	"testing"
 
@@ -157,6 +158,43 @@ func TestNotaComServicoIgnoraOTextoSemServico(t *testing.T) {
 	}
 	if nota.Observacao != ObservacaoCAT22 || nota.Linhas[0].CFOP != "5124" {
 		t.Fatalf("nota com serviço mudou: obs %q CFOP %s", nota.Observacao, nota.Linhas[0].CFOP)
+	}
+}
+
+// Em SP a SEFAZ rejeita (930) o CST 50 e o 51 sem cBenef: sem código na
+// configuração, vale o da industrialização por encomenda (SP054020).
+func TestNotaEmSPUsaOCBenefDaIndustrializacao(t *testing.T) {
+	sem, err := MontarNotaDeRetornoSemServico(remessaDaNF5911(), EmitenteDaNota{UF: "SP"}, "SP", []DevolucaoDeMaterial{sobra(10, "1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sem.Linhas[0].CBenef != fiscal_uc.CBenefIndustrializacaoSP {
+		t.Fatalf("5903 em SP sem cBenef: %q", sem.Linhas[0].CBenef)
+	}
+	com, err := MontarNotaDeRetorno(remessaDaNF5911(), EmitenteDaNota{UF: "SP"}, "SP", servicoDaNF5911(), []DevolucaoDeMaterial{sobra(10, "1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range com.Linhas {
+		if l.CBenef != fiscal_uc.CBenefIndustrializacaoSP {
+			t.Fatalf("linha %d (CFOP %s, CST %s) em SP sem cBenef: %q", l.Sequencia, l.CFOP, l.CSTICMS, l.CBenef)
+		}
+	}
+	// O código da configuração vale sobre o padrão.
+	cfg, err := MontarNotaDeRetornoSemServico(remessaDaNF5911(), EmitenteDaNota{UF: "SP", CBenefSuspensao: " sp999999 "}, "SP", []DevolucaoDeMaterial{sobra(10, "1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Linhas[0].CBenef != "SP999999" {
+		t.Fatalf("cBenef da configuração ignorado: %q", cfg.Linhas[0].CBenef)
+	}
+	// Fora de SP nenhum código é presumido.
+	pr, err := MontarNotaDeRetornoSemServico(remessaDaNF5911(), EmitenteDaNota{UF: "PR", ObservacaoSemServico: "TEXTO"}, "PR", []DevolucaoDeMaterial{sobra(10, "1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.Linhas[0].CBenef != "" {
+		t.Fatalf("fora de SP não se presume cBenef: %q", pr.Linhas[0].CBenef)
 	}
 }
 
