@@ -48,6 +48,9 @@ func (uc *UseCase) VincularPedidoDaOF(ctx context.Context, ofID int64, salesOrde
 // divergência ou feito à mão continua de pé.
 const MotivoSemPedido = "material recebido sem pedido de beneficiamento cadastrado"
 
+// MotivoServicoSemPedido recusa a nota que cobra serviço de remessa sem pedido.
+const MotivoServicoSemPedido = "para cobrar o serviço, vincule o pedido de beneficiamento à remessa (botão Vincular pedido): a condição de pagamento da nota vem dele. Para devolver só sobra ou sucata, marque Nota sem serviço"
+
 // conferirPedido garante que o pedido existe nesta empresa, é do mesmo cliente
 // dono do material e ainda pode ser faturado.
 func (uc *UseCase) conferirPedido(ctx context.Context, code, clienteDaRemessa, remessaID int64) (*entity.PedidoDeBeneficiamento, error) {
@@ -111,15 +114,17 @@ func (uc *UseCase) VincularPedido(ctx context.Context, id, salesOrderCode int64,
 
 // servicoDoPedido completa o serviço da nota com a linha do pedido.
 //
-// Remessa sem pedido (legado, ou ambiente sem leitor de pedidos) fatura como
-// antes, com o serviço informado. Com pedido, a linha é a escolhida ou — havendo
-// uma só com saldo — a única; o que a tela não mandou vem do pedido, e a
-// quantidade não pode passar do saldo da linha.
+// Cobrar serviço exige o pedido de beneficiamento: é dele que vêm a condição
+// de pagamento, a análise de crédito e a carteira. Sem pedido a nota saía à
+// vista, sem crédito e sem lugar para informar a condição. Com pedido, a linha
+// é a escolhida ou — havendo uma só com saldo — a única; o que a tela não mandou
+// vem do pedido, e a quantidade não pode passar do saldo da linha.
 func (uc *UseCase) servicoDoPedido(ctx context.Context, remessa *entity.Remessa, servico ServicoFaturado) (ServicoFaturado, error) {
-	if remessa.SalesOrderCode == nil || uc.Pedidos == nil {
-		if servico.SalesOrderItemCode != nil {
-			return servico, errorsuc.NewValidationError("a remessa não tem pedido de beneficiamento vinculado: vincule o pedido antes de escolher a linha")
-		}
+	if remessa.SalesOrderCode == nil {
+		return servico, errorsuc.NewValidationError(MotivoServicoSemPedido)
+	}
+	if uc.Pedidos == nil {
+		// Montagem sem leitor de pedidos (testes antigos): fatura o serviço informado.
 		return servico, nil
 	}
 	pedido, err := uc.conferirPedido(ctx, *remessa.SalesOrderCode, remessa.CustomerCode, remessa.ID)
@@ -206,7 +211,11 @@ func (uc *UseCase) PropostaDeFaturamento(ctx context.Context, id int64) (*Propos
 			})
 		}
 	}
-	if remessa.SalesOrderCode == nil || uc.Pedidos == nil {
+	if remessa.SalesOrderCode == nil {
+		proposta.Aviso = MotivoServicoSemPedido
+		return proposta, nil
+	}
+	if uc.Pedidos == nil {
 		proposta.Aviso = "a remessa não tem pedido de beneficiamento: informe o serviço ou vincule o pedido"
 		return proposta, nil
 	}

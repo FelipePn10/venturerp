@@ -99,6 +99,10 @@ o que a tela mostra, porque é o número que o cliente conhece.
 - **Faturar** traz o serviço da linha do pedido. Com mais de uma linha com saldo, o
   usuário escolhe qual a nota fatura. A linha é dada por atendida **ao autorizar** a
   nota, não ao criar o rascunho.
+- **Nota com serviço exige pedido** (07/12/2026). A condição de pagamento, a análise
+  de crédito e a carteira vêm do pedido; sem ele a nota saía à vista e não havia onde
+  informar a condição. Remessa sem pedido só emite a nota **sem serviço** (sobra e
+  sucata, sem cobrança). A condição se troca no pedido (VVND0200) até o faturamento.
 - ⚠️ `sales_orders` usa `enterprise_code` (`tenant.Code`); o razão de terceiros usa
   `enterprise_id` (`tenant.ID`). O banco ainda recusa vínculo com pedido de outra
   empresa por gatilho.
@@ -191,6 +195,10 @@ real está certa e que **não há hoje situação em que os 5,93% sejam destacad
   recusada antes de existir, com a mensagem pedindo o cadastro.
 - A observação da nota carrega o fundamento por escrito (é o que sustenta o ICMS zero
   no serviço), e a remessa do cliente entra em `NFref` quando a chave foi informada.
+- **A NF de entrada é citada pelo número** nos dados adicionais, depois do texto legal:
+  "... - RETORNO REF NF 17242" (pedido da Usimac em 07/12/2026, no mesmo texto das
+  notas que ela emitia antes do sistema). A chave de 44 dígitos fica só no `NFref`; a prévia do DANFE mostra a nota
+  referenciada como "NF-e 17242, série 2".
 
 ### Nota sem serviço (só sobra e sucata)
 

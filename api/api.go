@@ -1881,8 +1881,9 @@ func (app *application) mount() chi.Router {
 		defer tx.Rollback(ctx)
 		q := sqlc.New(tx)
 		if err := fn(sales_order_uc.ConfirmacaoRepos{
-			Pedidos: salesOrderRepo.NewSalesOrderRepositorySQLC(q),
-			Estoque: stockRepo.NewStockRepositoryTx(tx),
+			Pedidos:  salesOrderRepo.NewSalesOrderRepositorySQLC(q),
+			Estoque:  stockRepo.NewStockRepositoryTx(tx),
+			Condicao: salesOrderRepo.NewCondicaoPedidoRepo(tx),
 		}); err != nil {
 			return err
 		}
@@ -1896,6 +1897,12 @@ func (app *application) mount() chi.Router {
 	unblockSalesOrderUC.Conclusao = conclusaoDoDesbloqueio
 	// O cancelamento solta as reservas e fecha as linhas na mesma transação.
 	cancelSalesOrderUC.Transacao = changeStatusSalesOrderUC.Transacao
+	// Troca da condição de pagamento de pedido já gravado: na mesma transação da
+	// confirmação, com a análise de crédito refeita no pedido confirmado.
+	alterarCondicaoPedidoUC := &sales_order_uc.AlterarCondicaoPagamentoUseCase{
+		Repo: soRepo, Auth: authService, Condicoes: custRepo, Credito: changeStatusSalesOrderUC.CreditChecker,
+		Transacao: changeStatusSalesOrderUC.Transacao, Aprovacoes: aprovacaoUC,
+	}
 	cancelSalesOrderItemUC.Transacao = changeStatusSalesOrderUC.Transacao
 	updateSalesOrderItemUC.Transacao = changeStatusSalesOrderUC.Transacao
 	reposicaoDeReservas.Transacao = changeStatusSalesOrderUC.Transacao
@@ -2506,6 +2513,7 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/repetir", repetirPedidoHandler.Repetir)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/create", salesOrderHandler.Create)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Patch("/{code}/customer-po", handler.SalesOrderCustomerPO(&sales_order_uc.SetCustomerPOUseCase{Repo: salesOrderRepo.NewPedidoCompraRepo(app.db.Pool), Auth: authService}))
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Patch("/{code}/payment-term", handler.SalesOrderPaymentTerm(alterarCondicaoPedidoUC))
 			// Sugestão de IPI/ICMS/ST para orçamento e pedido (mesmo cálculo da nota).
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/tributacao/simular", simularTributacaoHandler.Simular)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/list", salesOrderHandler.List)
