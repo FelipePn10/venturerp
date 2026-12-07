@@ -6,6 +6,10 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.27] — 2026-12-07
+
+- feat(beneficiamento): nota de retorno sem serviço (só sobra e sucata) (`1e604712`)
+
 ### Novidades
 - feat(beneficiamento): nota de retorno **sem serviço** (VBEN0100, opção "Nota sem serviço"): devolve só sobra e
   sucata ao cliente (CFOP 5903), sem cobrança — sai como "sem pagamento" (tPag 90), não gera duplicata, título nem
