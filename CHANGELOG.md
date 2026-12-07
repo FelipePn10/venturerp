@@ -6,6 +6,11 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.29] — 2026-12-07
+
+- fix(vendas): troca de condição com liberação que falha indica o Desbloquear (`9777f713`)
+- feat: condição de pagamento só no pedido (troca no pedido gravado e nota com serviço exige pedido) (`03b4da0e`)
+
 ### Melhorias
 - feat(beneficiamento): a nota de retorno (com ou sem serviço) cita a **NF de entrada do cliente** nos dados
   adicionais — "RETORNO REF NF 17242", o mesmo texto das notas que ela já emitia —, como a Usimac pediu. A chave
