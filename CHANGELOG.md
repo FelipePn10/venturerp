@@ -6,6 +6,10 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.28] — 2026-12-07
+
+- fix(fiscal): cBenef obrigatório em SP (SP054020 no beneficiamento e na remessa) (`8c1a5533`)
+
 ### Correções
 - fix(fiscal): notas de beneficiamento e remessas para industrialização em **SP** eram rejeitadas pela SEFAZ
   (930, CST com benefício sem cBenef). SP entrou na lista de UFs que exigem o código — a prévia e a autorização
