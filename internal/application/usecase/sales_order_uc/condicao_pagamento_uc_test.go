@@ -59,11 +59,14 @@ func (c *creditoFalso) Check(context.Context, int64, repository.SalesOrderReposi
 	return c.aprova, c.err
 }
 
-type aprovacoesFalsas struct{ pedidas int }
+type aprovacoesFalsas struct {
+	pedidas int
+	falha   error
+}
 
 func (a *aprovacoesFalsas) Solicitar(context.Context, aprovacao.Tipo, int64, decimal.Decimal, string) (*aprovacao.Solicitacao, error) {
 	a.pedidas++
-	return &aprovacao.Solicitacao{}, nil
+	return &aprovacao.Solicitacao{}, a.falha
 }
 
 func (a *aprovacoesFalsas) PendenteDoDocumento(context.Context, aprovacao.Tipo, int64) (*aprovacao.Solicitacao, error) {
@@ -126,6 +129,13 @@ func TestTrocaDeCondicaoQueBloqueiaPedeLiberacao(t *testing.T) {
 	if capa.complemento != "de 5 — À vista para 1 — 1 parcela 30 dias" {
 		t.Fatalf("histórico: %q", capa.complemento)
 	}
+}
+
+// A liberação que não abre depois do commit explica o caminho que resta.
+func TestTrocaDeCondicaoComLiberacaoQueFalhaIndicaODesbloqueio(t *testing.T) {
+	aprov := &aprovacoesFalsas{falha: errors.New("banco fora")}
+	_, err := novaTrocaDeCondicao(&capaFalsa{status: "P"}, &creditoFalso{aprova: false}, aprov).Execute(context.Background(), 2, 1)
+	ehValidacaoCom(t, err, "botão Desbloquear")
 }
 
 // Falha na análise desfaz a troca (o erro volta para a transação).

@@ -118,9 +118,12 @@ func (uc *AlterarCondicaoPagamentoUseCase) Execute(ctx context.Context, code, co
 		return nil, err
 	}
 	if res.BloqueadoPorCredito && uc.Aprovacoes != nil {
-		// Depois do commit: a solicitação aponta para o pedido já bloqueado.
+		// Depois do commit: a solicitação aponta para o pedido já bloqueado. Se ela
+		// falhar, repetir a mesma condição não faz nada; sem aprovação pendente, o
+		// Desbloquear do pedido é o caminho (a confirmação não se aplica aqui).
 		if err := solicitarLiberacao(ctx, uc.Aprovacoes, uc.Repo, code); err != nil {
-			return nil, err
+			return nil, errorsuc.NewValidationError(fmt.Sprintf(
+				"a condição foi trocada e o pedido %d foi bloqueado pelo crédito, mas a solicitação de liberação não pôde ser aberta: libere o pedido pelo botão Desbloquear da VVND0200", code))
 		}
 	}
 	return res, nil
