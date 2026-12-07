@@ -188,6 +188,38 @@ real está certa e que **não há hoje situação em que os 5,93% sejam destacad
 - A observação da nota carrega o fundamento por escrito (é o que sustenta o ICMS zero
   no serviço), e a remessa do cliente entra em `NFref` quando a chave foi informada.
 
+### Nota sem serviço (só sobra e sucata)
+
+Quando só sobra ou sucata volta ao cliente e não há serviço a cobrar, a nota sai
+**sem a linha 5124** (`"sem_servico": true` no faturamento). Decidido com a Usimac
+em 07/12/2026:
+
+- **Só 5903.** O processado (5902) é o material aplicado no que se cobra e continua
+  exigindo o serviço; a nota sem serviço o recusa, item por item.
+- CFOP da capa 5903, natureza "Retorno de mercadoria nao aplicada na
+  industrializacao", CST 50 com `cbenef_suspensao`, PIS/COFINS CST 49 sem valor.
+- **Sem cobrança:** o valor cobrado é zero, a NF-e declara `tPag 90` e a autorização
+  não gera título nem receita.
+- **Texto legal próprio** (`obs_retorno_sem_servico`, migração 000521): não há
+  diferimento nessa nota, então o texto da Portaria CAT 22/2007 não serve. Vazio em SP
+  usa "SUSPENSAO DO ICMS - ART. 402 DO RICMS/SP - RETORNO DE MERCADORIA NAO APLICADA
+  NA INDUSTRIALIZACAO" (a confirmar pela contadora); nas demais UFs a nota é recusada
+  até a contadora informar o dispositivo.
+- **Sem IE não recusa:** a exigência vem do CST 51 (rejeição 508), que essa nota não tem.
+- **Não leva o pedido de venda na capa.** Nota ligada ao pedido sem linha dele é
+  tratada na autorização como pedido inteiro faturado, e fecharia o pedido de
+  beneficiamento antes de o serviço ser cobrado. O vínculo é a remessa.
+- **Retomada só da mesma nota.** O rascunho pendente é retomado apenas quando o novo
+  pedido gera as mesmas linhas (CFOP, quantidade, valor e código). Com serviço × sem
+  serviço, ou outra quantidade, o faturamento recusa e pede para transmitir ou
+  descartar o rascunho — antes as linhas casavam pela sequência e a nota podia ficar
+  com um conteúdo e a baixa com outro.
+- **Sucata na nota tem destino CLIENTE.** O banco exige destinação em toda sucata, e
+  a baixa pela nota não a enviava: qualquer nota com sucata (com ou sem serviço)
+  ficava em rascunho sem baixa. A prévia da nota sem cobrança diz "sem cobrança" em
+  vez de "à vista", e a nota de beneficiamento deixou de receber o aviso de "nota sem
+  pedido: o estoque é baixado pela nota" (ela é da remessa e não baixa estoque próprio).
+
 ### Validação em homologação
 
 Notas transmitidas à SEFAZ-PR de homologação pela Focus NF-e em 31/10/2026 (Tecnofer,
@@ -232,7 +264,8 @@ serviço e material, como a SEFAZ exige.
 `POST /api/customer-material/{id}/invoice` (ADMIN) cria a nota e baixa o saldo. A
 tela VBEN0100 tem a aba **Faturamento**, que propõe devolver o saldo
 inteiro de cada linha e deixa escolher, por linha, entre processado (5902), sobra e
-sucata (5903).
+sucata (5903). A opção **Nota sem serviço** esconde o serviço e deixa só sobra e
+sucata.
 
 ### A ordem das operações é a proteção
 

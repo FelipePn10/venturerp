@@ -6,6 +6,22 @@ pipeline de release.
 
 ## Unreleased
 
+### Novidades
+- feat(beneficiamento): nota de retorno **sem serviço** (VBEN0100, opção "Nota sem serviço"): devolve só sobra e
+  sucata ao cliente (CFOP 5903), sem cobrança — sai como "sem pagamento" (tPag 90), não gera duplicata, título nem
+  receita e não fecha o pedido de beneficiamento. O processado (5902) continua exigindo o serviço. Texto legal próprio
+  na Configuração Fiscal (VFIS0100, migração 000521); vazio em SP usa o art. 402 do RICMS/SP.
+
+### Correções
+- fix(beneficiamento): devolver **sucata** pela nota (com ou sem serviço) deixava a nota em rascunho sem baixar o
+  saldo do cliente — a baixa não informava a destinação, que o banco exige. Agora a sucata da nota vai com destino
+  cliente.
+- fix(beneficiamento): repetir o faturamento com outro conteúdo reaproveitava o rascunho pendente, e a nota ficava
+  com as linhas antigas e a baixa com as novas. Agora só retoma a mesma nota; diferente, pede para transmitir ou
+  descartar o rascunho.
+- fix(fiscal): a prévia da nota sem cobrança dizia "à vista"; e a nota de beneficiamento não recebe mais o aviso de
+  "nota sem pedido: o estoque é baixado pela nota".
+
 ## [v1.19.26] — 2026-12-03
 
 - fix(mrp): estoque de segurança e mínimo do cadastro do item, quantidade inteira e falhas de leitura (`6c9531ce`)

@@ -74,7 +74,10 @@ type DadosDoDestinatario = fiscal_uc.DadosFiscaisDoDestinatario
 type PedidoDeFaturamento struct {
 	RemittanceID int64
 	Servico      ServicoFaturado
-	Devolucoes   []DevolucaoDeMaterial
+	// SemServico emite a nota que só devolve sobra e sucata (5903), sem cobrar
+	// nada: Servico tem de vir vazio.
+	SemServico bool
+	Devolucoes []DevolucaoDeMaterial
 	// Destinatario é opcional: vazio, o cadastro do cliente da remessa é consultado.
 	// A tela não precisa montar endereço fiscal, e não deve — isso é do cadastro.
 	Destinatario *DadosDoDestinatario
@@ -131,15 +134,20 @@ func (uc *UseCase) Faturar(ctx context.Context, pedido PedidoDeFaturamento, usua
 
 	// O serviço vem do pedido de beneficiamento: a linha, o preço e o saldo. O
 	// que a tela mandou prevalece; a quantidade não passa do saldo da linha.
-	servico, err := uc.servicoDoPedido(ctx, remessa, pedido.Servico)
-	if err != nil {
+	var servico ServicoFaturado
+	if pedido.SemServico {
+		if servicoInformado(pedido.Servico) {
+			return nil, errorsuc.NewValidationError(
+				"a nota sem serviço não cobra serviço: limpe os dados do serviço ou desmarque \"sem serviço\"")
+		}
+	} else if servico, err = uc.servicoDoPedido(ctx, remessa, pedido.Servico); err != nil {
 		return nil, err
 	}
 
 	// Serviço com diferimento é operação entre contribuintes: a SEFAZ rejeita o CST 51
 	// sem inscrição estadual (508). Recusar aqui evita baixar o saldo de uma nota que
-	// não vai passar.
-	if strings.TrimSpace(destinatario.IE) == "" {
+	// não vai passar. A nota sem serviço não tem CST 51.
+	if !pedido.SemServico && strings.TrimSpace(destinatario.IE) == "" {
 		return nil, errorsuc.NewValidationError(
 			"cadastre a inscrição estadual do cliente: a nota de beneficiamento é operação entre contribuintes")
 	}
@@ -163,7 +171,15 @@ func (uc *UseCase) Faturar(ctx context.Context, pedido PedidoDeFaturamento, usua
 	if config.CBenefSuspensao != nil {
 		emitente.CBenefSuspensao = *config.CBenefSuspensao
 	}
-	nota, err := MontarNotaDeRetorno(remessa, emitente, destinatario.UF, servico, pedido.Devolucoes)
+	if config.ObsRetornoSemServico != nil {
+		emitente.ObservacaoSemServico = *config.ObsRetornoSemServico
+	}
+	var nota *NotaDeRetorno
+	if pedido.SemServico {
+		nota, err = MontarNotaDeRetornoSemServico(remessa, emitente, destinatario.UF, pedido.Devolucoes)
+	} else {
+		nota, err = MontarNotaDeRetorno(remessa, emitente, destinatario.UF, servico, pedido.Devolucoes)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +219,9 @@ func (uc *UseCase) Faturar(ctx context.Context, pedido PedidoDeFaturamento, usua
 		existentes, err := uc.Notas.GetExitItems(ctx, criada.ID)
 		if err != nil {
 			return nil, fmt.Errorf("ler as linhas da nota em aberto: %w", err)
+		}
+		if err := conferirRetomada(criada, existentes, nota); err != nil {
+			return nil, err
 		}
 		for _, it := range existentes {
 			jaGravadas[it.Sequence] = true
@@ -253,10 +272,11 @@ func (uc *UseCase) criarRascunho(
 ) (*fiscalentity.FiscalExit, error) {
 	// 2. Cria a nota em rascunho.
 	saida := &fiscalentity.FiscalExit{
-		NumeroNF:         numero,
-		Serie:            serie,
-		DataEmissao:      emissao,
-		Cfop:             CFOPServico,
+		NumeroNF:    numero,
+		Serie:       serie,
+		DataEmissao: emissao,
+		// O CFOP da capa é o da primeira linha: 5124 com serviço, 5903 sem.
+		Cfop:             nota.Linhas[0].CFOP,
 		NaturezaOperacao: nota.NaturezaOperacao,
 		ValorProdutos:    nota.ValorTotal,
 		ValorPIS:         nota.ValorPIS,
@@ -268,7 +288,7 @@ func (uc *UseCase) criarRascunho(
 		IsActive:       true,
 		CreatedBy:      autor,
 		CustomerCode:   &remessa.CustomerCode,
-		SalesOrderCode: remessa.SalesOrderCode,
+		SalesOrderCode: pedidoDaNota(remessa, nota),
 		SourceType:     textoOuNil("BENEFICIAMENTO"),
 		// O texto legal do diferimento e da suspensão é exigência da nota: sem ele a
 		// operação sai sem o fundamento do ICMS zero.
@@ -360,6 +380,7 @@ func (uc *UseCase) concluirFaturamento(
 			Quantity:         linha.Quantidade.String(),
 			UnitValue:        linha.ValorUnit.String(),
 			CFOP:             linha.CFOP,
+			ScrapDestination: destinoDaSucataNaNota(linha.Movimento),
 		})
 	}
 
@@ -475,6 +496,67 @@ func chaveDaRemessa(remessa *entity.Remessa) *string {
 		return nil
 	}
 	return textoOuNil(*remessa.NFeKey)
+}
+
+// conferirRetomada só deixa retomar o rascunho quando o pedido é a MESMA nota. As
+// linhas casam pela sequência: um rascunho com serviço retomado como nota sem
+// serviço, ou com outra quantidade, ficaria com o conteúdo antigo e a baixa com o
+// novo — nota dizendo uma coisa e saldo baixado de outra.
+func conferirRetomada(criada *fiscalentity.FiscalExit, existentes []*fiscalentity.FiscalExitItem, nota *NotaDeRetorno) error {
+	recusar := func() error {
+		tipo := "sem serviço"
+		if strings.TrimSpace(criada.Cfop) == CFOPServico {
+			tipo = "com serviço"
+		}
+		return errorsuc.NewConflictError(fmt.Sprintf(
+			"a remessa já tem a nota %d em rascunho %s, com outro conteúdo: transmita ou descarte essa nota antes de emitir outra",
+			criada.NumeroNF, tipo))
+	}
+	if strings.TrimSpace(criada.Cfop) != nota.Linhas[0].CFOP {
+		return recusar()
+	}
+	porSequencia := make(map[int]LinhaDaNota, len(nota.Linhas))
+	for _, l := range nota.Linhas {
+		porSequencia[l.Sequencia] = l
+	}
+	for _, it := range existentes {
+		l, ok := porSequencia[it.Sequence]
+		codigo := ""
+		if it.CodigoProduto != nil {
+			codigo = *it.CodigoProduto
+		}
+		if !ok || it.Cfop != l.CFOP || !it.Quantity.Equal(l.Quantidade) || !it.TotalPrice.Equal(l.ValorTotal) ||
+			codigo != strings.TrimSpace(l.CodigoProduto) {
+			return recusar()
+		}
+	}
+	return nil
+}
+
+// destinoDaSucataNaNota: a sucata que sai na nota volta ao CLIENTE. Sem destino o
+// banco recusa a sucata, e a nota ficava em rascunho sem baixa a cada tentativa.
+func destinoDaSucataNaNota(tipo entity.TipoMovimento) *entity.DestinoSucata {
+	if tipo != entity.MovimentoSucata {
+		return nil
+	}
+	destino := entity.DestinoCliente
+	return &destino
+}
+
+// pedidoDaNota liga a nota ao pedido só quando ela fatura o serviço. Nota sem
+// serviço ligada ao pedido não tem linha dele, e a autorização trata nota de
+// pedido sem linha ligada como pedido todo faturado — fecharia o pedido de
+// beneficiamento antes de cobrar o serviço.
+func pedidoDaNota(remessa *entity.Remessa, nota *NotaDeRetorno) *int64 {
+	if nota.ValorServico.IsZero() {
+		return nil
+	}
+	return remessa.SalesOrderCode
+}
+
+// servicoInformado diz se a tela mandou algum dado de serviço.
+func servicoInformado(s ServicoFaturado) bool {
+	return strings.TrimSpace(s.CodigoItem+s.Descricao+s.Unidade+s.Quantidade+s.ValorUnit) != "" || s.SalesOrderItemCode != nil
 }
 
 func textoOuNil(valor string) *string {

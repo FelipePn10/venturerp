@@ -2,6 +2,7 @@ package fiscal_uc
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,5 +68,35 @@ func TestVendaComumContinuaCobrandoOTotal(t *testing.T) {
 	}
 	if len(plano.Parcelas) != 1 || !plano.Parcelas[0].Valor.Equal(decimal.NewFromInt(1000)) {
 		t.Fatalf("venda comum: parcela = total, veio %+v", plano.Parcelas)
+	}
+}
+
+// Nota de beneficiamento sem serviço: só sobra e sucata (5903). Não cobra nada.
+func TestNotaSoDeSobraNaoCobra(t *testing.T) {
+	nota := &fiscalentity.FiscalExit{ID: 4, NumeroNF: 12, Serie: "1", Cfop: "5903", ValorTotal: decimal.RequireFromString("104.91"), DataEmissao: time.Now()}
+	itens := []*fiscalentity.FiscalExitItem{
+		{Sequence: 1, Cfop: "5903", Quantity: decimal.NewFromInt(2), UnitPrice: decimal.RequireFromString("36.93"), TotalPrice: decimal.RequireFromString("73.86")},
+		{Sequence: 2, Cfop: "5903", Quantity: decimal.NewFromInt(1), UnitPrice: decimal.RequireFromString("31.05"), TotalPrice: decimal.RequireFromString("31.05")},
+	}
+	plano, err := resolverPlanoDaNota(context.Background(), nota, itens, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plano.SemCobranca || len(plano.Parcelas) != 0 {
+		t.Fatalf("nota só de sobra não tem parcela: %+v", plano)
+	}
+	payload, _ := montarPayloadNFe(nota, itens, configBase(), plano, TributacaoReforma{})
+	if len(payload.FormaPagamento) != 1 || payload.FormaPagamento[0].FormaPagamento != "90" || len(payload.Duplicatas) != 0 {
+		t.Fatalf("nota só de sobra sai \"sem pagamento\" (tPag 90): %+v / %+v", payload.FormaPagamento, payload.Duplicatas)
+	}
+}
+
+// A prévia não pode dizer "à vista" numa nota que não cobra nada.
+func TestPreviaDizSemCobranca(t *testing.T) {
+	if got := rotuloOrigemCondicao("SEM_COBRANCA"); !strings.Contains(got, "sem cobrança") {
+		t.Fatalf("rótulo = %q", got)
+	}
+	if got := rotuloOrigemCondicao(""); got != "sem condição de pagamento (à vista)" {
+		t.Fatalf("rótulo da venda à vista mudou: %q", got)
 	}
 }
