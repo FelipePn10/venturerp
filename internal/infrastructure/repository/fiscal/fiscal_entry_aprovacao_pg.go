@@ -220,15 +220,20 @@ func (r *FiscalRepositoryPG) AprovarEntrada(ctx context.Context, a repository.Ap
 				fator = decimal.NewFromInt(1)
 			}
 			qtdPedido := m.Quantidade.Div(fator)
-			// Recebido fisicamente e ainda não faturado: já está no estoque.
-			pendenteFisico := l.received.Sub(l.invoiced)
-			if pendenteFisico.IsNegative() {
-				pendenteFisico = decimal.Zero
-			}
-			cobertoPedido := decimal.Min(qtdPedido, pendenteFisico)
-			coberto = cobertoPedido.Mul(fator).Round(6)
 			l.invoiced = l.invoiced.Add(qtdPedido)
-			l.received = l.received.Add(qtdPedido.Sub(cobertoPedido))
+			// Nota que não movimenta estoque (simples faturamento, entrega futura)
+			// só fatura: o material chega depois, pelo recebimento físico. Somar o
+			// recebido fechava o pedido e travava esse recebimento (QA-031).
+			if m.MovimentaEstoque {
+				// Recebido fisicamente e ainda não faturado: já está no estoque.
+				pendenteFisico := l.received.Sub(l.invoiced.Sub(qtdPedido))
+				if pendenteFisico.IsNegative() {
+					pendenteFisico = decimal.Zero
+				}
+				cobertoPedido := decimal.Min(qtdPedido, pendenteFisico)
+				coberto = cobertoPedido.Mul(fator).Round(6)
+				l.received = l.received.Add(qtdPedido.Sub(cobertoPedido))
+			}
 			if err := gravarLinhaPedido(ctx, tx, empresaCode, l); err != nil {
 				return nil, err
 			}
@@ -496,7 +501,9 @@ func estornarAprovacao(ctx context.Context, tx pgx.Tx, empresa, empresaCode int6
 			}
 			qtdPedido := it.qtd.Div(fator)
 			l.invoiced = l.invoiced.Sub(qtdPedido)
-			l.received = l.received.Sub(it.qtd.Sub(it.recebidaAntes).Div(fator))
+			if it.movimenta { // a nota que não movimentou estoque só faturou (QA-031)
+				l.received = l.received.Sub(it.qtd.Sub(it.recebidaAntes).Div(fator))
+			}
 			if err := gravarLinhaPedido(ctx, tx, empresaCode, l); err != nil {
 				return err
 			}

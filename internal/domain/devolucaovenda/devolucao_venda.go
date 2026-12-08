@@ -258,6 +258,8 @@ type Resultado struct {
 	Entradas       int
 	Series         int
 	Comissao       decimal.Decimal // estornada (negativa)
+	// JaEfetivada: outra chamada efetivou antes desta; nada foi feito agora.
+	JaEfetivada bool
 }
 
 type Repository interface {

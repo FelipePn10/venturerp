@@ -186,9 +186,12 @@ func (uc *CompleteProductionOrderUseCase) executar(
 			baixado := map[int64]decimal.Decimal{}
 			entregueAntes := decimal.Zero
 			if b, ok := uc.Repo.(baixasDaOrdemRepository); ok {
-				if baixado, entregueAntes, _, err = b.BaixasDaOrdem(ctx, order.ID); err != nil {
+				var apontado decimal.Decimal
+				if baixado, entregueAntes, apontado, err = b.BaixasDaOrdem(ctx, order.ID); err != nil {
 					return nil, err
 				}
+				// Conferida de novo sob a trava da OF, na gravação (QA-036).
+				delivery.Foto = &entity.FotoDasBaixas{Baixado: baixado, Entregue: entregueAntes, Apontado: apontado}
 			}
 			appendFinishedMovement := func(class string, movementQty decimal.Decimal) {
 				mov := &stockentity.StockMovement{

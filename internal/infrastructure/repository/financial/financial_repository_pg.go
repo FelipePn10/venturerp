@@ -330,8 +330,8 @@ func inserirContaPagar(ctx context.Context, tx pgx.Tx, empresa int64, c *entity.
 			 parcela_numero, parcela_total, parcela_pai_id,
 			 forma_pagamento, plano_contas_id, centro_custo_id,
 			 status_aprovacao, status,
-			 observacao, is_active, criado_por, enterprise_id)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+			 observacao, is_active, criado_por, enterprise_id, conta_bancaria_id)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
 		 RETURNING id, created_at, updated_at`,
 		c.NumeroDocumento, c.TipoDocumento, c.FornecedorID, c.FiscalEntryID, c.PurchaseOrderID,
 		c.DataLancamento, c.DataEmissao, c.DataVencimento,
@@ -339,7 +339,7 @@ func inserirContaPagar(ctx context.Context, tx pgx.Tx, empresa int64, c *entity.
 		c.ParcelaNumero, c.ParcelaTotal, c.ParcelaPaiID,
 		c.FormaPagamento, c.PlanoContasID, c.CentroCustoID,
 		string(c.StatusAprovacao), string(c.Status),
-		c.Observacao, c.IsActive, c.CriadoPor, empresa,
+		c.Observacao, c.IsActive, c.CriadoPor, empresa, c.ContaBancariaID,
 	).Scan(&c.ID, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("creating conta pagar: %w", err)
@@ -1884,7 +1884,7 @@ func (r *FinancialRepositoryPG) GetProdutosVendidos(ctx context.Context, startDa
 		 FROM fiscal_exit_items fei
 		 JOIN fiscal_exits fe ON fe.id = fei.fiscal_exit_id
 		 LEFT JOIN items i ON i.code = fei.item_code AND i.enterprise_id = fe.enterprise_id
-		 LEFT JOIN LATERAL (SELECT (SELECT SUM(sb.total_cost) / NULLIF(SUM(sb.quantity),0) FROM stock_balances sb WHERE sb.item_code = fei.item_code AND sb.enterprise_id = $3) AS custo) c ON TRUE
+		 LEFT JOIN LATERAL (SELECT (SELECT SUM(sb.total_cost) / NULLIF(SUM(GREATEST(sb.quantity, 0)),0) FROM stock_balances sb WHERE sb.item_code = fei.item_code AND sb.enterprise_id = $3) AS custo) c ON TRUE
 		 WHERE fe.data_emissao BETWEEN $1 AND $2 AND fe.status = 'AUTHORIZED' AND fe.enterprise_id = $3
 		 GROUP BY fei.item_code, i.code, i.pdm_description_technique, fei.ncm
 		 ORDER BY valor_total DESC`, startDate, endDate, empresa)
@@ -1907,7 +1907,7 @@ func (r *FinancialRepositoryPG) GetProdutosProduzidos(ctx context.Context, start
 		        COALESCE(MAX(c.custo),0) * SUM(po.produced_qty) AS custo_total
 		 FROM production_orders po
 		 LEFT JOIN items i ON i.code = po.item_code AND i.enterprise_id = po.enterprise_id
-		 LEFT JOIN LATERAL (SELECT (SELECT SUM(sb.total_cost) / NULLIF(SUM(sb.quantity),0) FROM stock_balances sb WHERE sb.item_code = po.item_code AND sb.enterprise_id = $3) AS custo) c ON TRUE
+		 LEFT JOIN LATERAL (SELECT (SELECT SUM(sb.total_cost) / NULLIF(SUM(GREATEST(sb.quantity, 0)),0) FROM stock_balances sb WHERE sb.item_code = po.item_code AND sb.enterprise_id = $3) AS custo) c ON TRUE
 		 WHERE po.created_at BETWEEN $1 AND $2 AND po.status IN ('COMPLETED','CLOSED') AND po.enterprise_id = $3
 		 GROUP BY po.item_code, i.code, i.pdm_description_technique
 		 ORDER BY custo_total DESC`, startDate, endDate, empresa)
@@ -1955,7 +1955,7 @@ func (r *FinancialRepositoryPG) GetFichaTecnicaCusto(ctx context.Context, itemCo
 		 FROM item_structures s
 		 JOIN items pai ON pai.code = s.parent_code AND pai.enterprise_id = $2
 		 LEFT JOIN items i ON i.code = s.child_code AND i.enterprise_id = $2
-		 LEFT JOIN LATERAL (SELECT SUM(sb.total_cost) / NULLIF(SUM(sb.quantity),0) AS custo
+		 LEFT JOIN LATERAL (SELECT SUM(sb.total_cost) / NULLIF(SUM(GREATEST(sb.quantity, 0)),0) AS custo
 		                      FROM stock_balances sb WHERE sb.item_code = s.child_code AND sb.enterprise_id = $2) c ON TRUE
 		 WHERE s.parent_code = $1 AND s.is_active
 		   AND (s.start_date IS NULL OR s.start_date <= CURRENT_DATE)

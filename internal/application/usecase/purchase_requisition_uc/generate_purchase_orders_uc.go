@@ -99,6 +99,14 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 			}
 		}
 
+		// O pedido não compra além do saldo da requisição: antes o pedido saía com a
+		// quantidade pedida e só o atendimento era limitado — compra sem requisição (QA-032).
+		if saldo := reqItem.Balance(); sel.QtyToAttend.GreaterThan(saldo) {
+			result.Skipped = append(result.Skipped, fmt.Sprintf("item %d (%d): a quantidade %s passa do saldo de %s da requisição",
+				reqItem.ItemCode, sel.RequisitionItemID, sel.QtyToAttend.String(), saldo.String()))
+			continue
+		}
+
 		var supplierCode int64
 		if fs, ok := uc.Preferred.(fonteDoItem); ok {
 			// Fonte de suprimento (VSUP0130), na máscara da linha: o informado
@@ -175,7 +183,7 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 				continue
 			}
 			priceTable = def.PurchasePriceTableCode
-			paymentTerm = def.PaymentConditionID
+			paymentTerm = def.PaymentConditionCode
 			invoiceType = def.DefaultInvoiceTypeID
 			financialAccount = def.FinancialAccount
 			freightType = def.FreightType

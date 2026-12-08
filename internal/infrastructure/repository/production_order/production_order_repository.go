@@ -161,6 +161,11 @@ func (r *ProductionOrderRepositoryPGX) RegisterDeliveryWithMovements(ctx context
 	if locked.Status == "COMPLETED" || locked.Status == "CANCELLED" {
 		return nil, errorsuc.NewValidationError("não é possível entregar produção de uma ordem encerrada ou cancelada")
 	}
+	if d.Foto != nil {
+		if err := NewProductionOrderRepositoryPGX(tx).conferirFoto(ctx, d.ProductionOrderID, *d.Foto); err != nil {
+			return nil, err
+		}
+	}
 	if d.IsFinal {
 		pending, err := q.ProductionOperationsPending(ctx, d.ProductionOrderID)
 		if err != nil {
@@ -1400,6 +1405,30 @@ func (r *ProductionOrderRepositoryPGX) BaixasDaOrdem(ctx context.Context, ordem 
 		return nil, decimal.Zero, decimal.Zero, fmt.Errorf("lendo o produzido da ordem: %w", err)
 	}
 	return baixado, entregue, apontado, nil
+}
+
+// ConferirBaixasTravada trava a OF na transação do apontamento e confere que
+// nada mudou desde que as baixas automáticas foram calculadas (QA-036).
+func (r *ProductionOrderRepositoryPGX) ConferirBaixasTravada(ctx context.Context, ordem int64, foto entity.FotoDasBaixas) error {
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := r.pool.Exec(ctx, `SELECT 1 FROM production_orders WHERE id=$1 AND enterprise_id=$2 FOR UPDATE`, ordem, enterpriseID); err != nil {
+		return fmt.Errorf("travando a ordem: %w", err)
+	}
+	return r.conferirFoto(ctx, ordem, foto)
+}
+
+func (r *ProductionOrderRepositoryPGX) conferirFoto(ctx context.Context, ordem int64, foto entity.FotoDasBaixas) error {
+	baixado, entregue, apontado, err := r.BaixasDaOrdem(ctx, ordem)
+	if err != nil {
+		return err
+	}
+	if !foto.Igual(entity.FotoDasBaixas{Baixado: baixado, Entregue: entregue, Apontado: apontado}) {
+		return errorsuc.NewConflictError("a ordem acabou de receber outro apontamento, entrega ou consumo: confira e lance de novo")
+	}
+	return nil
 }
 
 // DestinoDaOFFilha: o almoxarifado em que a OF pai baixa a peça que a OF filha

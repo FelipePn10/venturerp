@@ -189,3 +189,43 @@ func TestIntegrationPurchasePriceTenantResolutionAndAdjustments(t *testing.T) {
 		t.Fatalf("generic table price should carry the order supplier: %v", err)
 	}
 }
+
+// Os itens candidatos da tabela da empresa B são só os itens da B: a junção
+// com items sem a empresa trazia o cadastro de todas as empresas do banco.
+func TestIntegrationCandidatosDaTabelaSaoDaEmpresa(t *testing.T) {
+	q, pool := testutil.Queries(t)
+	repo := pprepo.New(q, pool)
+	itemA, itemB := testutil.UniqueCode(), testutil.UniqueCode()
+	a, b := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		testutil.Exec(t, pool, "DELETE FROM purchase_price_tables WHERE enterprise_id = ANY($1)", []int64{a.ID, b.ID})
+		testutil.Exec(t, pool, "DELETE FROM items WHERE code = ANY($1)", []int64{itemA, itemB})
+	})
+	actor := testutil.Actor(t, pool)
+	testutil.SeedItem(t, pool, a.Ctx, itemA, actor)
+	testutil.SeedItem(t, pool, b.Ctx, itemB, actor)
+	code, err := repo.NextTableCode(b.Ctx, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbl, err := entity.NewPurchasePriceTable(b.ID, code, nil, "Tabela da B", "BRL", actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CreateTable(b.Ctx, tbl); err != nil {
+		t.Fatal(err)
+	}
+	candidatos, err := repo.ListItemCandidates(b.Ctx, b.ID, code, "ALL", "CODE", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	achouB := false
+	for _, c := range candidatos {
+		if c.ItemCode == itemA {
+			t.Fatal("a tabela da B ofereceu item da A")
+		}
+		achouB = achouB || c.ItemCode == itemB
+	}
+	if !achouB {
+		t.Fatal("o item da própria B não veio")
+	}
+}

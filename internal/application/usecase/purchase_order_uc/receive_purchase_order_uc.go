@@ -74,6 +74,12 @@ type EncerramentoPorTolerancia interface {
 	EncerrarSaldoPorTolerancia(ctx context.Context, pedido int64, porLinha map[int64]decimal.Decimal) error
 }
 
+// TravaDoRecebimento trava o pedido e as linhas na transação do recebimento e
+// devolve o recebido de cada linha já com a trava.
+type TravaDoRecebimento interface {
+	TravarRecebido(ctx context.Context, pedido int64) (map[int64]decimal.Decimal, error)
+}
+
 // CertificadoDoLote grava corrida e certificado no lote recebido.
 type CertificadoDoLote interface {
 	RegistrarCertificadoDoLote(ctx context.Context, itemCode int64, mask, lote string, corrida, certificado *string) error
@@ -177,6 +183,9 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 		// A mesma linha pode vir em vários lotes: a tolerância olha o total recebido.
 		recebidoAntes := line.ReceivedQty.Add(receivedByLine[line.Code])
 		remaining := line.RequestedQty.Sub(recebidoAntes).Sub(line.CancelledQty)
+		// A tolerância vale sobre o que continua pedido: o cancelado não volta pela
+		// porta do excesso (QA-032).
+		pedidoLiquido := line.RequestedQty.Sub(line.CancelledQty)
 		var regra RegraDoItem
 		if uc.Regras != nil {
 			var errRegra error
@@ -189,13 +198,13 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 		// a do fornecedor e a da linha.
 		if regra.ToleranciaExcessoPct != nil {
 			toleranceHandled = true
-			limite := line.RequestedQty.Add(regra.ToleranciaExcessoPct.Div(decimal.NewFromInt(100)).Mul(line.RequestedQty))
+			limite := pedidoLiquido.Add(regra.ToleranciaExcessoPct.Div(decimal.NewFromInt(100)).Mul(pedidoLiquido))
 			if recebidoAntes.Add(item.Quantity).GreaterThan(limite.Add(folga)) {
 				return nil, errorsuc.NewValidationError(fmt.Sprintf("o item %d passou da tolerância de excesso do cadastro (%s%%)", item.PurchaseOrderItemCode, regra.ToleranciaExcessoPct.String()))
 			}
 		}
-		if !toleranceHandled && uc.Tolerances != nil && recebidoAntes.Add(item.Quantity).GreaterThan(line.RequestedQty.Add(folga)) {
-			action, message, exceeded, toleranceErr := uc.Tolerances.EvaluatePurchaseTolerance(ctx, order.SupplierCode, "QUANTITY", "RECEIVING_NOTICE", line.RequestedQty, recebidoAntes.Add(item.Quantity))
+		if !toleranceHandled && uc.Tolerances != nil && recebidoAntes.Add(item.Quantity).GreaterThan(pedidoLiquido.Add(folga)) {
+			action, message, exceeded, toleranceErr := uc.Tolerances.EvaluatePurchaseTolerance(ctx, order.SupplierCode, "QUANTITY", "RECEIVING_NOTICE", pedidoLiquido, recebidoAntes.Add(item.Quantity))
 			if toleranceErr != nil {
 				return nil, toleranceErr
 			}
@@ -210,7 +219,8 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 			}
 		}
 		if !toleranceHandled {
-			toleranceRemaining := line.TolerancePct.Div(decimal.NewFromInt(100)).Mul(line.RequestedQty).Add(line.CancelledToleranceQty)
+			// A parte da tolerância já cancelada na linha sai do que ainda se aceita.
+			toleranceRemaining := decimal.Max(line.TolerancePct.Div(decimal.NewFromInt(100)).Mul(pedidoLiquido).Sub(line.CancelledToleranceQty), decimal.Zero)
 			if item.Quantity.GreaterThan(remaining.Add(toleranceRemaining).Add(folga)) {
 				return nil, errorsuc.NewValidationError(fmt.Sprintf("a quantidade recebida %s passa do saldo de %s do item %d do pedido de compra", item.Quantity.StringFixed(4), remaining.StringFixed(4), item.PurchaseOrderItemCode))
 			}
@@ -326,6 +336,21 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 		}
 	}
 	err = emTransacao(ctx, func(r RecebimentoRepos) error {
+		// Saldo e tolerância foram conferidos antes da transação: com o pedido
+		// travado, outro recebimento gravado nesse meio-tempo é recusado, em vez
+		// de as duas entradas irem para o estoque (QA-022).
+		if trava, ok := r.Pedidos.(TravaDoRecebimento); ok {
+			agora, err := trava.TravarRecebido(ctx, dto.PurchaseOrderCode)
+			if err != nil {
+				return err
+			}
+			for codigo := range receivedByLine {
+				if l := byCode[codigo]; l != nil && !agora[codigo].Equal(l.ReceivedQty) {
+					return errorsuc.NewConflictError(fmt.Sprintf(
+						"o pedido de compra %d acabou de receber material em outro lançamento: atualize a tela e confira o saldo antes de receber", dto.PurchaseOrderCode))
+				}
+			}
+		}
 		for _, mov := range entradas {
 			created, err := r.Estoque.CreateMovement(ctx, mov)
 			if err != nil {

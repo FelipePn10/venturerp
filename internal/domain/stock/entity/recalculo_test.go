@@ -67,3 +67,22 @@ func TestRecalculoEntradaDesfeitaSaiPeloPreco(t *testing.T) {
 		t.Errorf("médio devia voltar a 100: %+v", st)
 	}
 }
+
+// QA-033: T1 (a 100), compra a 200, T2 (a 150), estorno de T1. A volta de T1 ao
+// almoxarifado de origem é pelo preço de T1 — antes pegava o 150 de T2.
+func TestRecalculoEstornoDeTransferenciaAntigaFicaComOPrecoDela(t *testing.T) {
+	transf := func(id, de, para int64, q, p int64) (MovimentoCusto, MovimentoCusto) {
+		return MovimentoCusto{ID: id, Almoxarifado: de, Tipo: MovementTypeTransferOut, Quantidade: n(q), Unitario: n(p), Total: n(q * p)},
+			MovimentoCusto{ID: id + 1, Almoxarifado: para, Tipo: MovementTypeTransferIn, Quantidade: n(q), Unitario: n(p), Total: n(q * p)}
+	}
+	o1, i1 := transf(2, 1, 2, 2, 100)
+	o2, i2 := transf(5, 1, 2, 2, 150)
+	t1 := o1.ID
+	volta := MovimentoCusto{ID: 8, Almoxarifado: 1, Tipo: MovementTypeTransferIn, Quantidade: n(2), Unitario: n(100), Total: n(200), EstornaDe: &t1}
+	m := RecalcularCusto(map[ChaveCusto]CostingState{}, []MovimentoCusto{entrada(1, 10, 100), o1, i1, entrada(4, 8, 200), o2, i2, volta})
+	for _, x := range m {
+		if x.MovimentoID == 8 {
+			t.Fatalf("o estorno de T1 mudou de preço: %+v", x)
+		}
+	}
+}

@@ -212,8 +212,20 @@ func TestIntegration_DevolucaoDeCompra(t *testing.T) {
 	if len(avisos) != 1 || !strings.Contains(avisos[0], "5000.00 abatidos") {
 		t.Fatalf("efetivação: %v", avisos)
 	}
+	apuracao := func() string {
+		var v string
+		if err := pool.QueryRow(bg, `SELECT COALESCE(string_agg(imposto || '=' || creditos::text, ',' ORDER BY imposto), '') FROM tax_assessments WHERE enterprise_id=$1`, empresa).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	antes := apuracao()
 	if len(dev.Efetivar(ctx, exit1, actor)) > 1 || !saldoEstoque(chapa).Equal(decimal.NewFromInt(9000)) {
 		t.Fatalf("efetivar de novo não pode repetir: estoque da chapa %s", saldoEstoque(chapa))
+	}
+	// QA-030: nem a apuração dos impostos.
+	if depois := apuracao(); depois != antes {
+		t.Fatalf("efetivar de novo lançou a apuração outra vez: %s → %s", antes, depois)
 	}
 	var descontoDup3 decimal.Decimal
 	if err := pool.QueryRow(bg, `SELECT desconto FROM contas_pagar WHERE enterprise_id=$1 AND numero_documento = 'NF-12345/1 3/3'`, empresa).Scan(&descontoDup3); err != nil {

@@ -50,6 +50,18 @@ func (uc *SupplierUseCase) GetPurchasingDefaults(ctx context.Context, supplierCo
 		}
 	}
 
+	if out.PaymentConditionID != nil {
+		if t, ok := uc.repo.(condicaoPorID); ok {
+			code, achou, err := t.CodigoDaCondicao(ctx, *out.PaymentConditionID)
+			if err != nil {
+				return nil, err
+			}
+			if achou {
+				out.PaymentConditionCode = &code
+			}
+		}
+	}
+
 	// Per-enterprise binding (pasta Empresas).
 	if enterpriseCode != 0 {
 		links, err := uc.repo.ListEnterprises(ctx, s.ID)
@@ -102,4 +114,9 @@ func onlyDigits(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// condicaoPorID traduz o id da condição de pagamento no código, na empresa da sessão.
+type condicaoPorID interface {
+	CodigoDaCondicao(ctx context.Context, id int64) (code int64, achou bool, err error)
 }

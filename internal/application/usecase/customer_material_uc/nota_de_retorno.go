@@ -326,12 +326,25 @@ func montarNota(
 		itens[item.ID] = item
 	}
 
+	// A baixa de cada linha é idempotente por (nota, item, tipo): o mesmo par duas
+	// vezes criaria o rascunho e falharia na segunda baixa, sem saída pela tela.
+	type itemETipo struct {
+		item int64
+		tipo entity.TipoMovimento
+	}
+	repetido := map[itemETipo]bool{}
 	for _, dev := range devolucoes {
 		item, achou := itens[dev.RemittanceItemID]
 		if !achou {
 			return nil, errorsuc.NewValidationError(fmt.Sprintf(
 				"um dos itens escolhidos não pertence à remessa %d: atualize a tela e tente de novo", remessa.NFeNumber))
 		}
+		chave := itemETipo{dev.RemittanceItemID, dev.Tipo}
+		if repetido[chave] {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf(
+				"o item %s aparece duas vezes como %s: some as quantidades numa linha só", item.CustomerItemCode, dev.Tipo))
+		}
+		repetido[chave] = true
 		quantidade, err := decimal.NewFromString(strings.TrimSpace(dev.Quantidade))
 		if err != nil {
 			return nil, errorsuc.NewValidationError(

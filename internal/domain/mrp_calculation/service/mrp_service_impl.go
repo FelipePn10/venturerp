@@ -694,7 +694,7 @@ func (s *MRPServiceImpl) calculateMRP(
 	var safetyInputs []*entity.MRPInput
 	if plan.OrderItemCode == nil {
 		var errSeguranca error
-		safetyInputs, errSeguranca = s.generateSafetyStockDemands(ctx, params, snapshotMap, supplyMap, llcMap, itemCache, allowedItems, restrictedItems)
+		safetyInputs, errSeguranca = s.generateSafetyStockDemands(ctx, params, snapshotMap, supplyMap, rulesMap, llcMap, itemCache, allowedItems, restrictedItems)
 		registrarErro(errs, "estoque_seguranca", errSeguranca)
 	}
 	for _, si := range safetyInputs {
@@ -1024,7 +1024,7 @@ func (s *MRPServiceImpl) calculateMinMax(
 				Demand:          qtc,
 				OrdersPlanned:   qtc,
 				OrdersFirm:      qtdp,
-				StockProjected:  qtdeTotal.Sub(qtc),
+				StockProjected:  qtdeTotal.Add(qtc), // a ordem planejada ENTRA no estoque
 				LLC:             llc,
 				NeedDate:        needDate,
 			}); errPerfil != nil {
@@ -1090,7 +1090,10 @@ func (s *MRPServiceImpl) calculateReorderPoint(
 			continue
 		}
 
-		qtde := decimal.Max(decimal.Zero, snapshot.Quantity.Sub(snapshot.ReservedQty))
+		// A posição soma o que já está pedido (compra e OF em aberto): sem isso
+		// cada rodada pedia de novo enquanto o pedido anterior não chegava.
+		qtdp := firmSupplyForItem(supplyMap, itemCode, maxTime())
+		qtde := decimal.Max(decimal.Zero, snapshot.Quantity.Sub(snapshot.ReservedQty)).Add(qtdp)
 
 		if qtde.LessThanOrEqual(pr) {
 			loteEconomico := cached.quantidadeDaOrdem(pr.Mul(decimal.NewFromInt(2)))
@@ -1136,8 +1139,8 @@ func (s *MRPServiceImpl) calculateReorderPoint(
 				CalculationDate: today(),
 				Demand:          loteEconomico,
 				OrdersPlanned:   loteEconomico,
-				OrdersFirm:      decimal.Zero,
-				StockProjected:  qtde.Sub(loteEconomico),
+				OrdersFirm:      qtdp,
+				StockProjected:  qtde.Add(loteEconomico),
 				LLC:             llc,
 				NeedDate:        needDate,
 			}); errPerfil != nil {
@@ -1207,9 +1210,12 @@ func (s *MRPServiceImpl) calculateKanban(
 			continue
 		}
 
-		qtde := decimal.Zero
+		// Posição = disponível + compra/OF em aberto; cada cartão disparado entra
+		// nela, e o próximo cartão só dispara se ainda faltar.
+		qtdp := firmSupplyForItem(supplyMap, itemCode, maxTime())
+		qtde := qtdp
 		if snapshot, ok := snapshotMap[itemCode]; ok && snapshot != nil {
-			qtde = decimal.Max(decimal.Zero, snapshot.Quantity.Sub(snapshot.ReservedQty))
+			qtde = qtde.Add(decimal.Max(decimal.Zero, snapshot.Quantity.Sub(snapshot.ReservedQty)))
 		}
 
 		for _, card := range group.cards {
@@ -1266,15 +1272,15 @@ func (s *MRPServiceImpl) calculateKanban(
 				CalculationDate: today(),
 				Demand:          qtc,
 				OrdersPlanned:   qtc,
-				OrdersFirm:      decimal.Zero,
-				StockProjected:  qtde.Sub(qtc),
+				OrdersFirm:      qtdp,
+				StockProjected:  qtde.Add(qtc),
 				LLC:             llc,
 				NeedDate:        needDate,
 			}); errPerfil != nil {
 				registrarErro(errs, "perfil", errPerfil)
 			}
 			totalItems++
-			qtde = qtde.Sub(qtc)
+			qtde = qtde.Add(qtc)
 		}
 	}
 
@@ -1928,6 +1934,7 @@ func (s *MRPServiceImpl) generateSafetyStockDemands(
 	params *entity.TypedPlanningParams,
 	snapshotMap map[int64]*entity.StockSnapshot,
 	supplyMap map[int64][]ports.SupplyEntry,
+	rulesMap map[int64][]*entity.ConfiguredItemRule,
 	llcMap map[int64]int,
 	itemCache map[int64]*cachedItemMRP,
 	allowedItems map[int64]struct{},
@@ -1963,14 +1970,18 @@ func (s *MRPServiceImpl) generateSafetyStockDemands(
 		if errItem != nil {
 			return nil, errItem
 		}
-		leadTimeDays := 0
-		needDate := baseDate
+		_ = cached
+		needDate := baseDate.AddDate(0, 0, -1)
 		if params.DataNecessidadeEstoqueFuturo {
+			// A segurança é reposta no prazo do item: compra ou OF que chega
+			// dentro dele já a cobre (com prazo zero, o pedido a caminho era
+			// ignorado e o MRP pedia de novo).
+			leadTimeDays, errPrazo := s.getLeadTimeDays(ctx, rulesMap, itemCache, itemCode)
+			if errPrazo != nil {
+				return nil, errPrazo
+			}
 			needDate = baseDate.AddDate(0, 0, leadTimeDays+1)
-		} else {
-			needDate = baseDate.AddDate(0, 0, -leadTimeDays-1)
 		}
-		_ = cached // cached may be used for future enhancements
 
 		llc := llcMap[itemCode]
 		result = append(result, &entity.MRPInput{
@@ -2319,9 +2330,15 @@ func advanceNettingState(input *entity.MRPInput, output *entity.MRPOutput, snaps
 			planned = planned.Add(order.Quantity)
 		}
 	}
-	snapshotMap[input.ItemCode] = &entity.StockSnapshot{
+	novo := &entity.StockSnapshot{
 		ItemCode: input.ItemCode, Quantity: decimal.Max(decimal.Zero, output.StockProjected.Add(planned)), SnapshotDate: input.NeedDate,
 	}
+	// O cadastro (segurança, mínimo) não é consumido pelo netting: zerá-lo fazia
+	// o MIN_MAX seguinte, no mesmo plano, depender da ordem dos modos.
+	if antigo := snapshotMap[input.ItemCode]; antigo != nil {
+		novo.WarehouseCode, novo.SafetyStock, novo.MinimumStock = antigo.WarehouseCode, antigo.SafetyStock, antigo.MinimumStock
+	}
+	snapshotMap[input.ItemCode] = novo
 	remaining := supplyMap[input.ItemCode][:0]
 	for _, supply := range supplyMap[input.ItemCode] {
 		if supply.ArrivalDate.After(input.NeedDate) {

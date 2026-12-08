@@ -59,6 +59,11 @@ func (uc *GenerateOrdersFromQuotationUseCase) Execute(ctx context.Context, dto r
 	if err != nil {
 		return nil, err
 	}
+	// Cotação encerrada já gerou os pedidos (e os atendimentos da requisição):
+	// gerar de novo duplicava a compra (QA-032).
+	if q.Status == qentity.QuotationClosed || q.Status == qentity.QuotationCancelled {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("a cotação %d está %s: os pedidos dela já foram gerados ou ela foi cancelada", dto.QuotationCode, situacaoDaCotacao(q.Status)))
+	}
 
 	items, err := uc.Quotations.ListItems(ctx, dto.QuotationCode)
 	if err != nil {
@@ -110,7 +115,7 @@ func (uc *GenerateOrdersFromQuotationUseCase) Execute(ctx context.Context, dto r
 				continue
 			}
 			priceTable = def.PurchasePriceTableCode
-			paymentTerm = def.PaymentConditionID
+			paymentTerm = def.PaymentConditionCode
 			invoiceType = def.DefaultInvoiceTypeID
 			financialAccount = def.FinancialAccount
 			if def.FreightType != "" {
@@ -224,9 +229,21 @@ func (uc *GenerateOrdersFromQuotationUseCase) Execute(ctx context.Context, dto r
 		}
 	}
 
+	if len(result.Orders) == 0 {
+		// Nenhum pedido saiu: a cotação continua aberta para corrigir e gerar de novo.
+		result.Pedidos = purchase_order_uc.ToPurchaseOrderResponses(result.Orders)
+		return result, nil
+	}
 	if err := uc.Quotations.UpdateStatus(ctx, dto.QuotationCode, string(qentity.QuotationClosed)); err != nil {
 		result.Skipped = append(result.Skipped, fmt.Sprintf("pedidos gerados, mas a cotação %d não foi encerrada: %v", dto.QuotationCode, err))
 	}
 	result.Pedidos = purchase_order_uc.ToPurchaseOrderResponses(result.Orders)
 	return result, nil
+}
+
+func situacaoDaCotacao(s qentity.QuotationStatus) string {
+	if s == qentity.QuotationCancelled {
+		return "cancelada"
+	}
+	return "encerrada"
 }

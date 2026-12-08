@@ -75,7 +75,7 @@ func (r *FiscalRepositoryPG) EfetivarDevolucao(ctx context.Context, e repository
 		return nil, err
 	}
 	if ja {
-		return &repository.ResultadoDevolucao{}, nil
+		return &repository.ResultadoDevolucao{JaEfetivada: true}, nil
 	}
 	res := &repository.ResultadoDevolucao{}
 
@@ -179,6 +179,10 @@ func (r *FiscalRepositoryPG) EfetivarDevolucao(ctx context.Context, e repository
 	return res, tx.Commit(ctx)
 }
 
+// saldoSemAbatimento: o que resta pagar do título depois de devolver o desconto
+// $3 da devolução (o UPDATE lê os valores de antes).
+const saldoSemAbatimento = `(COALESCE(valor_bruto,0) + COALESCE(juros,0) + COALESCE(multa,0) - GREATEST(COALESCE(desconto,0) - $3, 0) - COALESCE(valor_pago,0))`
+
 // EstornarDevolucao reabre o que a devolução abateu, cancela o crédito a
 // receber (recusa se o fornecedor já pagou) e estorna a contabilização.
 func (r *FiscalRepositoryPG) EstornarDevolucao(ctx context.Context, exitID int64, data time.Time) error {
@@ -215,19 +219,16 @@ func (r *FiscalRepositoryPG) EstornarDevolucao(ctx context.Context, exitID int64
 	rows.Close()
 	for _, a := range as {
 		if a.cp != nil {
-			var pago decimal.Decimal
-			var status string
-			if err := tx.QueryRow(ctx, `SELECT COALESCE(valor_pago,0), status FROM contas_pagar WHERE id=$1 AND enterprise_id=$2 FOR UPDATE`, *a.cp, empresa).Scan(&pago, &status); err != nil {
-				return err
-			}
-			if a.quitou && pago.IsPositive() {
-				return errorsuc.NewValidationError(fmt.Sprintf("o título %d foi pago depois do abatimento da devolução: estorne o pagamento antes", *a.cp))
-			}
+			// Sem o abatimento, o saldo do título é refeito: se sobra o que pagar, ele
+			// volta a ficar em aberto — tenha sido quitado pela própria devolução ou
+			// pago depois por baixa (QA-023). Antes só o "quitou" reabria, e o título
+			// abatido em parte e pago depois ficava PAGO devendo o valor devolvido.
 			if _, err := tx.Exec(ctx,
 				`UPDATE contas_pagar SET desconto = GREATEST(COALESCE(desconto,0) - $3, 0),
-				     status = CASE WHEN $4 THEN 'PENDENTE' ELSE status END,
-				     data_pagamento = CASE WHEN $4 THEN NULL ELSE data_pagamento END, updated_at = NOW()
-				  WHERE id=$1 AND enterprise_id=$2`, *a.cp, empresa, a.valor, a.quitou); err != nil {
+				     status = CASE WHEN status = 'PAGO' AND `+saldoSemAbatimento+` > 0.005 THEN 'PENDENTE' ELSE status END,
+				     data_pagamento = CASE WHEN status = 'PAGO' AND `+saldoSemAbatimento+` > 0.005 THEN NULL ELSE data_pagamento END,
+				     updated_at = NOW()
+				  WHERE id=$1 AND enterprise_id=$2`, *a.cp, empresa, a.valor); err != nil {
 				return err
 			}
 		}
@@ -258,18 +259,15 @@ func (r *FiscalRepositoryPG) ChecarEstornoDevolucao(ctx context.Context, exitID 
 	if err != nil {
 		return err
 	}
-	var cpPago, crRecebido bool
+	// O título a pagar abatido sempre pode voltar (o estorno refaz o saldo dele);
+	// só o crédito a receber já pago pelo fornecedor impede o cancelamento.
+	var crRecebido bool
 	err = r.db.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM fiscal_return_settlements s JOIN contas_pagar c ON c.id = s.conta_pagar_id
-		                 WHERE s.enterprise_id=$1 AND s.fiscal_exit_id=$2 AND s.estornado_em IS NULL AND s.quitou_titulo AND COALESCE(c.valor_pago,0) > 0),
-		        EXISTS (SELECT 1 FROM fiscal_return_settlements s JOIN contas_receber c ON c.id = s.conta_receber_id
+		`SELECT EXISTS (SELECT 1 FROM fiscal_return_settlements s JOIN contas_receber c ON c.id = s.conta_receber_id
 		                 WHERE s.enterprise_id=$1 AND s.fiscal_exit_id=$2 AND s.estornado_em IS NULL AND COALESCE(c.valor_recebido,0) > 0)`,
-		empresa, exitID).Scan(&cpPago, &crRecebido)
+		empresa, exitID).Scan(&crRecebido)
 	if err != nil {
 		return err
-	}
-	if cpPago {
-		return errorsuc.NewValidationError("um título abatido pela devolução foi pago depois: estorne o pagamento antes de cancelar a devolução")
 	}
 	if crRecebido {
 		return errorsuc.NewValidationError("o fornecedor já pagou o crédito da devolução: estorne o recebimento antes de cancelar")

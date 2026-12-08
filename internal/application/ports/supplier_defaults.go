@@ -6,13 +6,17 @@ import "context"
 // the Purchase Order and Fiscal (NF entry) flows. It is the single source of
 // truth for "what does this supplier default to" when a document is created.
 type SupplierPurchasingDefaults struct {
-	SupplierCode       int64   `json:"supplier_code"`
-	SupplierName       string  `json:"supplier_name"`
-	IsActive           bool    `json:"is_active"`
-	PaymentConditionID *int64  `json:"payment_condition_id,omitempty"`
-	FreightType        string  `json:"freight_type"`
-	ICMSContributor    string  `json:"icms_contributor"`
-	StateRegistration  *string `json:"state_registration,omitempty"`
+	SupplierCode       int64  `json:"supplier_code"`
+	SupplierName       string `json:"supplier_name"`
+	IsActive           bool   `json:"is_active"`
+	PaymentConditionID *int64 `json:"payment_condition_id,omitempty"`
+	// PaymentConditionCode é o CÓDIGO da condição acima — o que o pedido de
+	// compra guarda em payment_term_code. Usar o id como código levava o pedido
+	// a outra condição, ou a nenhuma, fora da empresa 1 (QA-027).
+	PaymentConditionCode *int64  `json:"payment_condition_code,omitempty"`
+	FreightType          string  `json:"freight_type"`
+	ICMSContributor      string  `json:"icms_contributor"`
+	StateRegistration    *string `json:"state_registration,omitempty"`
 	// Per-enterprise binding (pasta Empresas). Zero/nil when the supplier has no
 	// link for the requested enterprise.
 	FinancialAccount     *string `json:"financial_account,omitempty"`

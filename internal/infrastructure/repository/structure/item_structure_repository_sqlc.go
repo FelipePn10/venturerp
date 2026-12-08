@@ -302,7 +302,11 @@ func (r *ItemStructureRepositorySQLC) LoadBOMForRoots(
 	rootCodes []int64,
 ) (map[int64][]*entity.ItemStructure, error) {
 
-	edges, err := r.q.LoadBOMForRoots(ctx, rootCodes)
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	edges, err := r.q.LoadBOMForRoots(ctx, rootCodes, empresa)
 	if err != nil {
 		return nil, fmt.Errorf("loading BOM for roots: %w", err)
 	}

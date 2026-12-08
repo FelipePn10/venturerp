@@ -87,8 +87,29 @@ func (uc *AlterarCondicaoPagamentoUseCase) Execute(ctx context.Context, code, co
 		case entity.SalesOrderStatusCancelled:
 			return errorsuc.NewValidationError(fmt.Sprintf("o pedido %d está cancelado: a condição de pagamento não muda mais", code))
 		}
+		// Rascunho e pedido em análise passam pela análise na confirmação ou na
+		// liberação. Pedido bloqueado com liberação pendente espera por ela (outra
+		// análise abriria uma segunda solicitação); bloqueado SEM liberação — a
+		// solicitação falhou depois do commit — é analisado de novo, para a
+		// retentativa abrir a liberação que faltou. O confirmado livre é conferido agora.
+		analisar := entity.SalesOrderStatus(status) == entity.SalesOrderStatusOrder && uc.Credito != nil
+		semLiberacao := false
+		if analisar && bloqueado {
+			if uc.Aprovacoes == nil {
+				analisar = false
+			} else {
+				pendente, err := outraPendente(ctx, uc.Aprovacoes, code, "")
+				if err != nil {
+					return fmt.Errorf("lendo a liberação pendente do pedido %d: %w", code, err)
+				}
+				analisar, semLiberacao = pendente == nil, pendente == nil
+			}
+		}
 		if atual != nil && *atual == condicao {
-			return nil
+			if !semLiberacao {
+				return nil
+			}
+			return uc.analisar(ctx, code, r, res)
 		}
 		anterior := "nenhuma"
 		if atual != nil {
@@ -101,32 +122,34 @@ func (uc *AlterarCondicaoPagamentoUseCase) Execute(ctx context.Context, code, co
 		if err := r.Condicao.GravarCondicao(ctx, code, condicao, autor, complemento); err != nil {
 			return err
 		}
-		// Rascunho e pedido em análise passam pela análise na confirmação ou na
-		// liberação; pedido já bloqueado espera a liberação pendente (outra análise
-		// abriria uma segunda solicitação). O confirmado livre é conferido agora.
-		if entity.SalesOrderStatus(status) != entity.SalesOrderStatusOrder || bloqueado || uc.Credito == nil {
+		if !analisar {
 			return nil
 		}
-		aprovado, err := uc.Credito.Check(ctx, code, r.Pedidos)
-		if err != nil {
-			return errorsuc.NewValidationError("não foi possível conferir o crédito do cliente agora — a condição não foi trocada; tente de novo (" + err.Error() + ")")
-		}
-		res.BloqueadoPorCredito = !aprovado
-		return nil
+		return uc.analisar(ctx, code, r, res)
 	})
 	if err != nil {
 		return nil, err
 	}
 	if res.BloqueadoPorCredito && uc.Aprovacoes != nil {
 		// Depois do commit: a solicitação aponta para o pedido já bloqueado. Se ela
-		// falhar, repetir a mesma condição não faz nada; sem aprovação pendente, o
-		// Desbloquear do pedido é o caminho (a confirmação não se aplica aqui).
+		// falhar, gravar de novo a mesma condição refaz a análise e reabre a liberação.
 		if err := solicitarLiberacao(ctx, uc.Aprovacoes, uc.Repo, code); err != nil {
 			return nil, errorsuc.NewValidationError(fmt.Sprintf(
-				"a condição foi trocada e o pedido %d foi bloqueado pelo crédito, mas a solicitação de liberação não pôde ser aberta: libere o pedido pelo botão Desbloquear da VVND0200", code))
+				"a condição foi gravada e o pedido %d foi bloqueado pelo crédito, mas a solicitação de liberação não pôde ser aberta: escolha a mesma condição de novo no pedido para abrir a liberação, ou libere o pedido pelo botão Desbloquear", code))
 		}
 	}
 	return res, nil
+}
+
+// analisar refaz a análise de crédito na transação da troca; reprovado, o
+// pedido fica bloqueado e a liberação é pedida depois do commit.
+func (uc *AlterarCondicaoPagamentoUseCase) analisar(ctx context.Context, code int64, r ConfirmacaoRepos, res *ResultadoCondicao) error {
+	aprovado, err := uc.Credito.Check(ctx, code, r.Pedidos)
+	if err != nil {
+		return errorsuc.NewValidationError("não foi possível conferir o crédito do cliente agora — a condição não foi trocada; tente de novo (" + err.Error() + ")")
+	}
+	res.BloqueadoPorCredito = !aprovado
+	return nil
 }
 
 func (uc *AlterarCondicaoPagamentoUseCase) condicao(ctx context.Context, code int64) (*custentity.PaymentCondition, error) {

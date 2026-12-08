@@ -67,7 +67,7 @@ func (r *AllocationBaseRepositorySQLC) AddItem(
 		if errors.Is(err, pgx.ErrNoRows) {
 			// A linha só nasce se a base for da empresa: o INSERT ... SELECT não
 			// devolve nada quando a base é de outra.
-			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("base de rateio %d não encontrada", item.AllocationBaseCode))
+			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("base de rateio %d ou centro de custo %d não encontrado nesta empresa", item.AllocationBaseCode, item.CostCenterCode))
 		}
 		return nil, fmt.Errorf("adding allocation base item: %w", err)
 	}

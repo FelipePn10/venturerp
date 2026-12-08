@@ -6,6 +6,66 @@ pipeline de release.
 
 ## Unreleased
 
+### Correções (auditoria de QA de 07/12/2026)
+- fix(corte): o **plano de corte** e os retalhos passam a filtrar pela empresa em toda leitura, alteração e
+  exclusão (planos, peças, barras, padrões, consumos, lotes FIFO e rateio por OF). Antes, num banco com duas
+  empresas, uma via e apagava os planos da outra.
+- fix(compras): os itens candidatos da **tabela de preço de compra** eram de todas as empresas do banco.
+- fix(financeiro): o **financiamento** grava a conta bancária do contrato nos títulos do contas a pagar; número
+  do contrato até 50 caracteres, forma de pagamento até 20 e credor até 200, recusados com mensagem em vez de
+  erro 500; taxa mínima de 0,00000001% a.m. (abaixo disso o cálculo Price dividia por zero); o filtro
+  "Quitados" e a busca pelo nome do fornecedor cadastrado batem com o que a tela mostra; o saldo devedor
+  abate o pagamento parcial (primeiro os juros, depois o principal).
+- fix(beneficiamento): a retomada do rascunho confere também os totais e a natureza da capa (o rascunho sem
+  linhas aceitava outro conteúdo e a capa ficava com o total antigo); o mesmo item com o mesmo tipo duas vezes
+  na nota é recusado antes de gravar.
+- fix(mrp): a reserva da demanda independente deixou de tirar estoque do MRP (compra em dobro); ponto de pedido
+  e kanban contam a compra e a OF em aberto; o estoque projetado soma a ordem planejada (o kanban disparava os
+  cartões em cascata); a segurança vence no prazo do item e aceita a compra a caminho; o netting não apaga a
+  segurança e o mínimo para o modo seguinte do mesmo plano.
+- fix(vendas): pedido bloqueado pelo crédito na troca da condição cuja liberação não chegou a abrir — repetir
+  a mesma condição refaz a análise e pede a liberação (antes devolvia 200 sem nada e o pedido ficava preso).
+  Bloqueado com liberação pendente segue esperando por ela.
+- fix(beneficiamento): a retomada do rascunho confere também o pedido vinculado e os dados adicionais da capa.
+- fix(seguranca): a recusa do código de item no caminho da URL só sai depois da checagem completa do token —
+  token revogado recebe 401, não 409/422.
+
+### Correções (auditoria de QA de 08/12/2026)
+- fix(sped): a NF-e de entrada própria (devolução de venda) sai no C100 como **entrada** (IND_OPER 0) e não
+  soma no ST/DIFAL de saída; o K200 leva só os tipos de item permitidos no Bloco K.
+- fix(compras): dois recebimentos do mesmo pedido ao mesmo tempo — o segundo é recusado em vez de receber o
+  saldo duas vezes; a tolerância de recebimento não reabre a quantidade cancelada; trocar o preço de uma linha
+  comprada em outra unidade recalcula o preço da unidade de estoque.
+- fix(compras): cotação encerrada ou cancelada não gera pedido de novo nem aceita preço; cotação que não gerou
+  pedido continua aberta; a requisição não gera pedido acima do saldo.
+- fix(compras): a condição de pagamento padrão do fornecedor vai certa para o pedido de compra (o pedido
+  recebia o identificador interno no lugar do código); a condição do fornecedor é da empresa (migração 000523).
+- fix(financeiro): estornar a devolução reabre o título que ficou pago só pelo abatimento dela.
+- fix(fiscal): a NF-e de devolução de venda usa o CST de **entrada** de IPI e PIS/COFINS e leva o cBenef e o
+  enquadramento de IPI da venda; a origem 8 da mercadoria vai para a NF-e; efetivar de novo uma devolução já
+  efetivada não lança a apuração outra vez.
+- fix(fiscal): a nota de entrada que não movimenta estoque só fatura o pedido de compra, sem dá-lo como
+  recebido.
+- fix(fiscal): a geração da NF-e de devolução (venda e compra) grava capa, itens e vínculo juntos — uma falha
+  no meio não deixa mais rascunho órfão.
+- fix(estoque): endereço com saldo negativo no almoxarifado não infla mais o custo médio (transferência,
+  consulta e baixas); o recálculo de custo não troca o preço do estorno de uma transferência antiga; dois
+  acertos de inconsistência ao mesmo tempo não aplicam a diferença duas vezes.
+- fix(custos): a consulta do custo-padrão traz todos os componentes (setup, máquina, terceiros, nível próprio,
+  nível inferior e lote); a apuração respeita a vigência das linhas da estrutura, usa a linha da máscara no
+  lugar da genérica do mesmo componente, aplica o rateio pelos centros do roteiro do lote custeado e recusa
+  estrutura circular.
+- fix(engenharia): a consulta de estrutura calcula a perda pela mesma fórmula do custo, da OF e do MRP e usa as
+  perguntas do produto pai na fórmula de quantidade do componente sem configuração própria; estrutura circular
+  não trava mais a consulta, a implosão (onde é usado) nem a verificação de ciclo (migração 000524).
+- fix(vendas): a análise de crédito conta só o saldo a faturar do próprio pedido — o pedido faturado em parte
+  não é mais bloqueado pela parte que já virou título.
+- fix(producao): dois apontamentos (ou apontamento e entrega) da mesma OF ao mesmo tempo — o segundo é recusado
+  em vez de baixar os mesmos materiais duas vezes.
+- fix(custos): base de rateio, regra de rateio e tarifa de centro de trabalho não aceitam centro de custo,
+  conta contábil ou centro de trabalho de outra empresa; a base de rateio com uma linha recusada não fica
+  gravada pela metade.
+
 ## [v1.19.29] — 2026-12-07
 
 - fix(vendas): troca de condição com liberação que falha indica o Desbloquear (`9777f713`)

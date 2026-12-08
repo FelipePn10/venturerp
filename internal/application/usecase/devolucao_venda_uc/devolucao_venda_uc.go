@@ -7,6 +7,7 @@ package devolucao_venda_uc
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,10 @@ type UseCase struct {
 	FinancialRepo financialrepo.FinancialRepository
 	Auth          ports.AuthService
 	Agora         func() time.Time
+	// Transacao grava a NF-e de entrada (capa e itens) e o vínculo com a
+	// devolução juntos: uma falha no meio deixava rascunho órfão (QA-038). Sem
+	// ela (testes), roda direto nos repositórios.
+	Transacao func(ctx context.Context, fn func(fiscal fiscalrepo.FiscalRepository, dev dom.Repository) error) error
 }
 
 func (uc *UseCase) agora() time.Time {
@@ -189,17 +194,35 @@ func (uc *UseCase) GerarNF(ctx context.Context, id int64) (*dom.Devolucao, error
 	if len(d.Itens) > 0 {
 		exit.Cfop = d.Itens[0].CFOP
 	}
-	if exit.NumeroNF, err = uc.Fiscal.GetNextNFNumber(ctx); err != nil {
+	emTransacao := uc.Transacao
+	if emTransacao == nil {
+		emTransacao = func(ctx context.Context, fn func(fiscalrepo.FiscalRepository, dom.Repository) error) error {
+			return fn(uc.Fiscal, uc.Repo)
+		}
+	}
+	if err := emTransacao(ctx, func(fiscal fiscalrepo.FiscalRepository, dev dom.Repository) error {
+		return gravarNFDaDevolucao(ctx, fiscal, dev, d, exit, porID)
+	}); err != nil {
 		return nil, err
 	}
-	criada, err := uc.Fiscal.CreateExit(ctx, exit)
+	return uc.Repo.Obter(ctx, d.ID)
+}
+
+// gravarNFDaDevolucao numera e grava a capa, os itens e o vínculo com a devolução.
+func gravarNFDaDevolucao(ctx context.Context, fiscal fiscalrepo.FiscalRepository, dev dom.Repository, d *dom.Devolucao, exit *entity.FiscalExit, porID map[int64]*entity.FiscalExitItem) error {
+	fl := func(v decimal.Decimal) decimal.Decimal { return v.Round(2) }
+	var err error
+	if exit.NumeroNF, err = fiscal.GetNextNFNumber(ctx); err != nil {
+		return err
+	}
+	criada, err := fiscal.CreateExit(ctx, exit)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for i, it := range d.Itens {
 		o := porID[it.FiscalExitItemID]
 		if o == nil {
-			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("linha %d da NF de venda não encontrada", it.FiscalExitItemID))
+			return errorsuc.NewNotFoundError(fmt.Sprintf("linha %d da NF de venda não encontrada", it.FiscalExitItemID))
 		}
 		origem := it.FiscalExitItemID
 		cfop := it.CFOP
@@ -208,17 +231,17 @@ func (uc *UseCase) GerarNF(ctx context.Context, id int64) (*dom.Devolucao, error
 			Quantity: it.Quantidade, UnitPrice: o.UnitPrice, TotalPrice: fl(it.ValorProdutos),
 			BaseICMS: fl(it.BaseICMS), AliqICMS: o.AliqICMS, ValorICMS: fl(it.ICMS), BaseIPI: fl(it.BaseIPI), AliqIPI: o.AliqIPI, ValorIPI: fl(it.IPI),
 			AliqPIS: o.AliqPIS, ValorPIS: fl(it.PIS), AliqCOFINS: o.AliqCOFINS, ValorCOFINS: fl(it.COFINS), BaseICMSST: fl(it.BaseST), AliqICMSST: o.AliqICMSST, ValorICMSST: fl(it.ST),
-			CstICMS: o.CstICMS, CstIPI: o.CstIPI, CstPIS: o.CstPIS, CstCOFINS: o.CstCOFINS, OrigemMercadoria: o.OrigemMercadoria,
+			// A devolução é ENTRADA (tpNF=0): CST de IPI e de PIS/COFINS de entrada,
+			// não os da venda (QA-028). cBenef e enquadramento seguem os da venda.
+			CstICMS: o.CstICMS, CstIPI: cstIPIDeEntrada(o.CstIPI), CstPIS: cstPisCofinsDeEntrada(o.CstPIS), CstCOFINS: cstPisCofinsDeEntrada(o.CstCOFINS),
+			OrigemMercadoria: o.OrigemMercadoria, CodigoBeneficioFiscal: o.CodigoBeneficioFiscal, IPIEnquadramento: o.IPIEnquadramento,
 			Description: o.Description, UnidadeComercial: o.UnidadeComercial, CodigoProduto: o.CodigoProduto, FiscalExitItemOrigemID: &origem,
 		}
-		if _, err := uc.Fiscal.CreateExitItem(ctx, item); err != nil {
-			return nil, err
+		if _, err := fiscal.CreateExitItem(ctx, item); err != nil {
+			return err
 		}
 	}
-	if err := uc.Repo.VincularNFPropria(ctx, d.ID, criada.ID); err != nil {
-		return nil, err
-	}
-	return uc.Repo.Obter(ctx, d.ID)
+	return dev.VincularNFPropria(ctx, d.ID, criada.ID)
 }
 
 // AoAutorizar: a NF-e de entrada da devolução foi autorizada na SEFAZ — marca
@@ -267,6 +290,10 @@ func (uc *UseCase) efetivar(ctx context.Context, id int64, por uuid.UUID) ([]str
 	res, err := uc.Repo.Efetivar(ctx, dom.Efetivacao{Devolucao: d, Data: hoje, Por: por})
 	if err != nil {
 		return nil, err
+	}
+	if res.JaEfetivada {
+		// Duas efetivações ao mesmo tempo: só a que efetivou lança a apuração (QA-030).
+		return nil, nil
 	}
 	avisos := []string{}
 	if res.Abatido.IsPositive() {
@@ -331,4 +358,38 @@ func (uc *UseCase) PodeCancelarNF(ctx context.Context, exit *entity.FiscalExit) 
 		return errorsuc.NewValidationError(fmt.Sprintf("a NF-e é da devolução de venda %d, já efetivada no estoque e no financeiro: não se cancela", d.Numero))
 	}
 	return nil
+}
+
+// cstIPIDeEntrada: o CST de IPI da saída (50..99) tem o par de entrada (00..49):
+// 50 tributada → 00, 51 alíquota zero → 01, ..., 55 imune → 05, 99 outras → 49.
+func cstIPIDeEntrada(cst *string) *string {
+	if cst == nil {
+		return nil
+	}
+	v := strings.TrimSpace(*cst)
+	par := map[string]string{"50": "00", "51": "01", "52": "02", "53": "03", "54": "04", "55": "05", "99": "49"}
+	if e, ok := par[v]; ok {
+		return &e
+	}
+	return &v
+}
+
+// cstPisCofinsDeEntrada: a devolução de venda entra como "outras operações de
+// entrada" (98) quando a venda foi tributada; as demais vão para o CST de
+// entrada equivalente (alíquota zero 73, isenta 71, sem incidência 74,
+// suspensão 72, monofásica 70) e o resto para 99.
+func cstPisCofinsDeEntrada(cst *string) *string {
+	if cst == nil {
+		return nil
+	}
+	v := strings.TrimSpace(*cst)
+	if n, err := strconv.Atoi(v); err == nil && n >= 50 {
+		return &v // já é de entrada
+	}
+	par := map[string]string{"01": "98", "02": "98", "03": "98", "05": "98", "04": "70", "06": "73", "07": "71", "08": "74", "09": "72"}
+	e, ok := par[v]
+	if !ok {
+		e = "99"
+	}
+	return &e
 }

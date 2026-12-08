@@ -2,7 +2,10 @@ package routing
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/routing/entity"
@@ -29,6 +32,9 @@ func (r *RoutingRepositorySQLC) CreateOperationDocument(ctx context.Context, doc
 		CreatedBy:        pgutil.ToPgUUID(doc.CreatedBy),
 		EnterpriseID:     empresa,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errorsuc.NewNotFoundError("operação ou etapa do roteiro não encontrada nesta empresa")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("gravando o documento da operação: %w", err)
 	}

@@ -238,6 +238,17 @@ func (r *StockRepositorySQLC) CorrigirInconsistencia(ctx context.Context, tipo s
 	if err != nil {
 		return err
 	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("abrindo o acerto de estoque: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	// O item fica travado (como num movimento) ANTES de medir a diferença: dois
+	// acertos ao mesmo tempo aplicavam a mesma diferença duas vezes (QA-033). O
+	// segundo espera, relê já com o primeiro gravado e não acha mais o que acertar.
+	if err := TravarItensTx(ctx, tx, empresa, item); err != nil {
+		return err
+	}
 	achadas, err := r.ListarInconsistencias(ctx, &almox, &item)
 	if err != nil {
 		return err
@@ -251,11 +262,6 @@ func (r *StockRepositorySQLC) CorrigirInconsistencia(ctx context.Context, tipo s
 	if alvo == nil {
 		return errorsuc.NewValidationError("esta inconsistência não existe mais: atualize a lista")
 	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("abrindo o acerto de estoque: %w", err)
-	}
-	defer tx.Rollback(ctx)
 	if err := conferirPeriodoFechado(ctx, tx, empresa, nil); err != nil {
 		return err
 	}

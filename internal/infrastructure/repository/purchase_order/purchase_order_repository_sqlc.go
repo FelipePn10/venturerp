@@ -662,6 +662,41 @@ func (r *PurchaseOrderRepositorySQLC) RegisterItemReceipts(ctx context.Context, 
 	})
 }
 
+// TravarRecebido trava a capa e as linhas do pedido (até o fim da transação
+// de quem chama) e devolve o recebido de cada linha.
+func (r *PurchaseOrderRepositorySQLC) TravarRecebido(ctx context.Context, pedido int64) (map[int64]decimal.Decimal, error) {
+	enterpriseCode, err := tenant.Code(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var situacao string
+	if err := r.db.QueryRow(ctx, `SELECT status FROM purchase_orders WHERE code=$1 AND enterprise_code=$2 FOR UPDATE`,
+		pedido, enterpriseCode).Scan(&situacao); err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("pedido de compra %d não encontrado", pedido))
+		}
+		return nil, fmt.Errorf("travando o pedido de compra %d: %w", pedido, err)
+	}
+	rows, err := r.db.Query(ctx, `SELECT code, received_qty FROM public.purchase_order_items
+		 WHERE purchase_order_code = $1 AND is_active
+		   AND EXISTS (SELECT 1 FROM purchase_orders po WHERE po.code = $1 AND po.enterprise_code = $2)
+		 FOR UPDATE`, pedido, enterpriseCode)
+	if err != nil {
+		return nil, fmt.Errorf("travando as linhas do pedido de compra %d: %w", pedido, err)
+	}
+	defer rows.Close()
+	recebido := map[int64]decimal.Decimal{}
+	for rows.Next() {
+		var code int64
+		var qtd decimal.Decimal
+		if err := rows.Scan(&code, &qtd); err != nil {
+			return nil, err
+		}
+		recebido[code] = qtd
+	}
+	return recebido, rows.Err()
+}
+
 type receiptLineState struct {
 	code      int64
 	itemCode  int64

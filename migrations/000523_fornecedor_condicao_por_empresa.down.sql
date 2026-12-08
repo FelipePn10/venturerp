@@ -1,0 +1,1 @@
+ALTER TABLE public.suppliers DROP CONSTRAINT IF EXISTS suppliers_payment_condition_id_empresa_fkey;

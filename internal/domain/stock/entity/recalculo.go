@@ -78,8 +78,12 @@ func RecalcularCusto(estados map[ChaveCusto]CostingState, movs []MovimentoCusto)
 		}
 		if delta.IsPositive() {
 			switch {
-			case m.Tipo == MovementTypeTransferIn && temTransferencia:
+			// A entrada da transferência leva o custo da saída que a precede (as
+			// pernas são gravadas juntas); o estorno de uma transferência antiga é
+			// outra coisa e fica com o preço do movimento que estorna (QA-033).
+			case m.Tipo == MovementTypeTransferIn && m.EstornaDe == nil && temTransferencia:
 				preco = precoTransferido
+				temTransferencia = false
 			case m.EstornaDe == nil && (m.Tipo == MovementTypeAdjustment || m.SemMedia) && st.AvgCost.IsPositive():
 				preco = st.AvgCost
 			}

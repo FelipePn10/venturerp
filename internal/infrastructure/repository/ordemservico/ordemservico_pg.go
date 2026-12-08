@@ -421,7 +421,7 @@ func (r *PG) AddPeca(ctx context.Context, osID int64, p *dom.Peca, por uuid.UUID
 		}
 		if p.Cobrado {
 			// Custo estimado pela média: a saída real é a NF do pedido do faturamento.
-			if err := tx.QueryRow(ctx, `SELECT COALESCE(CASE WHEN SUM(quantity) > 0 THEN ROUND(SUM(total_cost) / SUM(quantity), 10) ELSE MAX(avg_cost) END, 0)
+			if err := tx.QueryRow(ctx, `SELECT COALESCE(CASE WHEN SUM(GREATEST(quantity, 0)) > 0 THEN ROUND(SUM(total_cost) / SUM(GREATEST(quantity, 0)), 10) ELSE MAX(avg_cost) END, 0)
 			  FROM stock_balances WHERE enterprise_id=$1 AND item_code=$2 AND warehouse_id=$3`,
 				empresa, p.ItemCode, p.WarehouseID).Scan(&p.CustoUnitario); err != nil {
 				return fmt.Errorf("lendo o custo médio da peça: %w", err)

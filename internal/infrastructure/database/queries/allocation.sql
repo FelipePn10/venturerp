@@ -8,6 +8,8 @@ INSERT INTO allocation_base_items (allocation_base_code, cost_center_code, amoun
 SELECT $1, $2, $3, $4
 FROM allocation_bases b
 WHERE b.code = $1 AND b.enterprise_id = sqlc.arg(enterprise_id)
+  -- O centro de custo também é da empresa (QA-037).
+  AND EXISTS (SELECT 1 FROM cost_centers c WHERE c.code = $2 AND c.enterprise_id = sqlc.arg(enterprise_id))
     RETURNING *;
 
 -- name: GetAllocationBaseByCode :one

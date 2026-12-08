@@ -187,3 +187,15 @@ func TestPrecoDeTerceiroAusenteEhPendenciaDeCadastroENaoFalhaDoSistema(t *testin
 		t.Errorf("mensagem expõe código interno: %s", msg)
 	}
 }
+
+// QA-034: estrutura circular (1 → 2 → 1) tem de virar recusa, não estouro de pilha.
+func TestRollUpRecusaEstruturaCircular(t *testing.T) {
+	repo := &fakeCostRepo{childrenByMask: map[string][]domainrepo.BOMChild{
+		"1|": {{ChildCode: 2, Quantity: decimal.NewFromInt(1)}},
+		"2|": {{ChildCode: 1, Quantity: decimal.NewFromInt(1)}},
+	}}
+	_, err := New(repo).RollUp(context.Background(), request.CostRollupDTO{ItemCode: 1, LotSize: decimal.NewFromInt(1), CalculatedBy: uuid.NewString()})
+	if err == nil || !strings.Contains(err.Error(), "circular") {
+		t.Fatalf("esperava recusa de estrutura circular, veio %v", err)
+	}
+}

@@ -13,6 +13,8 @@ import (
 
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/devolucao_venda_uc"
 	dom "github.com/FelipePn10/panossoerp/internal/domain/devolucaovenda"
+	fiscalentity "github.com/FelipePn10/panossoerp/internal/domain/fiscal/entity"
+	fiscalrepo "github.com/FelipePn10/panossoerp/internal/domain/fiscal/repository"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/auth"
 	devpg "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/devolucaovenda"
 	financialRepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/financial"
@@ -21,6 +23,13 @@ import (
 )
 
 func d(s string) decimal.Decimal { return decimal.RequireFromString(s) }
+
+// itemQueFalha recusa o item da nota: a falha no meio da geração da NF-e.
+type itemQueFalha struct{ fiscalrepo.FiscalRepository }
+
+func (itemQueFalha) CreateExitItem(context.Context, *fiscalentity.FiscalExitItem) (*fiscalentity.FiscalExitItem, error) {
+	return nil, fmt.Errorf("item recusado")
+}
 
 // A devolução nasce da NF de venda autorizada e só devolve o que foi vendido.
 // Pela NF do cliente: efetiva na hora — estoque volta pelo custo da saída, o
@@ -181,6 +190,26 @@ func TestDevolucaoDeVenda(t *testing.T) {
 	if _, _, err := uc.Efetivar(a.Ctx, dp.ID); err == nil || !strings.Contains(err.Error(), "autorizada") {
 		t.Fatalf("emissão própria só efetiva com a NF-e autorizada: %v", err)
 	}
+	// QA-038: o item da NF falha no meio — nada fica (nem a capa em rascunho).
+	uc.Transacao = func(ctx context.Context, fn func(fiscalrepo.FiscalRepository, dom.Repository) error) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := fn(itemQueFalha{fiscalRepo.NewFiscalRepositoryTx(tx)}, devpg.NewTx(tx)); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	if _, err := uc.GerarNF(a.Ctx, dp.ID); err == nil {
+		t.Fatal("o item recusado devia falhar a geração da NF-e")
+	}
+	var orfas int
+	if err := pool.QueryRow(a.Ctx, `SELECT count(*) FROM fiscal_exits WHERE devolucao_venda_id=$1`, dp.ID).Scan(&orfas); err != nil || orfas != 0 {
+		t.Fatalf("NF-e de devolução órfã depois da falha: %d %v", orfas, err)
+	}
+	uc.Transacao = nil
 	dp, err = uc.GerarNF(a.Ctx, dp.ID)
 	if err != nil {
 		t.Fatal(err)

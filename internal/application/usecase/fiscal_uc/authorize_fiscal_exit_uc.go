@@ -376,24 +376,11 @@ func buildFocusItems(items []*entity.FiscalExitItem, cfg *entity.FiscalConfig) [
 			cstCOFINS = *it.CstCOFINS
 		}
 
+		// Tabela de origem da mercadoria inteira: 0 a 8. O "8" (importação acima de
+		// 70%, alíquota interestadual de 4%) caía em 0 — nacional (QA-028).
 		origem := 0
-		if o := it.OrigemMercadoria; len(o) > 0 {
-			switch o {
-			case "1":
-				origem = 1
-			case "2":
-				origem = 2
-			case "3":
-				origem = 3
-			case "4":
-				origem = 4
-			case "5":
-				origem = 5
-			case "6":
-				origem = 6
-			case "7":
-				origem = 7
-			}
+		if n, err := strconv.Atoi(strings.TrimSpace(it.OrigemMercadoria)); err == nil && n >= 0 && n <= 8 {
+			origem = n
 		}
 
 		// ⚠️ A unidade era FIXA em "UN" e o código do produto vinha de `item_code`,

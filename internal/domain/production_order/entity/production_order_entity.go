@@ -116,6 +116,36 @@ type ProductionDelivery struct {
 	NumerosSerie []string
 	// SeriesGravadas: as séries criadas (informadas ou geradas pela máscara).
 	SeriesGravadas []string
+	// Foto: o que a OF tinha quando as baixas automáticas foram calculadas;
+	// conferida de novo sob a trava da OF (nil = não confere).
+	Foto *FotoDasBaixas
+}
+
+// FotoDasBaixas é o que já saiu (por material), foi entregue e apontado na OF.
+// As baixas automáticas são calculadas sobre ela; se outro lançamento da mesma
+// OF a mudou antes da gravação, as duas baixariam a mesma fração (QA-036).
+type FotoDasBaixas struct {
+	Baixado  map[int64]decimal.Decimal
+	Entregue decimal.Decimal
+	Apontado decimal.Decimal
+}
+
+// Igual compara duas fotos da mesma OF.
+func (f FotoDasBaixas) Igual(o FotoDasBaixas) bool {
+	if !f.Entregue.Equal(o.Entregue) || !f.Apontado.Equal(o.Apontado) {
+		return false
+	}
+	for item, q := range f.Baixado {
+		if !q.Equal(o.Baixado[item]) {
+			return false
+		}
+	}
+	for item, q := range o.Baixado {
+		if !q.Equal(f.Baixado[item]) {
+			return false
+		}
+	}
+	return true
 }
 
 type ProductionDeliveryLine struct {

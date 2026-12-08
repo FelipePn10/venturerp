@@ -61,3 +61,36 @@ func TestIntegration_CostRollup_CoproductAndFixedQty(t *testing.T) {
 	}
 	t.Logf("material_cost=%.2f — by-product credit + fixed-qty amortization OK", res.MaterialCost)
 }
+
+// QA-034: a linha da máscara substitui a genérica do mesmo componente, e linha
+// vencida não entra no custo.
+func TestIntegration_FilhosDoCustoRespeitamMascaraEVigencia(t *testing.T) {
+	q, pool := testutil.Queries(t)
+	scRepo := standardCostRepo.New(q, pool)
+	ctx := testutil.TenantContext(t, pool)
+	uid := uuid.New()
+	p, a, b, c := testutil.UniqueCode(), testutil.UniqueCode(), testutil.UniqueCode(), testutil.UniqueCode()
+	for _, code := range []int64{p, a, b, c} {
+		testutil.SeedItem(t, pool, ctx, code, uid)
+	}
+	defer testutil.Exec(t, pool, "DELETE FROM items WHERE code IN ($1,$2,$3,$4)", p, a, b, c)
+	testutil.Exec(t, pool, "INSERT INTO item_structures (parent_code, child_code, quantity, sequence, created_by) VALUES ($1,$2,2,1,$3)", p, a, uid)
+	testutil.Exec(t, pool, "INSERT INTO item_structures (parent_code, child_code, quantity, sequence, parent_mask, created_by) VALUES ($1,$2,3,2,'M',$3)", p, a, uid)
+	testutil.Exec(t, pool, "INSERT INTO item_structures (parent_code, child_code, quantity, sequence, start_date, end_date, created_by) VALUES ($1,$2,1,3,'2020-01-01','2020-12-31',$3)", p, b, uid)
+	// C tem linha genérica (vale) e linha da máscara vencida: a genérica continua.
+	testutil.Exec(t, pool, "INSERT INTO item_structures (parent_code, child_code, quantity, sequence, created_by) VALUES ($1,$2,4,4,$3)", p, c, uid)
+	testutil.Exec(t, pool, "INSERT INTO item_structures (parent_code, child_code, quantity, sequence, parent_mask, start_date, end_date, created_by) VALUES ($1,$2,9,5,'M','2020-01-01','2020-12-31',$3)", p, c, uid)
+	defer testutil.Exec(t, pool, "DELETE FROM item_structures WHERE parent_code = $1", p)
+
+	filhos, err := scRepo.GetDirectChildren(ctx, p, "M")
+	if err != nil {
+		t.Fatal(err)
+	}
+	qtd := map[int64]string{}
+	for _, f := range filhos {
+		qtd[f.ChildCode] += f.Quantity.String() + " "
+	}
+	if len(filhos) != 2 || qtd[a] != "3 " || qtd[c] != "4 " {
+		t.Fatalf("esperava A com 3 (linha da máscara) e C com 4 (genérica; a da máscara venceu), veio %v", qtd)
+	}
+}

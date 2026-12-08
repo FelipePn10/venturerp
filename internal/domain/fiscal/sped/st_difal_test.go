@@ -53,3 +53,30 @@ func TestEFDApuraSTEDIFALPorUF(t *testing.T) {
 		t.Fatal("sem FCP não pode haver obrigação de FCP")
 	}
 }
+
+// QA-021: a devolução de venda emitida pela própria empresa (tpNF=0) é ENTRADA
+// no C100 e a ST devolvida não vira débito no E200.
+func TestEFDEntradaPropriaDeDevolucao(t *testing.T) {
+	ini := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	fin := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+	d := DadosEFD{
+		Empresa: EFDEmpresa{CNPJ: "52454668000102", Nome: "TECNOFER", UF: "PR", IE: "9103144679", CodigoMunicipio: "4114203"},
+		Periodo: EFDPeriodo{DataInicial: ini, DataFinal: fin}, VencimentoICMS: time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC),
+		CodReceitaICMS: "1015",
+		Saidas: []NotaSaida{
+			{Entrada: true, Serie: "1", Numero: "9", Chave: "41261052454668000102550010000000091000000099", Emissao: ini, Saida: ini,
+				Total: df(1163.96), Produtos: df(1000), ST: df(163.96), BaseST: df(1577.56), UF: "SP",
+				Itens: []ItemSaida{{CST: "010", CFOP: "2410", AliqICMS: df(12), BaseICMS: df(1000), ICMS: df(120), BaseST: df(1577.56), ST: df(163.96), Total: df(1000)}}},
+		},
+	}
+	arq := Generate(Montar(d))
+	if !strings.Contains(arq, "|C100|0|0|") || strings.Contains(arq, "\n|C100|1|") {
+		t.Fatalf("devolução própria deveria ser entrada no C100:\n%s", arq)
+	}
+	if strings.Contains(arq, "|E200|SP|") {
+		t.Fatalf("ST devolvida virou débito no E200:\n%s", arq)
+	}
+	if strings.Contains(arq, "|E110|120,00|") {
+		t.Fatalf("ICMS da entrada virou débito:\n%s", arq)
+	}
+}

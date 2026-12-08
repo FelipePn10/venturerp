@@ -102,6 +102,32 @@ ORDER BY is_active DESC, code`, colunasRegra), empresa)
 	return out, rows.Err()
 }
 
+// conferirReferenciasDaRegra: centro de trabalho, conta contábil e centro de
+// custo da regra têm de ser da empresa — antes só o item era conferido (QA-037).
+func (r *StandardCostRepositorySQLC) conferirReferenciasDaRegra(ctx context.Context, empresa int64, regra *entity.RegraDeRateio) error {
+	for _, ref := range []struct {
+		id        *int64
+		sql, nome string
+	}{
+		// Centro de trabalho sem empresa é cadastro antigo, comum a todas (como no gatilho de work_center_costs).
+		{regra.WorkCenterID, `SELECT EXISTS(SELECT 1 FROM machine_types WHERE id=$1 AND (enterprise_id=$2 OR enterprise_id IS NULL))`, "centro de trabalho"},
+		{regra.PlanoContasID, `SELECT EXISTS(SELECT 1 FROM plano_contas WHERE id=$1 AND enterprise_id=$2)`, "conta contábil"},
+		{regra.CentroCustoID, `SELECT EXISTS(SELECT 1 FROM cost_centers WHERE id=$1 AND enterprise_id=$2)`, "centro de custo"},
+	} {
+		if ref.id == nil {
+			continue
+		}
+		var existe bool
+		if err := r.pool.QueryRow(ctx, ref.sql, *ref.id, empresa).Scan(&existe); err != nil {
+			return fmt.Errorf("conferindo o %s da regra: %w", ref.nome, err)
+		}
+		if !existe {
+			return errorsuc.NewNotFoundError(fmt.Sprintf("%s %d não encontrado nesta empresa", ref.nome, *ref.id))
+		}
+	}
+	return nil
+}
+
 func (r *StandardCostRepositorySQLC) CriarRegraDeRateio(ctx context.Context, regra *entity.RegraDeRateio) (*entity.RegraDeRateio, error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
@@ -113,6 +139,9 @@ func (r *StandardCostRepositorySQLC) CriarRegraDeRateio(ctx context.Context, reg
 		if err := r.ConferirItemDaEmpresa(ctx, *regra.ItemCode); err != nil {
 			return nil, err
 		}
+	}
+	if err := r.conferirReferenciasDaRegra(ctx, empresa, regra); err != nil {
+		return nil, err
 	}
 	// Enums entram como $n::text::<enum>: com o cast direto o pgx não codifica a
 	// string Go num OID de enum desconhecido e a gravação falha com erro de domínio.
@@ -141,6 +170,9 @@ func (r *StandardCostRepositorySQLC) AtualizarRegraDeRateio(ctx context.Context,
 		if err := r.ConferirItemDaEmpresa(ctx, *regra.ItemCode); err != nil {
 			return nil, err
 		}
+	}
+	if err := r.conferirReferenciasDaRegra(ctx, empresa, regra); err != nil {
+		return nil, err
 	}
 	atualizada, err := scanRegra(r.pool.QueryRow(ctx, fmt.Sprintf(`
 UPDATE public.cost_overhead_rules SET

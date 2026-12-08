@@ -22,11 +22,11 @@ INSERT INTO cutting_plans (
 ) RETURNING *;
 
 -- name: GetCuttingPlanByID :one
-SELECT * FROM cutting_plans WHERE id = $1;
+SELECT * FROM cutting_plans WHERE id = $1 AND enterprise_id = sqlc.arg(enterprise_id);
 
 -- name: ListCuttingPlans :many
 SELECT * FROM cutting_plans
-WHERE ($1::BOOLEAN = FALSE OR status IN ('RASCUNHO','OTIMIZADO'))
+WHERE enterprise_id = sqlc.arg(enterprise_id) AND ($1::BOOLEAN = FALSE OR status IN ('RASCUNHO','OTIMIZADO'))
 ORDER BY code DESC;
 
 -- name: UpdateCuttingPlanResult :exec
@@ -39,10 +39,10 @@ UPDATE cutting_plans SET
     total_demand     = $7,
     total_stock      = $8,
     updated_at       = NOW()
-WHERE id = $1;
+WHERE id = $1 AND enterprise_id = sqlc.arg(enterprise_id);
 
 -- name: DeleteCuttingPlan :exec
-DELETE FROM cutting_plans WHERE id = $1;
+DELETE FROM cutting_plans WHERE id = $1 AND enterprise_id = sqlc.arg(enterprise_id);
 
 -- ─── cutting_plan_parts ───────────────────────────────────────────────────────
 
@@ -51,17 +51,20 @@ INSERT INTO cutting_plan_parts (
     plan_id, enterprise_id, item_code, label, length_mm, quantity, source_ref,
     width_mm, height_mm, grain, allow_rotation, geometry,
     edge_top, edge_bottom, edge_left, edge_right, band_item_code, band_cost_per_m
-) VALUES (
+)
+-- O plano é da empresa: peça não se pendura em plano de outra.
+SELECT
     $1, sqlc.arg(enterprise_id), $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
     $12, $13, $14, $15, $16, $17
-) RETURNING *;
+WHERE EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = sqlc.arg(enterprise_id))
+RETURNING *;
 
 -- name: ListCuttingPlanParts :many
-SELECT * FROM cutting_plan_parts WHERE plan_id = $1 ORDER BY id;
+SELECT * FROM cutting_plan_parts WHERE plan_id = $1 AND enterprise_id = sqlc.arg(enterprise_id) ORDER BY id;
 
 -- name: RemoveCuttingPlanPart :exec
-DELETE FROM cutting_plan_parts WHERE id = $1;
+DELETE FROM cutting_plan_parts WHERE id = $1 AND enterprise_id = sqlc.arg(enterprise_id);
 
 -- ─── cutting_stock_pieces ─────────────────────────────────────────────────────
 
@@ -69,24 +72,27 @@ DELETE FROM cutting_plan_parts WHERE id = $1;
 INSERT INTO cutting_stock_pieces (
     plan_id, enterprise_id, length_mm, quantity, lot, is_remnant, remnant_id, heat_number,
     width_mm, height_mm
-) VALUES (
+)
+-- O plano é da empresa: barra não se pendura em plano de outra.
+SELECT
     $1, sqlc.arg(enterprise_id), $2, $3, $4, $5, $6, $7,
     $8, $9
-) RETURNING *;
+WHERE EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = sqlc.arg(enterprise_id))
+RETURNING *;
 
 -- name: ListCuttingStockPieces :many
-SELECT * FROM cutting_stock_pieces WHERE plan_id = $1 ORDER BY id;
+SELECT * FROM cutting_stock_pieces WHERE plan_id = $1 AND enterprise_id = sqlc.arg(enterprise_id) ORDER BY id;
 
 -- name: RemoveCuttingStockPiece :exec
-DELETE FROM cutting_stock_pieces WHERE id = $1;
+DELETE FROM cutting_stock_pieces WHERE id = $1 AND enterprise_id = sqlc.arg(enterprise_id);
 
 -- name: DeleteRemnantStockPieces :exec
-DELETE FROM cutting_stock_pieces WHERE plan_id = $1 AND remnant_id IS NOT NULL;
+DELETE FROM cutting_stock_pieces WHERE plan_id = $1 AND remnant_id IS NOT NULL AND enterprise_id = sqlc.arg(enterprise_id);
 
 -- ─── cutting_patterns ─────────────────────────────────────────────────────────
 
 -- name: DeleteCuttingPatternsByPlan :exec
-DELETE FROM cutting_patterns WHERE plan_id = $1;
+DELETE FROM cutting_patterns WHERE plan_id = $1 AND enterprise_id = sqlc.arg(enterprise_id);
 
 -- name: CreateCuttingPattern :one
 INSERT INTO cutting_patterns (
@@ -102,7 +108,7 @@ INSERT INTO cutting_patterns (
 ) RETURNING *;
 
 -- name: ListCuttingPatternsByPlan :many
-SELECT * FROM cutting_patterns WHERE plan_id = $1 ORDER BY sequence;
+SELECT * FROM cutting_patterns WHERE plan_id = $1 AND enterprise_id = sqlc.arg(enterprise_id) ORDER BY sequence;
 
 -- name: CreateCuttingPatternPlacement :one
 INSERT INTO cutting_pattern_placements (
@@ -114,7 +120,7 @@ INSERT INTO cutting_pattern_placements (
 ) RETURNING *;
 
 -- name: ListCuttingPatternPlacements :many
-SELECT * FROM cutting_pattern_placements WHERE pattern_id = $1 ORDER BY sequence;
+SELECT * FROM cutting_pattern_placements WHERE pattern_id = $1 AND enterprise_id = sqlc.arg(enterprise_id) ORDER BY sequence;
 
 -- ─── release / firmar ─────────────────────────────────────────────────────────
 
@@ -123,7 +129,7 @@ UPDATE cutting_plans SET
     status      = 'FIRMADO',
     released_at = NOW(),
     updated_at  = NOW()
-WHERE id = $1;
+WHERE id = $1 AND enterprise_id = sqlc.arg(enterprise_id);
 
 -- ─── stock_remnants ───────────────────────────────────────────────────────────
 
@@ -140,21 +146,21 @@ INSERT INTO stock_remnants (
 
 -- name: ListAvailableRemnants :many
 SELECT * FROM stock_remnants
-WHERE item_code = $1 AND warehouse_id = $2 AND status = 'AVAILABLE'
+WHERE enterprise_id = sqlc.arg(enterprise_id) AND item_code = $1 AND warehouse_id = $2 AND status = 'AVAILABLE'
 ORDER BY length_mm ASC, id ASC;
 
 -- name: ListRemnantsByItem :many
 SELECT * FROM stock_remnants
-WHERE item_code = $1 AND ($2::BOOLEAN = FALSE OR status = 'AVAILABLE')
+WHERE enterprise_id = sqlc.arg(enterprise_id) AND item_code = $1 AND ($2::BOOLEAN = FALSE OR status = 'AVAILABLE')
 ORDER BY status, length_mm ASC;
 
 -- name: GetStockRemnant :one
-SELECT * FROM stock_remnants WHERE id = $1;
+SELECT * FROM stock_remnants WHERE id = $1 AND enterprise_id = sqlc.arg(enterprise_id);
 
 -- name: MarkRemnantConsumed :exec
 UPDATE stock_remnants SET
     status = 'CONSUMED', consumed_plan_id = $2, updated_at = NOW()
-WHERE id = $1 AND status = 'AVAILABLE';
+WHERE id = $1 AND status = 'AVAILABLE' AND enterprise_id = sqlc.arg(enterprise_id);
 
 -- ─── cutting_plan_consumptions ────────────────────────────────────────────────
 
@@ -168,7 +174,7 @@ INSERT INTO cutting_plan_consumptions (
 ) RETURNING *;
 
 -- name: ListCuttingPlanConsumptions :many
-SELECT * FROM cutting_plan_consumptions WHERE plan_id = $1 ORDER BY id;
+SELECT * FROM cutting_plan_consumptions WHERE plan_id = $1 AND enterprise_id = sqlc.arg(enterprise_id) ORDER BY id;
 
 -- ─── cutting_settings (one row per tenant) ───────────────────────────────────
 
@@ -191,21 +197,28 @@ RETURNING *;
 SELECT b.lot, b.quantity, b.last_cost,
        l.heat_number, l.certificate, l.received_at
 FROM stock_lot_balances b
-LEFT JOIN stock_lots l ON l.item_code = b.item_code AND l.lot = b.lot
-WHERE b.item_code = $1 AND b.warehouse_id = $2 AND b.quantity > 0
+LEFT JOIN stock_lots l ON l.item_code = b.item_code AND l.lot = b.lot AND l.enterprise_id = b.enterprise_id
+WHERE b.enterprise_id = sqlc.arg(enterprise_id) AND b.item_code = $1 AND b.warehouse_id = $2 AND b.quantity > 0
 ORDER BY l.received_at ASC NULLS LAST, b.lot ASC;
 
 -- ─── cutting_plan_order_costs (rateio por OP) ─────────────────────────────────
 
 -- name: DeleteOrderCostsByPlan :exec
-DELETE FROM cutting_plan_order_costs WHERE plan_id = $1;
+-- A tabela não tem empresa: a do plano decide.
+DELETE FROM cutting_plan_order_costs
+WHERE plan_id = $1
+  AND EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = sqlc.arg(enterprise_id));
 
 -- name: AddCuttingPlanOrderCost :one
 INSERT INTO cutting_plan_order_costs (
     plan_id, order_ref, demand_measure, allocated_cost
-) VALUES (
-    $1, $2, $3, $4
-) RETURNING *;
+)
+SELECT $1, $2, $3, $4
+WHERE EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = sqlc.arg(enterprise_id))
+RETURNING *;
 
 -- name: ListCuttingPlanOrderCosts :many
-SELECT * FROM cutting_plan_order_costs WHERE plan_id = $1 ORDER BY order_ref;
+SELECT * FROM cutting_plan_order_costs
+WHERE plan_id = $1
+  AND EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = sqlc.arg(enterprise_id))
+ORDER BY order_ref;

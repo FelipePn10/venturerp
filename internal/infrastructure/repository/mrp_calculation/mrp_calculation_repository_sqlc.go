@@ -675,12 +675,19 @@ func (r *MRPCalculationRepositorySQLC) ListAllStockSnapshots(
 	// bloqueado continua tirando o estoque, já que ele não entra como demanda.
 	rows, err := r.db.Query(ctx, `
 		WITH venda AS (
+			-- reference_code é o código do PEDIDO numa reserva de pedido e o da
+			-- DEMANDA na reserva da demanda independente: cada uma casa com a sua.
 			SELECT r.item_code, SUM(r.quantity) AS qtd
 			  FROM stock_reservations r
-			  JOIN sales_orders so ON so.code = r.reference_code
-			  JOIN enterprise e ON e.code = so.enterprise_code AND e.id = r.enterprise_id
-			 WHERE r.enterprise_id = $1 AND r.status = 'ACTIVE' AND r.reference_type IN ('SALES_ORDER', 'DEMANDA_INDEPENDENTE')
-			   AND so.is_active AND NOT so.is_blocked AND so.status IN ('P', 'A')
+			 WHERE r.enterprise_id = $1 AND r.status = 'ACTIVE'
+			   AND (r.reference_type = 'SALES_ORDER' AND EXISTS (
+			            SELECT 1 FROM sales_orders so
+			              JOIN enterprise e ON e.code = so.enterprise_code AND e.id = r.enterprise_id
+			             WHERE so.code = r.reference_code
+			               AND so.is_active AND NOT so.is_blocked AND so.status IN ('P', 'A'))
+			     OR r.reference_type = 'DEMANDA_INDEPENDENTE' AND EXISTS (
+			            SELECT 1 FROM independent_demands d
+			             WHERE d.code = r.reference_code AND d.enterprise_id = r.enterprise_id AND d.situacao = 'ABERTA'))
 			   AND NOT EXISTS (SELECT 1 FROM warehouse w WHERE w.id = r.warehouse_id AND w.enterprise_id = r.enterprise_id
 			                   AND (NOT w.disposition AND w.location::text <> 'INSPECAO' OR w.location::text = 'REJEICAO'))
 			 GROUP BY r.item_code

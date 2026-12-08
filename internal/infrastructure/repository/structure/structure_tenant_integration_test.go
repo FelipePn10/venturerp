@@ -50,6 +50,13 @@ func TestStructureIsIsolatedByTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("empresa A não criou o componente: %v", err)
 	}
+	// QA-026: a árvore pré-carregada do MRP também é só da empresa.
+	if arvore, err := repo.LoadBOMForRoots(b.Ctx, []int64{pai}); err != nil || len(arvore) != 0 {
+		t.Fatalf("empresa B carregou a árvore da A: %d pai(s) (%v)", len(arvore), err)
+	}
+	if arvore, err := repo.LoadBOMForRoots(a.Ctx, []int64{pai}); err != nil || len(arvore[pai]) != 1 {
+		t.Fatalf("empresa A não carregou a própria árvore: %v (%v)", arvore, err)
+	}
 	if l, err := repo.GetAllDirectChildren(b.Ctx, pai); err != nil || len(l) != 0 {
 		t.Fatalf("empresa B leu %d componente(s) da A (%v)", len(l), err)
 	}

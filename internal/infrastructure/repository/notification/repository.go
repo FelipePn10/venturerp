@@ -1084,7 +1084,7 @@ func ajustarSaldoDaContagem(ctx context.Context, tx pgx.Tx, tenant int64, id, ac
 	if c.DivergenceQuantity.IsPositive() {
 		var custo decimal.NullDecimal
 		if err := tx.QueryRow(ctx,
-			`SELECT CASE WHEN SUM(quantity) > 0 THEN ROUND(SUM(total_cost)/SUM(quantity), 10) ELSE MAX(avg_cost) END
+			`SELECT CASE WHEN SUM(GREATEST(quantity, 0)) > 0 THEN ROUND(SUM(total_cost)/SUM(GREATEST(quantity, 0)), 10) ELSE MAX(avg_cost) END
 			   FROM stock_balances WHERE enterprise_id=$1 AND item_code=$2 AND mask=$3 AND warehouse_id=$4`,
 			tenant, c.LegacyItemCode, c.Mask, c.WarehouseID).Scan(&custo); err != nil {
 			return fmt.Errorf("lendo o custo médio para o ajuste da contagem: %w", err)

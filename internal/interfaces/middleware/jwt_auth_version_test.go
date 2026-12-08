@@ -127,3 +127,33 @@ func TestJWTRejectsTokenFromAnotherDataEnvironment(t *testing.T) {
 		t.Fatalf("expected 401, got %d", response.Code)
 	}
 }
+
+// Auditoria QA 07/12: a recusa da tradução do código de item no caminho saía
+// antes do JWT completo, e um token revogado sondava códigos (409/422 em vez de
+// 401). A recusa agora fica no contexto e só sai depois do JWT.
+func TestRecusaDoCodigoNoCaminhoSoSaiDepoisDoJWT(t *testing.T) {
+	const secret = "test-secret"
+	token, err := auth.GenerateToken("00000000-0000-0000-0000-000000000001", "USER", 1, 1, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recusaDoCaminho := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), erroDoCaminhoKey{}, errors.New("item X ambíguo"))))
+		})
+	}
+	chamar := func(versaoAtual int64) int {
+		h := recusaDoCaminho(JWT(secret, applogger.New("error"), fixedAuthVersion{version: versaoAtual})(ItemBusinessCodeCompatibility(nil)(okHandler())))
+		req := httptest.NewRequest(http.MethodGet, "/api/stock/movements/item/X", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if got := chamar(2); got != http.StatusUnauthorized {
+		t.Fatalf("token revogado: status %d, quer 401", got)
+	}
+	if got := chamar(1); got != http.StatusUnprocessableEntity {
+		t.Fatalf("token válido: status %d, quer 422 da recusa do código", got)
+	}
+}

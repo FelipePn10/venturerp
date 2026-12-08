@@ -223,7 +223,7 @@ func (uc *StandardCostUseCase) RollUp(ctx context.Context, dto request.CostRollu
 		return nil, err
 	}
 	unitCache := make(map[int64]decimal.Decimal)
-	result, err := uc.rollupItem(ctx, dto.ItemCode, dto.Mask, 0, lotSize, unitCache, regras, quando, formula)
+	result, err := uc.rollupItem(ctx, dto.ItemCode, dto.Mask, 0, lotSize, unitCache, regras, quando, formula, map[int64]bool{})
 	if err != nil {
 		return nil, err
 	}
@@ -365,15 +365,23 @@ func (uc *StandardCostUseCase) GetStandardCost(ctx context.Context, itemCode int
 	if err != nil {
 		return nil, errorsuc.NewNotFoundError("custo-padrão não apurado para o item")
 	}
+	// Todos os componentes gravados: a consulta devolvia só material, mão de obra
+	// e indireto, e as parcelas na tela não fechavam com o total (QA-034).
 	return &response.CostRollupResponse{
-		ItemCode:     cost.ItemCode,
-		Mask:         cost.Mask,
-		MaterialCost: cost.MaterialCost.InexactFloat64(),
-		LaborCost:    cost.LaborCost.InexactFloat64(),
-		OverheadCost: cost.OverheadCost.InexactFloat64(),
-		TotalCost:    cost.TotalCost.InexactFloat64(),
-		Currency:     cost.Currency,
-		CalculatedAt: cost.CalculatedAt,
+		ItemCode:        cost.ItemCode,
+		Mask:            cost.Mask,
+		MaterialCost:    cost.MaterialCost.InexactFloat64(),
+		LaborCost:       cost.LaborCost.InexactFloat64(),
+		OverheadCost:    cost.OverheadCost.InexactFloat64(),
+		SetupCost:       cost.SetupCost.InexactFloat64(),
+		MachineCost:     cost.MachineCost.InexactFloat64(),
+		SubcontractCost: cost.SubcontractCost.InexactFloat64(),
+		OwnLevelCost:    cost.OwnLevelCost.InexactFloat64(),
+		LowerLevelCost:  cost.LowerLevelCost.InexactFloat64(),
+		LotSize:         cost.LotSize.InexactFloat64(),
+		TotalCost:       cost.TotalCost.InexactFloat64(),
+		Currency:        cost.Currency,
+		CalculatedAt:    cost.CalculatedAt,
 	}, nil
 }
 
@@ -409,7 +417,14 @@ func (n *costNode) total() decimal.Decimal {
 func (uc *StandardCostUseCase) rollupItem(
 	ctx context.Context, itemCode int64, mask string, level int, lotSize decimal.Decimal,
 	unitCache map[int64]decimal.Decimal, regras []*entity.RegraDeRateio, quando time.Time, formula int,
+	caminho map[int64]bool,
 ) (*costNode, error) {
+	// Estrutura circular (A → B → A) descia até estourar a pilha (QA-034).
+	if caminho[itemCode] {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("a estrutura do item %d é circular: ele aparece como componente dele mesmo", itemCode))
+	}
+	caminho[itemCode] = true
+	defer delete(caminho, itemCode)
 	children, err := uc.repo.GetDirectChildren(ctx, itemCode, mask)
 	if err != nil {
 		return nil, fmt.Errorf("lendo a estrutura do item %d: %w", itemCode, err)
@@ -438,7 +453,7 @@ func (uc *StandardCostUseCase) rollupItem(
 			if child.CustomerSupplied {
 				continue
 			}
-			childNode, err2 := uc.rollupItem(ctx, child.ChildCode, mask, level+1, lotSize, unitCache, regras, quando, formula)
+			childNode, err2 := uc.rollupItem(ctx, child.ChildCode, mask, level+1, lotSize, unitCache, regras, quando, formula, caminho)
 			if err2 != nil {
 				return nil, err2
 			}
@@ -475,7 +490,7 @@ func (uc *StandardCostUseCase) rollupItem(
 	// aplicados na apuração dele, e aplicá-los de novo aqui os cobraria em cascata.
 	var rateios []entity.RateioAplicado
 	if len(regras) > 0 {
-		centros, errCentros := uc.centrosDoRoteiro(ctx, itemCode, mask)
+		centros, errCentros := uc.centrosDoRoteiro(ctx, itemCode, mask, lotSize)
 		if errCentros != nil {
 			return nil, fmt.Errorf("lendo os centros do roteiro: %w", errCentros)
 		}
@@ -514,7 +529,27 @@ func (uc *StandardCostUseCase) rollupItem(
 // do item passa. Devolve vazio quando o repositório não expõe a consulta: nesse
 // caso só as regras de escopo geral aplicam, que é melhor que aplicar regra de
 // centro errado.
-func (uc *StandardCostUseCase) centrosDoRoteiro(ctx context.Context, itemCode int64, mask string) (map[int64]bool, error) {
+func (uc *StandardCostUseCase) centrosDoRoteiro(ctx context.Context, itemCode int64, mask string, lotD decimal.Decimal) (map[int64]bool, error) {
+	// Com o roteiro ligado, os centros saem do MESMO roteiro que custeou a
+	// conversão (o do lote): com faixa de lote, o rateio vinha do roteiro vigente
+	// sem lote e cobrava o centro de outro roteiro (QA-034).
+	if uc.routing != nil {
+		centros := map[int64]bool{}
+		route, err := routingrepo.RoteiroParaQuantidade(ctx, uc.routing, itemCode, mask, lotD)
+		if err != nil || route == nil {
+			return centros, nil
+		}
+		ops, err := uc.routing.GetRouteOperations(ctx, route.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, op := range ops {
+			if op.ConsomeTempo() && op.EffectiveWorkCenterID != nil {
+				centros[*op.EffectiveWorkCenterID] = true
+			}
+		}
+		return centros, nil
+	}
 	leitor, ok := uc.repo.(interface {
 		CentrosDoRoteiro(context.Context, int64, string) (map[int64]bool, error)
 	})

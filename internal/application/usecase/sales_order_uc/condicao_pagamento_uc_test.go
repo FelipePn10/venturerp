@@ -60,8 +60,9 @@ func (c *creditoFalso) Check(context.Context, int64, repository.SalesOrderReposi
 }
 
 type aprovacoesFalsas struct {
-	pedidas int
-	falha   error
+	pedidas  int
+	falha    error
+	pendente bool
 }
 
 func (a *aprovacoesFalsas) Solicitar(context.Context, aprovacao.Tipo, int64, decimal.Decimal, string) (*aprovacao.Solicitacao, error) {
@@ -70,6 +71,9 @@ func (a *aprovacoesFalsas) Solicitar(context.Context, aprovacao.Tipo, int64, dec
 }
 
 func (a *aprovacoesFalsas) PendenteDoDocumento(context.Context, aprovacao.Tipo, int64) (*aprovacao.Solicitacao, error) {
+	if a.pendente {
+		return &aprovacao.Solicitacao{}, nil
+	}
 	return nil, nil
 }
 
@@ -158,10 +162,34 @@ func TestTrocaDeCondicaoNoRascunhoNaoAnalisa(t *testing.T) {
 	}
 }
 
-// Pedido já bloqueado: grava a condição e deixa a liberação pendente decidir,
-// sem abrir outra solicitação.
+// Retentativa depois de a liberação falhar (Codex #323): o pedido ficou
+// bloqueado sem aprovação pendente. Gravar a MESMA condição refaz a análise e
+// abre a liberação que faltou, sem gravar a condição nem o histórico de novo.
+func TestRetentativaDaMesmaCondicaoReabreALiberacao(t *testing.T) {
+	capa, cred, aprov := &capaFalsa{status: "P", bloqueado: true, atual: i64(1)}, &creditoFalso{aprova: false}, &aprovacoesFalsas{}
+	res, err := novaTrocaDeCondicao(capa, cred, aprov).Execute(context.Background(), 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capa.gravada != nil || !cred.chamado || !res.BloqueadoPorCredito || aprov.pedidas != 1 {
+		t.Fatalf("gravada %v, crédito chamado %v, bloqueado %v, liberações %d", capa.gravada, cred.chamado, res.BloqueadoPorCredito, aprov.pedidas)
+	}
+}
+
+// Bloqueado sem liberação e o crédito agora aprova (ex.: bloqueio manual):
+// nada é pedido, o pedido segue bloqueado para o Desbloquear.
+func TestRetentativaComCreditoAprovadoNaoPedeLiberacao(t *testing.T) {
+	capa, aprov := &capaFalsa{status: "P", bloqueado: true, atual: i64(1)}, &aprovacoesFalsas{}
+	res, err := novaTrocaDeCondicao(capa, &creditoFalso{aprova: true}, aprov).Execute(context.Background(), 2, 1)
+	if err != nil || res.BloqueadoPorCredito || aprov.pedidas != 0 {
+		t.Fatalf("err %v, bloqueado %v, liberações %d", err, res.BloqueadoPorCredito, aprov.pedidas)
+	}
+}
+
+// Pedido já bloqueado com liberação pendente: grava a condição e deixa a
+// liberação pendente decidir, sem abrir outra solicitação.
 func TestTrocaDeCondicaoNoPedidoBloqueadoNaoReabreLiberacao(t *testing.T) {
-	capa, cred, aprov := &capaFalsa{status: "P", bloqueado: true}, &creditoFalso{}, &aprovacoesFalsas{}
+	capa, cred, aprov := &capaFalsa{status: "P", bloqueado: true}, &creditoFalso{}, &aprovacoesFalsas{pendente: true}
 	if _, err := novaTrocaDeCondicao(capa, cred, aprov).Execute(context.Background(), 2, 1); err != nil {
 		t.Fatal(err)
 	}

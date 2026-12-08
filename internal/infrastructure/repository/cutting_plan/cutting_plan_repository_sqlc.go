@@ -74,7 +74,11 @@ func (r *CuttingPlanRepositorySQLC) CreatePlan(ctx context.Context, p *entity.Cu
 }
 
 func (r *CuttingPlanRepositorySQLC) GetPlanByID(ctx context.Context, id int64) (*entity.CuttingPlan, error) {
-	row, err := r.q.GetCuttingPlanByID(ctx, id)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	row, err := r.q.GetCuttingPlanByID(ctx, sqlc.GetCuttingPlanByIDParams{ID: id, EnterpriseID: enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("fetching cutting plan %d: %w", id, err)
 	}
@@ -82,7 +86,11 @@ func (r *CuttingPlanRepositorySQLC) GetPlanByID(ctx context.Context, id int64) (
 }
 
 func (r *CuttingPlanRepositorySQLC) ListPlans(ctx context.Context, onlyOpen bool) ([]*entity.CuttingPlan, error) {
-	rows, err := r.q.ListCuttingPlans(ctx, onlyOpen)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListCuttingPlans(ctx, sqlc.ListCuttingPlansParams{Column1: onlyOpen, EnterpriseID: enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("listing cutting plans: %w", err)
 	}
@@ -94,8 +102,13 @@ func (r *CuttingPlanRepositorySQLC) ListPlans(ctx context.Context, onlyOpen bool
 }
 
 func (r *CuttingPlanRepositorySQLC) UpdatePlanResult(ctx context.Context, p *entity.CuttingPlan) error {
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
 	return r.q.UpdateCuttingPlanResult(ctx, sqlc.UpdateCuttingPlanResultParams{
 		ID:             p.ID,
+		EnterpriseID:   enterpriseID,
 		Status:         string(p.Status),
 		UtilizationPct: pgutil.ToPgNumericFromFloat64(p.UtilizationPct),
 		ScrapPct:       pgutil.ToPgNumericFromFloat64(p.ScrapPct),
@@ -107,7 +120,11 @@ func (r *CuttingPlanRepositorySQLC) UpdatePlanResult(ctx context.Context, p *ent
 }
 
 func (r *CuttingPlanRepositorySQLC) DeletePlan(ctx context.Context, id int64) error {
-	return r.q.DeleteCuttingPlan(ctx, id)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.q.DeleteCuttingPlan(ctx, sqlc.DeleteCuttingPlanParams{ID: id, EnterpriseID: enterpriseID})
 }
 
 // ─── parts ────────────────────────────────────────────────────────────────────
@@ -137,6 +154,9 @@ func (r *CuttingPlanRepositorySQLC) AddPart(ctx context.Context, part *entity.Cu
 		BandCostPerM:  pgutil.ToPgNumericFromFloat64(part.BandCostPerM),
 		EnterpriseID:  enterpriseID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errorsuc.NewNotFoundError("plano de corte não encontrado")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("adding part: %w", err)
 	}
@@ -144,7 +164,11 @@ func (r *CuttingPlanRepositorySQLC) AddPart(ctx context.Context, part *entity.Cu
 }
 
 func (r *CuttingPlanRepositorySQLC) ListParts(ctx context.Context, planID int64) ([]*entity.CuttingPlanPart, error) {
-	rows, err := r.q.ListCuttingPlanParts(ctx, planID)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListCuttingPlanParts(ctx, sqlc.ListCuttingPlanPartsParams{PlanID: planID, EnterpriseID: enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("listing parts: %w", err)
 	}
@@ -156,7 +180,11 @@ func (r *CuttingPlanRepositorySQLC) ListParts(ctx context.Context, planID int64)
 }
 
 func (r *CuttingPlanRepositorySQLC) RemovePart(ctx context.Context, id int64) error {
-	return r.q.RemoveCuttingPlanPart(ctx, id)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.q.RemoveCuttingPlanPart(ctx, sqlc.RemoveCuttingPlanPartParams{ID: id, EnterpriseID: enterpriseID})
 }
 
 // ─── stock pieces ─────────────────────────────────────────────────────────────
@@ -178,6 +206,9 @@ func (r *CuttingPlanRepositorySQLC) AddStockPiece(ctx context.Context, s *entity
 		HeightMm:     pgutil.ToPgNumericFromFloat64(s.HeightMM),
 		EnterpriseID: enterpriseID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errorsuc.NewNotFoundError("plano de corte não encontrado")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("adding stock piece: %w", err)
 	}
@@ -185,7 +216,11 @@ func (r *CuttingPlanRepositorySQLC) AddStockPiece(ctx context.Context, s *entity
 }
 
 func (r *CuttingPlanRepositorySQLC) ListStockPieces(ctx context.Context, planID int64) ([]*entity.CuttingStockPiece, error) {
-	rows, err := r.q.ListCuttingStockPieces(ctx, planID)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListCuttingStockPieces(ctx, sqlc.ListCuttingStockPiecesParams{PlanID: planID, EnterpriseID: enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("listing stock pieces: %w", err)
 	}
@@ -197,7 +232,11 @@ func (r *CuttingPlanRepositorySQLC) ListStockPieces(ctx context.Context, planID 
 }
 
 func (r *CuttingPlanRepositorySQLC) RemoveStockPiece(ctx context.Context, id int64) error {
-	return r.q.RemoveCuttingStockPiece(ctx, id)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.q.RemoveCuttingStockPiece(ctx, sqlc.RemoveCuttingStockPieceParams{ID: id, EnterpriseID: enterpriseID})
 }
 
 // ─── patterns (transactional replace) ─────────────────────────────────────────
@@ -214,7 +253,7 @@ func (r *CuttingPlanRepositorySQLC) ReplacePatterns(ctx context.Context, planID 
 	defer tx.Rollback(ctx)
 	qtx := r.q.WithTx(tx)
 
-	if err := qtx.DeleteCuttingPatternsByPlan(ctx, planID); err != nil {
+	if err := qtx.DeleteCuttingPatternsByPlan(ctx, sqlc.DeleteCuttingPatternsByPlanParams{PlanID: planID, EnterpriseID: enterpriseID}); err != nil {
 		return fmt.Errorf("clearing patterns: %w", err)
 	}
 
@@ -268,14 +307,18 @@ func (r *CuttingPlanRepositorySQLC) ReplacePatterns(ctx context.Context, planID 
 }
 
 func (r *CuttingPlanRepositorySQLC) ListPatterns(ctx context.Context, planID int64) ([]*entity.CuttingPattern, error) {
-	rows, err := r.q.ListCuttingPatternsByPlan(ctx, planID)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListCuttingPatternsByPlan(ctx, sqlc.ListCuttingPatternsByPlanParams{PlanID: planID, EnterpriseID: enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("listing patterns: %w", err)
 	}
 	out := make([]*entity.CuttingPattern, 0, len(rows))
 	for _, row := range rows {
 		pat := patternRowToEntity(row)
-		plRows, err := r.q.ListCuttingPatternPlacements(ctx, row.ID)
+		plRows, err := r.q.ListCuttingPatternPlacements(ctx, sqlc.ListCuttingPatternPlacementsParams{PatternID: row.ID, EnterpriseID: enterpriseID})
 		if err != nil {
 			return nil, fmt.Errorf("listing placements: %w", err)
 		}
@@ -437,11 +480,19 @@ func (r *CuttingPlanRepositorySQLC) UpsertSettings(ctx context.Context, s *entit
 // ─── phase 2: remnants ────────────────────────────────────────────────────────
 
 func (r *CuttingPlanRepositorySQLC) DeleteRemnantStockPieces(ctx context.Context, planID int64) error {
-	return r.q.DeleteRemnantStockPieces(ctx, planID)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.q.DeleteRemnantStockPieces(ctx, sqlc.DeleteRemnantStockPiecesParams{PlanID: planID, EnterpriseID: enterpriseID})
 }
 
 func (r *CuttingPlanRepositorySQLC) ListAvailableRemnants(ctx context.Context, itemCode, warehouseID int64) ([]*entity.StockRemnant, error) {
-	rows, err := r.q.ListAvailableRemnants(ctx, sqlc.ListAvailableRemnantsParams{ItemCode: itemCode, WarehouseID: warehouseID})
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListAvailableRemnants(ctx, sqlc.ListAvailableRemnantsParams{ItemCode: itemCode, WarehouseID: warehouseID, EnterpriseID: enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("listing available remnants: %w", err)
 	}
@@ -453,7 +504,11 @@ func (r *CuttingPlanRepositorySQLC) ListAvailableRemnants(ctx context.Context, i
 }
 
 func (r *CuttingPlanRepositorySQLC) ListRemnantsByItem(ctx context.Context, itemCode int64, onlyAvailable bool) ([]*entity.StockRemnant, error) {
-	rows, err := r.q.ListRemnantsByItem(ctx, sqlc.ListRemnantsByItemParams{ItemCode: itemCode, Column2: onlyAvailable})
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListRemnantsByItem(ctx, sqlc.ListRemnantsByItemParams{ItemCode: itemCode, Column2: onlyAvailable, EnterpriseID: enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("listing remnants: %w", err)
 	}
@@ -465,7 +520,11 @@ func (r *CuttingPlanRepositorySQLC) ListRemnantsByItem(ctx context.Context, item
 }
 
 func (r *CuttingPlanRepositorySQLC) GetRemnant(ctx context.Context, id int64) (*entity.StockRemnant, error) {
-	row, err := r.q.GetStockRemnant(ctx, id)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	row, err := r.q.GetStockRemnant(ctx, sqlc.GetStockRemnantParams{ID: id, EnterpriseID: enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("fetching remnant %d: %w", id, err)
 	}
@@ -475,7 +534,11 @@ func (r *CuttingPlanRepositorySQLC) GetRemnant(ctx context.Context, id int64) (*
 // ─── phase 2: FIFO lots + consumptions ────────────────────────────────────────
 
 func (r *CuttingPlanRepositorySQLC) ListAvailableLotsFIFO(ctx context.Context, itemCode, warehouseID int64) ([]*entity.LotAvailability, error) {
-	rows, err := r.q.ListAvailableLotsFIFO(ctx, sqlc.ListAvailableLotsFIFOParams{ItemCode: itemCode, WarehouseID: warehouseID})
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListAvailableLotsFIFO(ctx, sqlc.ListAvailableLotsFIFOParams{ItemCode: itemCode, WarehouseID: warehouseID, EnterpriseID: &enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("listing FIFO lots: %w", err)
 	}
@@ -494,7 +557,11 @@ func (r *CuttingPlanRepositorySQLC) ListAvailableLotsFIFO(ctx context.Context, i
 }
 
 func (r *CuttingPlanRepositorySQLC) ListConsumptions(ctx context.Context, planID int64) ([]*entity.CuttingPlanConsumption, error) {
-	rows, err := r.q.ListCuttingPlanConsumptions(ctx, planID)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListCuttingPlanConsumptions(ctx, sqlc.ListCuttingPlanConsumptionsParams{PlanID: planID, EnterpriseID: enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("listing consumptions: %w", err)
 	}
@@ -550,7 +617,7 @@ func (r *CuttingPlanRepositorySQLC) CommitRelease(
 
 	for _, id := range consumedRemnantIDs {
 		pid := planID
-		if err := qtx.MarkRemnantConsumed(ctx, sqlc.MarkRemnantConsumedParams{ID: id, ConsumedPlanID: &pid}); err != nil {
+		if err := qtx.MarkRemnantConsumed(ctx, sqlc.MarkRemnantConsumedParams{ID: id, ConsumedPlanID: &pid, EnterpriseID: enterpriseID}); err != nil {
 			return fmt.Errorf("marking remnant %d consumed: %w", id, err)
 		}
 	}
@@ -593,7 +660,7 @@ func (r *CuttingPlanRepositorySQLC) CommitRelease(
 		}
 	}
 
-	if err := qtx.DeleteOrderCostsByPlan(ctx, planID); err != nil {
+	if err := qtx.DeleteOrderCostsByPlan(ctx, sqlc.DeleteOrderCostsByPlanParams{PlanID: planID, EnterpriseID: enterpriseID}); err != nil {
 		return fmt.Errorf("clearing order costs: %w", err)
 	}
 	for _, c := range ratear() {
@@ -602,12 +669,13 @@ func (r *CuttingPlanRepositorySQLC) CommitRelease(
 			OrderRef:      c.OrderRef,
 			DemandMeasure: pgutil.ToPgNumericFromFloat64(c.DemandMeasure),
 			AllocatedCost: pgutil.ToPgNumericFromFloat64(c.AllocatedCost),
+			EnterpriseID:  enterpriseID,
 		}); err != nil {
 			return fmt.Errorf("inserting order cost: %w", err)
 		}
 	}
 
-	if err := qtx.ReleaseCuttingPlan(ctx, planID); err != nil {
+	if err := qtx.ReleaseCuttingPlan(ctx, sqlc.ReleaseCuttingPlanParams{ID: planID, EnterpriseID: enterpriseID}); err != nil {
 		return fmt.Errorf("releasing plan: %w", err)
 	}
 
@@ -709,6 +777,10 @@ func pgDateToPtr(d pgtype.Date) *time.Time {
 // ─── phase complements: per-order cost allocation ─────────────────────────────
 
 func (r *CuttingPlanRepositorySQLC) ReplaceOrderCosts(ctx context.Context, planID int64, costs []*entity.CuttingPlanOrderCost) error {
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin order-costs tx: %w", err)
@@ -716,7 +788,7 @@ func (r *CuttingPlanRepositorySQLC) ReplaceOrderCosts(ctx context.Context, planI
 	defer tx.Rollback(ctx)
 	qtx := r.q.WithTx(tx)
 
-	if err := qtx.DeleteOrderCostsByPlan(ctx, planID); err != nil {
+	if err := qtx.DeleteOrderCostsByPlan(ctx, sqlc.DeleteOrderCostsByPlanParams{PlanID: planID, EnterpriseID: enterpriseID}); err != nil {
 		return fmt.Errorf("clearing order costs: %w", err)
 	}
 	for _, c := range costs {
@@ -725,6 +797,7 @@ func (r *CuttingPlanRepositorySQLC) ReplaceOrderCosts(ctx context.Context, planI
 			OrderRef:      c.OrderRef,
 			DemandMeasure: pgutil.ToPgNumericFromFloat64(c.DemandMeasure),
 			AllocatedCost: pgutil.ToPgNumericFromFloat64(c.AllocatedCost),
+			EnterpriseID:  enterpriseID,
 		}); err != nil {
 			return fmt.Errorf("inserting order cost: %w", err)
 		}
@@ -736,7 +809,11 @@ func (r *CuttingPlanRepositorySQLC) ReplaceOrderCosts(ctx context.Context, planI
 }
 
 func (r *CuttingPlanRepositorySQLC) ListOrderCosts(ctx context.Context, planID int64) ([]*entity.CuttingPlanOrderCost, error) {
-	rows, err := r.q.ListCuttingPlanOrderCosts(ctx, planID)
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListCuttingPlanOrderCosts(ctx, sqlc.ListCuttingPlanOrderCostsParams{PlanID: planID, EnterpriseID: enterpriseID})
 	if err != nil {
 		return nil, fmt.Errorf("listing order costs: %w", err)
 	}

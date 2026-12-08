@@ -564,7 +564,7 @@ func (r *FiscalRepositoryPG) saidasEFD(ctx context.Context, empresa int64, ini, 
 		        COALESCE(dest_codigo_municipio,''), COALESCE(dest_logradouro,''), COALESCE(dest_numero,''),
 		        COALESCE(dest_complemento,''), COALESCE(dest_bairro,''), finalidade, condicao_pagamento_id IS NOT NULL,
 		        valor_total, valor_produtos, valor_frete, valor_seguro, valor_desconto, valor_ipi, valor_icms_st,
-		        base_icms_st, valor_pis, valor_cofins, upper(COALESCE(uf_destinatario,''))
+		        base_icms_st, valor_pis, valor_cofins, upper(COALESCE(uf_destinatario,'')), COALESCE(tipo_documento, 1) = 0
 		   FROM fiscal_exits
 		  WHERE enterprise_id=$1 AND status IN ('AUTHORIZED','CANCELLED') AND COALESCE(chave_acesso,'') <> ''
 		    AND data_emissao BETWEEN $2::date AND $3::date
@@ -584,7 +584,7 @@ func (r *FiscalRepositoryPG) saidasEFD(ctx context.Context, empresa int64, ini, 
 		var aPrazo bool
 		if err := rows.Scan(&id, &n.Serie, &n.Numero, &n.Chave, &n.Emissao, &n.Saida, &status, &cnpj, &nome, &ie,
 			&end.CMun, &end.Lgr, &end.Nro, &end.Cpl, &end.Bairro, &finalidade, &aPrazo,
-			&n.Total, &n.Produtos, &n.Frete, &n.Seguro, &n.Desconto, &n.IPI, &n.ST, &n.BaseST, &n.PIS, &n.COFINS, &n.UF); err != nil {
+			&n.Total, &n.Produtos, &n.Frete, &n.Seguro, &n.Desconto, &n.IPI, &n.ST, &n.BaseST, &n.PIS, &n.COFINS, &n.UF, &n.Entrada); err != nil {
 			return nil, nil, err
 		}
 		n.Modelo = "55"

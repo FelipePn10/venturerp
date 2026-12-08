@@ -2,13 +2,18 @@ package standard_cost
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
+	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/standard_cost/entity"
 	domainrepo "github.com/FelipePn10/panossoerp/internal/domain/standard_cost/repository"
+	structentity "github.com/FelipePn10/panossoerp/internal/domain/structure/entity"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/database/pgutil"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/database/sqlc"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -48,6 +53,12 @@ func (r *StandardCostRepositorySQLC) UpsertWorkCenterCost(ctx context.Context, w
 		UpdatedBy:          pgutil.ToPgUUID(wcc.UpdatedBy),
 	})
 	if err != nil {
+		// Centro de trabalho de outra empresa (ou inexistente): o banco recusa com
+		// 23503; vira "não encontrado", não erro interno (QA-037).
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("centro de trabalho %d não encontrado nesta empresa", wcc.WorkCenterID))
+		}
 		return nil, fmt.Errorf("upserting work center cost: %w", err)
 	}
 	return wccRowToEntity(row), nil
@@ -139,9 +150,30 @@ func (r *StandardCostRepositorySQLC) GetDirectChildren(ctx context.Context, pare
 	if err != nil {
 		return nil, fmt.Errorf("fetching BOM children for item %d: %w", parentCode, err)
 	}
+	// Só o que vale hoje, e a linha da máscara substitui a genérica do mesmo
+	// componente: antes o custo somava as duas e linhas vencidas (QA-034).
+	hoje := time.Now()
+	vigente := func(row sqlc.GetDirectChildrenForMaskRow) bool {
+		vig := structentity.ItemStructure{}
+		if row.StartDate.Valid {
+			vig.StartDate = &row.StartDate.Time
+		}
+		if row.EndDate.Valid {
+			vig.EndDate = &row.EndDate.Time
+		}
+		return row.IsActive && vig.VigenteEm(hoje)
+	}
+	// Só a linha da máscara VIGENTE substitui a genérica: vencida ou futura,
+	// a genérica continua valendo.
+	daMascara := map[int64]bool{}
+	for _, row := range rows {
+		if row.ParentMask.Valid && vigente(row) {
+			daMascara[row.ChildCode] = true
+		}
+	}
 	out := make([]domainrepo.BOMChild, 0, len(rows))
 	for _, row := range rows {
-		if !row.IsActive {
+		if !vigente(row) || (!row.ParentMask.Valid && daMascara[row.ChildCode]) {
 			continue
 		}
 		out = append(out, domainrepo.BOMChild{
