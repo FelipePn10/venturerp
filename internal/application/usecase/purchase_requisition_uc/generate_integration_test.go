@@ -190,6 +190,15 @@ func TestIntegration_GeneratePurchaseOrders_E2E(t *testing.T) {
 		t.Errorf("requisition attendance = %v (balance %v), want 10 / 0", item.AttendedQty, item.Balance())
 	}
 
+	// QA-032: o item já atendido não gera outro pedido (antes saía o pedido de
+	// 10 e só o atendimento era limitado ao saldo zero).
+	if _, err := gen.Execute(ctx, request.GeneratePurchaseOrdersDTO{
+		EnterpriseCode: 1, CreatedBy: uuid.New(),
+		Selections: []request.GenerationSelection{{RequisitionItemID: reqItemID, QtyToAttend: decimal.NewFromFloat(10)}},
+	}); err == nil || !strings.Contains(err.Error(), "passa do saldo") {
+		t.Fatalf("gerou pedido acima do saldo da requisição: %v", err)
+	}
+
 	// 6) Fornecedor informado que não é fonte do item (VSUP0130): a linha fica
 	// de fora com o motivo — sem erro e sem pedido pela metade.
 	outro := testutil.UniqueCode()

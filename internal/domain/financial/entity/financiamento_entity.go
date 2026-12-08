@@ -50,6 +50,8 @@ const (
 // imobiliário; mais do que isso é erro de digitação.
 const MaxParcelasFinanciamento = 600
 
+var minTaxaMensal = decimal.New(1, -8)
+
 var (
 	// maxTaxaMensal: acima de 100% ao mês é erro de digitação (ou valor
 	// financiado digitado errado, na parcela fixa) — e não cabe na coluna.
@@ -242,6 +244,10 @@ func calcularCronograma(c CondicoesFinanciamento) (*Cronograma, error) {
 		}
 		if !taxa.IsPositive() {
 			return nil, erroCondicao("informe a taxa de juros ao mês (sem juros, use o sistema 'sem juros')")
+		}
+		// A coluna guarda 8 casas; abaixo disso a conta do Price divide por zero.
+		if taxa.LessThan(minTaxaMensal) {
+			return nil, erroCondicao("a taxa mínima é 0,00000001%% ao mês (sem juros, use o sistema 'sem juros')")
 		}
 		if c.Sistema == SistemaSAC && amortizacaoBase(p, n).IsZero() {
 			return nil, erroCondicao("o valor financiado não chega a um centavo por parcela")

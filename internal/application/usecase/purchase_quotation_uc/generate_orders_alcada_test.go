@@ -34,10 +34,11 @@ type cotacaoFalsa struct {
 	itens   []*qentity.PurchaseQuotationItem
 	precos  []*qentity.PurchaseQuotationPrice
 	fechada bool
+	status  qentity.QuotationStatus
 }
 
 func (c *cotacaoFalsa) GetByCode(context.Context, int64) (*qentity.PurchaseQuotation, error) {
-	return &qentity.PurchaseQuotation{Code: 5, EnterpriseCode: 1}, nil
+	return &qentity.PurchaseQuotation{Code: 5, EnterpriseCode: 1, Status: c.status}, nil
 }
 func (c *cotacaoFalsa) ListItems(context.Context, int64) ([]*qentity.PurchaseQuotationItem, error) {
 	return c.itens, nil
@@ -181,5 +182,19 @@ func TestPedidoDaCotacaoFicaNoAlmoxarifadoDaRequisicao(t *testing.T) {
 	}
 	if w := pos.itens[res.Orders[0].Code][0].WarehouseID; w == nil || *w != almox {
 		t.Fatalf("almoxarifado da linha: %v", w)
+	}
+}
+
+// QA-032: gerar de novo os pedidos de uma cotação encerrada duplicava a compra.
+func TestCotacaoEncerradaNaoGeraPedidoDeNovo(t *testing.T) {
+	for _, st := range []qentity.QuotationStatus{qentity.QuotationClosed, qentity.QuotationCancelled} {
+		cot := &cotacaoFalsa{status: st, itens: []*qentity.PurchaseQuotationItem{{ID: 1, ItemCode: 10, Quantity: decimal.NewFromFloat(1)}},
+			precos: []*qentity.PurchaseQuotationPrice{{QuotationItemID: 1, SupplierCode: 500, UnitPrice: decimal.NewFromFloat(1)}}}
+		pos := &poFalso{pedidos: map[int64]*poentity.PurchaseOrder{}, itens: map[int64][]*poentity.PurchaseOrderItem{}}
+		uc := &GenerateOrdersFromQuotationUseCase{Quotations: cot, Reqs: &reqFalsa{atendido: map[int64]float64{}}, POs: pos, Auth: authGerar{},
+			Geracao: &purchase_order_uc.Geracao{Repo: pos, Almoxarifados: almoxFixo{}}}
+		if _, err := uc.Execute(context.Background(), request.GenerateOrdersFromQuotationDTO{QuotationCode: 5}); err == nil || len(pos.pedidos) != 0 {
+			t.Fatalf("%s: gerou %d pedido(s) (%v)", st, len(pos.pedidos), err)
+		}
 	}
 }

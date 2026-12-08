@@ -197,3 +197,25 @@ func TestRequisitionItemBalance(t *testing.T) {
 		t.Errorf("Balance = %v, want 60", item.Balance())
 	}
 }
+
+type cotacaoComItem struct {
+	*fakeQuotRepo
+	gravou bool
+}
+
+func (r *cotacaoComItem) GetItem(context.Context, int64) (*entity.PurchaseQuotationItem, error) {
+	return &entity.PurchaseQuotationItem{ID: 1, QuotationCode: 7}, nil
+}
+func (r *cotacaoComItem) UpsertPrice(_ context.Context, p *entity.PurchaseQuotationPrice) (*entity.PurchaseQuotationPrice, error) {
+	r.gravou = true
+	return p, nil
+}
+
+// QA-032: preço novo em cotação encerrada a reabria como "cotada".
+func TestPrecoNaoReabreCotacaoEncerrada(t *testing.T) {
+	repo := &cotacaoComItem{fakeQuotRepo: &fakeQuotRepo{created: &entity.PurchaseQuotation{Code: 7, Status: entity.QuotationClosed}}}
+	uc := NewPurchaseQuotationUseCase(repo, &fakeReqRepo{}, &fakePlannedRepoQ{})
+	if _, err := uc.RecordPrice(context.Background(), request.RecordQuotationPriceDTO{QuotationItemID: 1, SupplierCode: 9}); err == nil || repo.gravou {
+		t.Fatalf("gravou preço na cotação encerrada (%v)", err)
+	}
+}

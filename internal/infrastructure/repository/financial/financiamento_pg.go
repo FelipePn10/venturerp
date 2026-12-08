@@ -105,12 +105,20 @@ func (r *FinancialRepositoryPG) ListFinanciamentos(ctx context.Context, filtro r
 	where := []string{"f.enterprise_id = $1"}
 	if filtro.Status != nil && strings.TrimSpace(*filtro.Status) != "" {
 		args = append(args, strings.ToUpper(strings.TrimSpace(*filtro.Status)))
-		where = append(where, fmt.Sprintf("f.status = $%d", len(args)))
+		// Status efetivo, o mesmo da resposta: ativo com todas as parcelas pagas
+		// (ou canceladas, e ao menos uma paga) já é quitado.
+		where = append(where, fmt.Sprintf(`(CASE WHEN f.status = 'ATIVO'
+			AND EXISTS (SELECT 1 FROM financiamento_parcelas p JOIN contas_pagar cp ON cp.id = p.conta_pagar_id AND cp.enterprise_id = p.enterprise_id
+			             WHERE p.financiamento_id = f.id AND p.enterprise_id = f.enterprise_id AND cp.status = 'PAGO')
+			AND NOT EXISTS (SELECT 1 FROM financiamento_parcelas p LEFT JOIN contas_pagar cp ON cp.id = p.conta_pagar_id AND cp.enterprise_id = p.enterprise_id
+			             WHERE p.financiamento_id = f.id AND p.enterprise_id = f.enterprise_id AND COALESCE(cp.status, '') NOT IN ('PAGO', 'CANCELADO'))
+			THEN 'QUITADO' ELSE f.status END) = $%d`, len(args)))
 	}
 	if filtro.Busca != nil && strings.TrimSpace(*filtro.Busca) != "" {
 		args = append(args, "%"+strings.TrimSpace(*filtro.Busca)+"%")
 		n := len(args)
-		where = append(where, fmt.Sprintf("(f.numero_contrato ILIKE $%d OR f.descricao ILIKE $%d OR f.credor ILIKE $%d)", n, n, n))
+		where = append(where, fmt.Sprintf(`(f.numero_contrato ILIKE $%d OR f.descricao ILIKE $%d OR f.credor ILIKE $%d
+			OR EXISTS (SELECT 1 FROM suppliers s WHERE s.code = f.fornecedor_id AND s.enterprise_id = f.enterprise_id AND s.name ILIKE $%d))`, n, n, n, n))
 	}
 	rows, err := r.pool.Query(ctx, `SELECT `+colunasFinanciamento+`
 		  FROM financiamentos f

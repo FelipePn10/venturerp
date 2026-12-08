@@ -101,7 +101,7 @@ func TestNotaSemServicoSemMaterialEhRecusada(t *testing.T) {
 
 func TestNotaSemServicoNaoPassaDoSaldo(t *testing.T) {
 	_, err := MontarNotaDeRetornoSemServico(remessaDaNF5911(), emitenteSP, "SP",
-		[]DevolucaoDeMaterial{sobra(10, "6"), sobra(10, "4.0001")})
+		[]DevolucaoDeMaterial{sobra(10, "6"), {RemittanceItemID: 10, Quantidade: "4.0001", Tipo: entity.MovimentoSucata}})
 	ehValidacao(t, err, "a devolução de 10,0001 do item 11000155 passa do saldo de 10")
 }
 
@@ -440,5 +440,74 @@ func TestRascunhoComOutroConteudoNaoEhRetomado(t *testing.T) {
 	outro.Devolucoes[0].Tipo = entity.MovimentoSucata // mesmo CFOP, outro movimento: a nota é igual
 	if _, err := uc.Faturar(context.Background(), outro, autorValido); err != nil {
 		t.Fatalf("mesma linha fiscal deveria retomar: %v", err)
+	}
+}
+
+// Rascunho sem nenhuma linha gravada: o conteúdo novo era aceito e a capa ficava
+// com o total antigo (auditoria QA 07/12). Agora o total da capa também confere.
+func TestRascunhoSemLinhasComOutroTotalNaoEhRetomado(t *testing.T) {
+	notas := &notasFalsas{falharLinha: 1}
+	repo := &repoFalso{remessa: remessaDaNF5911()}
+	uc := &UseCase{Repo: repo, Notas: notas}
+	if _, err := uc.Faturar(context.Background(), pedidoSemServico(), autorValido); err == nil {
+		t.Fatal("a falha na linha 1 deveria interromper")
+	}
+	if len(notas.itens) != 0 {
+		t.Fatalf("o cenário precisa de rascunho sem linhas, tem %d", len(notas.itens))
+	}
+	notas.falharLinha = 0
+	notas.rascunhoPendente = notas.saida
+	outro := pedidoSemServico()
+	outro.Devolucoes[0].Quantidade = "3" // era 2
+	_, err := uc.Faturar(context.Background(), outro, autorValido)
+	if _, ok := errorsuc.AsConflict(err); !ok || !strings.Contains(err.Error(), "outro conteúdo") {
+		t.Fatalf("erro = %v, quer conflito pedindo para transmitir ou descartar", err)
+	}
+	if len(notas.itens) != 0 || len(repo.baixas) != 0 {
+		t.Fatalf("gravou algo: %d linhas, %d baixas", len(notas.itens), len(repo.baixas))
+	}
+	if _, err := uc.Faturar(context.Background(), pedidoSemServico(), autorValido); err != nil {
+		t.Fatalf("o mesmo conteúdo deveria retomar: %v", err)
+	}
+}
+
+// Codex #319: a retomada confere a capa inteira — também o pedido vinculado e os
+// dados adicionais (texto legal, NF de entrada), não só totais e linhas.
+func TestRetomadaConfereOPedidoEOsDadosAdicionais(t *testing.T) {
+	nota, err := MontarNotaDeRetornoSemServico(remessaDaNF5911(), EmitenteDaNota{UF: "SP"}, "SP", pedidoSemServico().Devolucoes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capa := func() *fiscalentity.FiscalExit {
+		return &fiscalentity.FiscalExit{Cfop: nota.Linhas[0].CFOP, NaturezaOperacao: nota.NaturezaOperacao,
+			ValorProdutos: nota.ValorTotal, ValorTotal: nota.ValorTotal, ValorPIS: nota.ValorPIS, ValorCOFINS: nota.ValorCOFINS,
+			InformacoesComplementares: textoOuNil(nota.Observacao)}
+	}
+	if err := conferirRetomada(capa(), nil, nota, nil); err != nil {
+		t.Fatalf("mesma capa deveria retomar: %v", err)
+	}
+	comPedido := capa()
+	pedido := int64(7)
+	comPedido.SalesOrderCode = &pedido
+	if err := conferirRetomada(comPedido, nil, nota, nil); err == nil {
+		t.Fatal("rascunho com pedido retomado como nota sem pedido")
+	}
+	outroTexto := capa()
+	outroTexto.InformacoesComplementares = textoOuNil("TEXTO ANTIGO")
+	if err := conferirRetomada(outroTexto, nil, nota, nil); err == nil {
+		t.Fatal("rascunho com outros dados adicionais foi retomado")
+	}
+}
+
+// O mesmo item com o mesmo tipo duas vezes colidia na chave da baixa depois de
+// criar o rascunho; agora é recusado antes de gravar qualquer coisa.
+func TestDevolucaoRepetidaDoMesmoItemETipoEhRecusada(t *testing.T) {
+	uc, repo, notas := montarFaturamento()
+	p := pedidoSemServico()
+	p.Devolucoes = []DevolucaoDeMaterial{sobra(10, "1"), sobra(10, "1")}
+	_, err := uc.Faturar(context.Background(), p, autorValido)
+	ehValidacao(t, err, "aparece duas vezes")
+	if notas.saida != nil || len(repo.baixas) != 0 {
+		t.Fatal("gravou antes de recusar")
 	}
 }

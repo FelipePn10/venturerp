@@ -111,8 +111,10 @@ func (uc *AddAppointmentUseCase) executar(
 	// Os materiais são lidos antes de gravar qualquer coisa: se a leitura
 	// falhar, nada é gravado.
 	var baixas []*stockentity.StockMovement
+	var foto *entity.FotoDasBaixas
+	var ordemID int64
 	if uc.shouldBackflush(dto) {
-		if baixas, err = uc.planejarBaixas(ctx, dto); err != nil {
+		if baixas, foto, ordemID, err = uc.planejarBaixas(ctx, dto); err != nil {
 			return nil, err
 		}
 	}
@@ -126,6 +128,13 @@ func (uc *AddAppointmentUseCase) executar(
 	var saved *entity.ProductionAppointment
 	err = emTransacao(ctx, func(r ApontamentoRepos) error {
 		var err error
+		// Sob a trava da OF, confere que as baixas foram calculadas sobre o que
+		// está gravado: dois apontamentos juntos baixavam a mesma fração (QA-036).
+		if c, ok := r.Ordens.(conferenciaDasBaixas); ok && foto != nil && len(baixas) > 0 {
+			if err := c.ConferirBaixasTravada(ctx, ordemID, *foto); err != nil {
+				return err
+			}
+		}
 		if saved, err = r.Ordens.AddAppointment(ctx, appointment); err != nil {
 			return err
 		}
@@ -162,24 +171,32 @@ func (uc *AddAppointmentUseCase) shouldBackflush(dto request.AddAppointmentDTO) 
 // planejarBaixas calcula as saídas automáticas dos materiais da OF para o
 // bom acumulado depois deste apontamento (ver baixa_automatica_da_of.go).
 // Falha de leitura é erro: nada é gravado.
-func (uc *AddAppointmentUseCase) planejarBaixas(ctx context.Context, dto request.AddAppointmentDTO) ([]*stockentity.StockMovement, error) {
+func (uc *AddAppointmentUseCase) planejarBaixas(ctx context.Context, dto request.AddAppointmentDTO) ([]*stockentity.StockMovement, *entity.FotoDasBaixas, int64, error) {
 	order, err := uc.Repo.GetByCode(ctx, dto.ProductionOrderID)
 	if err != nil {
-		return nil, fmt.Errorf("lendo a OF para a baixa dos materiais: %w", err)
+		return nil, nil, 0, fmt.Errorf("lendo a OF para a baixa dos materiais: %w", err)
 	}
 	materiais, err := lerMateriaisAutomaticos(ctx, uc.Repo, order.ID)
 	if err != nil || len(materiais) == 0 {
-		return nil, err
+		return nil, nil, 0, err
 	}
 	baixado := map[int64]decimal.Decimal{}
 	apontadoAntes := decimal.Zero
+	var foto *entity.FotoDasBaixas
 	if b, ok := uc.Repo.(baixasDaOrdemRepository); ok {
-		if baixado, _, apontadoAntes, err = b.BaixasDaOrdem(ctx, order.ID); err != nil {
-			return nil, err
+		var entregue decimal.Decimal
+		if baixado, entregue, apontadoAntes, err = b.BaixasDaOrdem(ctx, order.ID); err != nil {
+			return nil, nil, 0, err
 		}
+		foto = &entity.FotoDasBaixas{Baixado: baixado, Entregue: entregue, Apontado: apontadoAntes}
 	}
 	fracao := fracaoProduzida(apontadoAntes.Add(dto.ProducedQty), order.PlannedQty)
-	return baixasAutomaticas(materiais, baixado, fracao, dto.BackflushWarehouseID, stockentity.MovementTypeOut, nil, order.ID, dto.CreatedBy), nil
+	return baixasAutomaticas(materiais, baixado, fracao, dto.BackflushWarehouseID, stockentity.MovementTypeOut, nil, order.ID, dto.CreatedBy), foto, order.ID, nil
+}
+
+// conferenciaDasBaixas é implementada pelo repositório ligado à transação.
+type conferenciaDasBaixas interface {
+	ConferirBaixasTravada(ctx context.Context, ordem int64, foto entity.FotoDasBaixas) error
 }
 
 // conferirHorasDoApontamento valida a hora de início e de fim (HH:MM ou

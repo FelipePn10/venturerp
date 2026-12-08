@@ -39,13 +39,14 @@ type StructureBOMEdge struct {
 }
 
 // loadBOMForRoots fetches the complete BOM tree for a set of root items in a
-// single recursive query. UNION (not UNION ALL) prevents infinite loops if a
+// single recursive query, only through items of the enterprise (QA-026). UNION (not UNION ALL) prevents infinite loops if a
 // cycle accidentally exists in the data.
 const loadBOMForRoots = `
 WITH RECURSIVE bom_tree AS (
     SELECT parent_code, child_code, quantity, loss_percentage, parent_mask, is_coproduct, is_fixed_qty, substitute_group, substitute_priority, start_date, end_date, conversion_factor, quantity_formula, quantity_rounding, quantity_scale, customer_supplied, route_operation_sequence
     FROM item_structures
     WHERE parent_code = ANY($1::bigint[]) AND is_active = TRUE
+      AND EXISTS (SELECT 1 FROM items i WHERE i.code = item_structures.parent_code AND i.enterprise_id = $2)
 
     UNION
 
@@ -53,12 +54,13 @@ WITH RECURSIVE bom_tree AS (
     FROM item_structures s
     INNER JOIN bom_tree bt ON s.parent_code = bt.child_code
     WHERE s.is_active = TRUE
+      AND EXISTS (SELECT 1 FROM items i WHERE i.code = s.parent_code AND i.enterprise_id = $2)
 )
 SELECT parent_code, child_code, quantity, loss_percentage, parent_mask, is_coproduct, is_fixed_qty, substitute_group, substitute_priority, start_date, end_date, conversion_factor, quantity_formula, quantity_rounding, quantity_scale, customer_supplied, route_operation_sequence FROM bom_tree
 `
 
-func (q *Queries) LoadBOMForRoots(ctx context.Context, rootCodes []int64) ([]StructureBOMEdge, error) {
-	rows, err := q.db.Query(ctx, loadBOMForRoots, rootCodes)
+func (q *Queries) LoadBOMForRoots(ctx context.Context, rootCodes []int64, enterpriseID int64) ([]StructureBOMEdge, error) {
+	rows, err := q.db.Query(ctx, loadBOMForRoots, rootCodes, enterpriseID)
 	if err != nil {
 		return nil, err
 	}

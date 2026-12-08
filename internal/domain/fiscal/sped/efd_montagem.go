@@ -63,8 +63,11 @@ type NotaSaida struct {
 	Modelo, Serie, Numero, Chave, IndPgto, IndFrt string
 	Emissao, Saida                                time.Time
 	Cancelada                                     bool
-	Total, Produtos, Frete, Seguro, Desconto      decimal.Decimal
-	IPI, ST, BaseST, PIS, COFINS                  decimal.Decimal
+	// Entrada: NF-e de emissão própria de ENTRADA (tpNF=0, ex.: devolução de
+	// venda). Vai no C100 com IND_OPER=0 e não gera débito de ST/DIFAL.
+	Entrada                                  bool
+	Total, Produtos, Frete, Seguro, Desconto decimal.Decimal
+	IPI, ST, BaseST, PIS, COFINS             decimal.Decimal
 	// UF do destinatário: a quem se recolhe a ST e o DIFAL (E200/E300).
 	UF    string
 	Itens []ItemSaida
@@ -283,12 +286,16 @@ func Montar(d DadosEFD) EFDParams {
 	stPorUF := map[string]decimal.Decimal{}
 	difalPorUF := map[string][2]decimal.Decimal{}
 	for _, n := range d.Saidas {
+		indOper := "1"
+		if n.Entrada {
+			indOper = "0"
+		}
 		if n.Cancelada {
-			p.DocumentosFiscais = append(p.DocumentosFiscais, EFDDocumentoFiscal{IndOper: "1", IndEmit: "0",
+			p.DocumentosFiscais = append(p.DocumentosFiscais, EFDDocumentoFiscal{IndOper: indOper, IndEmit: "0",
 				CodMod: firstNonBlank(n.Modelo, "55"), CodSit: "02", SerDoc: n.Serie, NumDoc: n.Numero, ChvNfe: n.Chave})
 			continue
 		}
-		doc := EFDDocumentoFiscal{IndOper: "1", IndEmit: "0", CodPart: cad.participante(n.Part), CodMod: firstNonBlank(n.Modelo, "55"),
+		doc := EFDDocumentoFiscal{IndOper: indOper, IndEmit: "0", CodPart: cad.participante(n.Part), CodMod: firstNonBlank(n.Modelo, "55"),
 			CodSit: "00", SerDoc: n.Serie, NumDoc: n.Numero, ChvNfe: n.Chave, DtDoc: n.Emissao, DtES: n.Saida, VlDoc: v2(n.Total),
 			IndPgto: firstNonBlank(n.IndPgto, "1"), VlDesc: v2(n.Desconto), VlMerc: v2(n.Produtos), IndFrt: firstNonBlank(n.IndFrt, "9"),
 			VlFrt: v2(n.Frete), VlSeg: v2(n.Seguro), VlBcIcmsSt: v2(n.BaseST), VlIcmsSt: v2(n.ST), VlIpi: v2(n.IPI),
@@ -323,7 +330,8 @@ func Montar(d DadosEFD) EFDParams {
 		if difalDoc.IsPositive() || fcpDoc.IsPositive() {
 			doc.C101 = &EFDC101{VlFcpUfDest: v2(fcpDoc), VlIcmsUfDest: v2(difalDoc)}
 		}
-		if uf := strings.ToUpper(strings.TrimSpace(n.UF)); uf != "" {
+		// ST e DIFAL devolvidos na entrada própria não são imposto a recolher.
+		if uf := strings.ToUpper(strings.TrimSpace(n.UF)); uf != "" && !n.Entrada {
 			if stDoc.IsPositive() {
 				stPorUF[uf] = stPorUF[uf].Add(stDoc)
 			}
@@ -408,7 +416,9 @@ func Montar(d DadosEFD) EFDParams {
 	}
 	// Bloco K: K200 no fim do período (cada item com o seu 0200).
 	for _, e := range d.EstoqueK {
-		if !e.Quantidade.IsPositive() {
+		// O K200 só aceita TIPO_ITEM 00 a 06 e 10 (Guia Prático): uso e consumo,
+		// imobilizado, serviço e outros ficam só no Bloco H (QA-029).
+		if !e.Quantidade.IsPositive() || foraDoBlocoK[e.Item.Tipo] {
 			continue
 		}
 		cad.item(e.Item, cad.uf(firstNonBlank(e.Item.UnidInv, "UN")), decimal.NewFromInt(1))
@@ -656,3 +666,6 @@ func primeiroPositivo(a, b int) int {
 	}
 	return b
 }
+
+// foraDoBlocoK: os TIPO_ITEM que o registro K200 recusa.
+var foraDoBlocoK = map[string]bool{"07": true, "08": true, "09": true, "99": true}

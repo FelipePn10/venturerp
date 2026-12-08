@@ -148,6 +148,8 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/user_uc"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/warehouse_uc"
 	"github.com/FelipePn10/panossoerp/internal/domain/aprovacao"
+	devolucaoVendaDom "github.com/FelipePn10/panossoerp/internal/domain/devolucaovenda"
+	fiscalDomainRepo "github.com/FelipePn10/panossoerp/internal/domain/fiscal/repository"
 	mrpservice "github.com/FelipePn10/panossoerp/internal/domain/mrp_calculation/service"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/armazenamento"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/audit"
@@ -557,7 +559,7 @@ func (app *application) mount() chi.Router {
 	)
 
 	// allocation base
-	allocationBaseRepo := allocation.NewAllocationBaseRepositorySQLC(queries)
+	allocationBaseRepo := allocation.NewAllocationBaseRepositorySQLC(queries).ComPool(app.db.Pool)
 	createAllocationBaseUC := &allocation_base_uc.CreateAllocationBaseUseCase{Repo: allocationBaseRepo, Auth: authService}
 	listAllocationBaseUC := &allocation_base_uc.ListAllocationBasesUseCase{Repo: allocationBaseRepo, Auth: authService}
 	allocationBaseHandler := handler.NewAllocationBaseHandler(createAllocationBaseUC, listAllocationBaseUC)
@@ -799,6 +801,7 @@ func (app *application) mount() chi.Router {
 	mrpRepo := mrpCalculation.NewMRPCalculationRepositorySQLC(queries, app.db.Pool)
 	// O custo-padrão usa a mesma fórmula de perdas (parâmetro 20) do MRP e da OF.
 	standardCostUC.WithPerdas(mrpRepo)
+	consultStructureUc.Perdas = mrpRepo // mesma fórmula de perda do custo
 	supplyPort := planned.NewPlannedOrderSupplyAdapter(queries)
 	mrpService := mrpservice.NewMRPService(mrpRepo, itemRepoStructure, independentDemandRepo, industrialCalendarRepo, itemRepo, supplyPort, productionPlanRepo, sfRepo, restrictionR, rRepo, itemRepoStructureQuery)
 	// Cenários de simulação: o motor lê os ajustes do cenário dono do plano.
@@ -1613,12 +1616,34 @@ func (app *application) mount() chi.Router {
 	// Devolução de compra: NF-e de saída (finalidade 4) referenciando a entrada.
 	// Fase 5.1: devolução de venda (NF-e de entrada própria ou NF do cliente).
 	devolucaoVendaUC := &devolucao_venda_uc.UseCase{Repo: devolucaoVendaRepo.New(app.db.Pool), Fiscal: fiscalRepository, FinancialRepo: fRepo, Auth: authService}
+	devolucaoVendaUC.Transacao = func(ctx context.Context, fn func(fiscalDomainRepo.FiscalRepository, devolucaoVendaDom.Repository) error) error {
+		tx, err := app.db.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		if err := fn(fiscalRepo.NewFiscalRepositoryTx(tx), devolucaoVendaRepo.NewTx(tx)); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
 	devolucaoVendaHandler := handler.NewDevolucaoVendaHandler(devolucaoVendaUC)
 	// Fase 5.2: contrato de venda.
 	contratoVendaHandler := handler.NewContratoVendaHandler(&contrato_venda_uc.UseCase{Repo: contratoVendaRepo.New(app.db.Pool), Auth: authService, Items: itemRepo})
 	devolucaoUC := &fiscalUC.DevolucaoCompraUseCase{
 		Repo: fiscalRepository, Docs: fiscalEntryDocs, Devolucoes: fiscalRepo.NewDevolucaoRepositoryPG(fiscalRepository),
 		Estoque: saidaContabil, FinancialRepo: fRepo, Auth: authService,
+		Transacao: func(ctx context.Context, fn func(fiscalDomainRepo.FiscalRepository) error) error {
+			tx, err := app.db.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			if err := fn(fiscalRepo.NewFiscalRepositoryTx(tx)); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		},
 	}
 	// A prévia mostra o mesmo payload da transmissão (com as referências por item da devolução).
 	previaNFeUC.Devolucao = devolucaoUC

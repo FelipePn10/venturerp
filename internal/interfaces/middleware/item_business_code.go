@@ -77,6 +77,11 @@ func isItemInputReferenceKey(r *http.Request, key string) bool {
 func ItemBusinessCodeCompatibility(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Chega aqui só quem passou pelo JWT (revogação incluída).
+			if err := erroDoCaminho(r.Context()); err != nil {
+				recusarCodigoDeItem(w, err)
+				return
+			}
 			enterpriseID, err := tenant.ID(r.Context())
 			if err != nil {
 				next.ServeHTTP(w, r)

@@ -7,6 +7,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
+	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	plannedrepo "github.com/FelipePn10/panossoerp/internal/domain/planned_order/repository"
 	"github.com/FelipePn10/panossoerp/internal/domain/purchase_quotation/entity"
 	qrepo "github.com/FelipePn10/panossoerp/internal/domain/purchase_quotation/repository"
@@ -153,6 +154,14 @@ func (uc *PurchaseQuotationUseCase) RecordPrice(ctx context.Context, dto request
 	item, err := uc.repo.GetItem(ctx, dto.QuotationItemID)
 	if err != nil {
 		return nil, err
+	}
+	// Preço novo em cotação encerrada a reabria como "cotada" (QA-032).
+	q, err := uc.repo.GetByCode(ctx, item.QuotationCode)
+	if err != nil {
+		return nil, err
+	}
+	if q.Status == entity.QuotationClosed || q.Status == entity.QuotationCancelled {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("a cotação %d já foi encerrada ou cancelada: não recebe mais preço", item.QuotationCode))
 	}
 	price, err := uc.repo.UpsertPrice(ctx, &entity.PurchaseQuotationPrice{
 		QuotationItemID: dto.QuotationItemID,

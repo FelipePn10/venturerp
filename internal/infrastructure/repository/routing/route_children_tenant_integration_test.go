@@ -74,6 +74,19 @@ func TestFilhosDoRoteiroIsoladosPorEmpresa(t *testing.T) {
 	}
 	_, err = repo.AddRouteOperation(b.Ctx, etapa(30))
 	recusa("B inclui etapa no roteiro da A", err)
+
+	// QA-026: documento de processo pendurado na operação ou na etapa da A.
+	pool.Exec(base, `DELETE FROM operation_documents WHERE enterprise_id = ANY($1)`, []int64{a.ID, b.ID})
+	t.Cleanup(func() {
+		pool.Exec(base, `DELETE FROM operation_documents WHERE enterprise_id = ANY($1)`, []int64{a.ID, b.ID})
+	})
+	_, err = repo.CreateOperationDocument(b.Ctx, &entity.OperationDocument{Kind: "INSTRUCAO", Title: "espião", OperationID: &opA.ID, CreatedBy: uid})
+	recusa("B grava documento na operação da A", err)
+	_, err = repo.CreateOperationDocument(b.Ctx, &entity.OperationDocument{Kind: "INSTRUCAO", Title: "espião", RouteOperationID: &e1.ID, CreatedBy: uid})
+	recusa("B grava documento na etapa da A", err)
+	if _, err := repo.CreateOperationDocument(a.Ctx, &entity.OperationDocument{Kind: "INSTRUCAO", Title: "IT corte", RouteOperationID: &e1.ID, CreatedBy: uid}); err != nil {
+		t.Fatalf("A não gravou documento na própria etapa: %v", err)
+	}
 	outra := etapa(40)
 	outra.WorkCenterID = &wcB
 	_, err = repo.AddRouteOperation(a.Ctx, outra)

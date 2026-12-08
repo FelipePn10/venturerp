@@ -1033,3 +1033,21 @@ func parametersToEntity(row sqlc.SupplierParameter) *entity.SupplierParameters {
 		UpdatedAt:                 pgutil.FromPgTimestamptz(row.UpdatedAt),
 	}
 }
+
+// CodigoDaCondicao traduz o id da condição de pagamento (o que o fornecedor
+// guarda) no código (o que o pedido de compra guarda), na empresa da sessão.
+func (r *SupplierRepositorySQLC) CodigoDaCondicao(ctx context.Context, id int64) (int64, bool, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	var code int64
+	err = r.pool.QueryRow(ctx, `SELECT code FROM payment_conditions WHERE id = $1 AND enterprise_id = $2`, id, empresa).Scan(&code)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("lendo a condição de pagamento %d: %w", id, err)
+	}
+	return code, true, nil
+}

@@ -254,3 +254,20 @@ func TestMensagemComValorEmReais(t *testing.T) {
 		}
 	}
 }
+
+// Taxa positiva abaixo das 8 casas da coluna dividia por zero no Price (panic).
+func TestTaxaMicroscopicaEhRecusadaSemPanic(t *testing.T) {
+	for _, s := range []SistemaAmortizacao{SistemaPrice, SistemaSAC} {
+		_, err := CalcularCronograma(CondicoesFinanciamento{
+			Sistema: s, ValorFinanciado: d("1000"), TaxaMensal: d("0.000000000000001"), QuantidadeParcelas: 12, PrimeiroVencimento: dia("2026-12-10"),
+		})
+		if !errors.Is(err, ErrCondicoes) {
+			t.Fatalf("%s: queria ErrCondicoes, veio %v", s, err)
+		}
+	}
+	if _, err := CalcularCronograma(CondicoesFinanciamento{
+		Sistema: SistemaPrice, ValorFinanciado: d("1000"), TaxaMensal: d("0.00000001"), QuantidadeParcelas: 600, PrimeiroVencimento: dia("2026-12-10"),
+	}); err != nil {
+		t.Fatalf("taxa mínima: %v", err)
+	}
+}

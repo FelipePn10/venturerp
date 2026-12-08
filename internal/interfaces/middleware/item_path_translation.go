@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -45,7 +46,11 @@ func ItemPathTranslation(pool *pgxpool.Pool, secret string) func(http.Handler) h
 			if !nativeItemBusinessCodePath(r) {
 				interno, err := translateKnownItemURLPath(r, pool, enterpriseID)
 				if err != nil {
-					recusarCodigoDeItem(w, err)
+					// Responder aqui, antes do JWT completo, deixava um token
+					// revogado sondar códigos de item (409/422 em vez de 401). A
+					// recusa vai no contexto e sai em ItemBusinessCodeCompatibility,
+					// que roda depois do JWT.
+					next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), erroDoCaminhoKey{}, err)))
 					return
 				}
 				// Registra a chave produzida: sem isso o caso de uso relia a
@@ -55,6 +60,15 @@ func ItemPathTranslation(pool *pgxpool.Pool, secret string) func(http.Handler) h
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+type erroDoCaminhoKey struct{}
+
+// erroDoCaminho devolve a recusa da tradução do caminho guardada por
+// ItemPathTranslation, se houver.
+func erroDoCaminho(ctx context.Context) error {
+	err, _ := ctx.Value(erroDoCaminhoKey{}).(error)
+	return err
 }
 
 // empresaDoTokenAssinado lê a empresa das claims depois de conferir a

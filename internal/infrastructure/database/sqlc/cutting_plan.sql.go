@@ -76,9 +76,10 @@ func (q *Queries) AddCuttingPlanConsumption(ctx context.Context, arg AddCuttingP
 const addCuttingPlanOrderCost = `-- name: AddCuttingPlanOrderCost :one
 INSERT INTO cutting_plan_order_costs (
     plan_id, order_ref, demand_measure, allocated_cost
-) VALUES (
-    $1, $2, $3, $4
-) RETURNING id, plan_id, order_ref, demand_measure, allocated_cost, created_at
+)
+SELECT $1, $2, $3, $4
+WHERE EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = $5)
+RETURNING id, plan_id, order_ref, demand_measure, allocated_cost, created_at
 `
 
 type AddCuttingPlanOrderCostParams struct {
@@ -86,6 +87,7 @@ type AddCuttingPlanOrderCostParams struct {
 	OrderRef      string
 	DemandMeasure pgtype.Numeric
 	AllocatedCost pgtype.Numeric
+	EnterpriseID  int64
 }
 
 func (q *Queries) AddCuttingPlanOrderCost(ctx context.Context, arg AddCuttingPlanOrderCostParams) (CuttingPlanOrderCost, error) {
@@ -94,6 +96,7 @@ func (q *Queries) AddCuttingPlanOrderCost(ctx context.Context, arg AddCuttingPla
 		arg.OrderRef,
 		arg.DemandMeasure,
 		arg.AllocatedCost,
+		arg.EnterpriseID,
 	)
 	var i CuttingPlanOrderCost
 	err := row.Scan(
@@ -544,50 +547,78 @@ func (q *Queries) CreateStockRemnant(ctx context.Context, arg CreateStockRemnant
 
 const deleteCuttingPatternsByPlan = `-- name: DeleteCuttingPatternsByPlan :exec
 
-DELETE FROM cutting_patterns WHERE plan_id = $1
+DELETE FROM cutting_patterns WHERE plan_id = $1 AND enterprise_id = $2
 `
 
+type DeleteCuttingPatternsByPlanParams struct {
+	PlanID       int64
+	EnterpriseID int64
+}
+
 // ─── cutting_patterns ─────────────────────────────────────────────────────────
-func (q *Queries) DeleteCuttingPatternsByPlan(ctx context.Context, planID int64) error {
-	_, err := q.db.Exec(ctx, deleteCuttingPatternsByPlan, planID)
+func (q *Queries) DeleteCuttingPatternsByPlan(ctx context.Context, arg DeleteCuttingPatternsByPlanParams) error {
+	_, err := q.db.Exec(ctx, deleteCuttingPatternsByPlan, arg.PlanID, arg.EnterpriseID)
 	return err
 }
 
 const deleteCuttingPlan = `-- name: DeleteCuttingPlan :exec
-DELETE FROM cutting_plans WHERE id = $1
+DELETE FROM cutting_plans WHERE id = $1 AND enterprise_id = $2
 `
 
-func (q *Queries) DeleteCuttingPlan(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteCuttingPlan, id)
+type DeleteCuttingPlanParams struct {
+	ID           int64
+	EnterpriseID int64
+}
+
+func (q *Queries) DeleteCuttingPlan(ctx context.Context, arg DeleteCuttingPlanParams) error {
+	_, err := q.db.Exec(ctx, deleteCuttingPlan, arg.ID, arg.EnterpriseID)
 	return err
 }
 
 const deleteOrderCostsByPlan = `-- name: DeleteOrderCostsByPlan :exec
 
-DELETE FROM cutting_plan_order_costs WHERE plan_id = $1
+DELETE FROM cutting_plan_order_costs
+WHERE plan_id = $1
+  AND EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = $2)
 `
 
+type DeleteOrderCostsByPlanParams struct {
+	PlanID       int64
+	EnterpriseID int64
+}
+
 // ─── cutting_plan_order_costs (rateio por OP) ─────────────────────────────────
-func (q *Queries) DeleteOrderCostsByPlan(ctx context.Context, planID int64) error {
-	_, err := q.db.Exec(ctx, deleteOrderCostsByPlan, planID)
+// A tabela não tem empresa: a do plano decide.
+func (q *Queries) DeleteOrderCostsByPlan(ctx context.Context, arg DeleteOrderCostsByPlanParams) error {
+	_, err := q.db.Exec(ctx, deleteOrderCostsByPlan, arg.PlanID, arg.EnterpriseID)
 	return err
 }
 
 const deleteRemnantStockPieces = `-- name: DeleteRemnantStockPieces :exec
-DELETE FROM cutting_stock_pieces WHERE plan_id = $1 AND remnant_id IS NOT NULL
+DELETE FROM cutting_stock_pieces WHERE plan_id = $1 AND remnant_id IS NOT NULL AND enterprise_id = $2
 `
 
-func (q *Queries) DeleteRemnantStockPieces(ctx context.Context, planID int64) error {
-	_, err := q.db.Exec(ctx, deleteRemnantStockPieces, planID)
+type DeleteRemnantStockPiecesParams struct {
+	PlanID       int64
+	EnterpriseID int64
+}
+
+func (q *Queries) DeleteRemnantStockPieces(ctx context.Context, arg DeleteRemnantStockPiecesParams) error {
+	_, err := q.db.Exec(ctx, deleteRemnantStockPieces, arg.PlanID, arg.EnterpriseID)
 	return err
 }
 
 const getCuttingPlanByID = `-- name: GetCuttingPlanByID :one
-SELECT id, code, description, cut_type, source, status, material_item_code, machine_code, kerf_mm, trim_mm, min_remnant_mm, utilization_pct, scrap_pct, stock_used_count, cut_count, total_demand, total_stock, created_at, updated_at, created_by, warehouse_id, production_order_code, lot_consumption_mode, include_remnants, released_at, stock_uom, uom_factor, enterprise_id FROM cutting_plans WHERE id = $1
+SELECT id, code, description, cut_type, source, status, material_item_code, machine_code, kerf_mm, trim_mm, min_remnant_mm, utilization_pct, scrap_pct, stock_used_count, cut_count, total_demand, total_stock, created_at, updated_at, created_by, warehouse_id, production_order_code, lot_consumption_mode, include_remnants, released_at, stock_uom, uom_factor, enterprise_id FROM cutting_plans WHERE id = $1 AND enterprise_id = $2
 `
 
-func (q *Queries) GetCuttingPlanByID(ctx context.Context, id int64) (CuttingPlan, error) {
-	row := q.db.QueryRow(ctx, getCuttingPlanByID, id)
+type GetCuttingPlanByIDParams struct {
+	ID           int64
+	EnterpriseID int64
+}
+
+func (q *Queries) GetCuttingPlanByID(ctx context.Context, arg GetCuttingPlanByIDParams) (CuttingPlan, error) {
+	row := q.db.QueryRow(ctx, getCuttingPlanByID, arg.ID, arg.EnterpriseID)
 	var i CuttingPlan
 	err := row.Scan(
 		&i.ID,
@@ -643,11 +674,16 @@ func (q *Queries) GetCuttingSettings(ctx context.Context, enterpriseID int64) (C
 }
 
 const getStockRemnant = `-- name: GetStockRemnant :one
-SELECT id, item_code, warehouse_id, length_mm, lot, heat_number, certificate, status, unit_cost, origin_plan_id, consumed_plan_id, created_at, updated_at, created_by, width_mm, height_mm, enterprise_id FROM stock_remnants WHERE id = $1
+SELECT id, item_code, warehouse_id, length_mm, lot, heat_number, certificate, status, unit_cost, origin_plan_id, consumed_plan_id, created_at, updated_at, created_by, width_mm, height_mm, enterprise_id FROM stock_remnants WHERE id = $1 AND enterprise_id = $2
 `
 
-func (q *Queries) GetStockRemnant(ctx context.Context, id int64) (StockRemnant, error) {
-	row := q.db.QueryRow(ctx, getStockRemnant, id)
+type GetStockRemnantParams struct {
+	ID           int64
+	EnterpriseID int64
+}
+
+func (q *Queries) GetStockRemnant(ctx context.Context, arg GetStockRemnantParams) (StockRemnant, error) {
+	row := q.db.QueryRow(ctx, getStockRemnant, arg.ID, arg.EnterpriseID)
 	var i StockRemnant
 	err := row.Scan(
 		&i.ID,
@@ -676,14 +712,15 @@ const listAvailableLotsFIFO = `-- name: ListAvailableLotsFIFO :many
 SELECT b.lot, b.quantity, b.last_cost,
        l.heat_number, l.certificate, l.received_at
 FROM stock_lot_balances b
-LEFT JOIN stock_lots l ON l.item_code = b.item_code AND l.lot = b.lot
-WHERE b.item_code = $1 AND b.warehouse_id = $2 AND b.quantity > 0
+LEFT JOIN stock_lots l ON l.item_code = b.item_code AND l.lot = b.lot AND l.enterprise_id = b.enterprise_id
+WHERE b.enterprise_id = $3 AND b.item_code = $1 AND b.warehouse_id = $2 AND b.quantity > 0
 ORDER BY l.received_at ASC NULLS LAST, b.lot ASC
 `
 
 type ListAvailableLotsFIFOParams struct {
-	ItemCode    int64
-	WarehouseID int64
+	ItemCode     int64
+	WarehouseID  int64
+	EnterpriseID *int64
 }
 
 type ListAvailableLotsFIFORow struct {
@@ -697,7 +734,7 @@ type ListAvailableLotsFIFORow struct {
 
 // ─── FIFO lots for automatic consumption ──────────────────────────────────────
 func (q *Queries) ListAvailableLotsFIFO(ctx context.Context, arg ListAvailableLotsFIFOParams) ([]ListAvailableLotsFIFORow, error) {
-	rows, err := q.db.Query(ctx, listAvailableLotsFIFO, arg.ItemCode, arg.WarehouseID)
+	rows, err := q.db.Query(ctx, listAvailableLotsFIFO, arg.ItemCode, arg.WarehouseID, arg.EnterpriseID)
 	if err != nil {
 		return nil, err
 	}
@@ -725,17 +762,18 @@ func (q *Queries) ListAvailableLotsFIFO(ctx context.Context, arg ListAvailableLo
 
 const listAvailableRemnants = `-- name: ListAvailableRemnants :many
 SELECT id, item_code, warehouse_id, length_mm, lot, heat_number, certificate, status, unit_cost, origin_plan_id, consumed_plan_id, created_at, updated_at, created_by, width_mm, height_mm, enterprise_id FROM stock_remnants
-WHERE item_code = $1 AND warehouse_id = $2 AND status = 'AVAILABLE'
+WHERE enterprise_id = $3 AND item_code = $1 AND warehouse_id = $2 AND status = 'AVAILABLE'
 ORDER BY length_mm ASC, id ASC
 `
 
 type ListAvailableRemnantsParams struct {
-	ItemCode    int64
-	WarehouseID int64
+	ItemCode     int64
+	WarehouseID  int64
+	EnterpriseID int64
 }
 
 func (q *Queries) ListAvailableRemnants(ctx context.Context, arg ListAvailableRemnantsParams) ([]StockRemnant, error) {
-	rows, err := q.db.Query(ctx, listAvailableRemnants, arg.ItemCode, arg.WarehouseID)
+	rows, err := q.db.Query(ctx, listAvailableRemnants, arg.ItemCode, arg.WarehouseID, arg.EnterpriseID)
 	if err != nil {
 		return nil, err
 	}
@@ -773,11 +811,16 @@ func (q *Queries) ListAvailableRemnants(ctx context.Context, arg ListAvailableRe
 }
 
 const listCuttingPatternPlacements = `-- name: ListCuttingPatternPlacements :many
-SELECT id, pattern_id, sequence, part_id, label, length_mm, offset_mm, pos_x_mm, pos_y_mm, width_mm, height_mm, rotated, rotation_deg, enterprise_id FROM cutting_pattern_placements WHERE pattern_id = $1 ORDER BY sequence
+SELECT id, pattern_id, sequence, part_id, label, length_mm, offset_mm, pos_x_mm, pos_y_mm, width_mm, height_mm, rotated, rotation_deg, enterprise_id FROM cutting_pattern_placements WHERE pattern_id = $1 AND enterprise_id = $2 ORDER BY sequence
 `
 
-func (q *Queries) ListCuttingPatternPlacements(ctx context.Context, patternID int64) ([]CuttingPatternPlacement, error) {
-	rows, err := q.db.Query(ctx, listCuttingPatternPlacements, patternID)
+type ListCuttingPatternPlacementsParams struct {
+	PatternID    int64
+	EnterpriseID int64
+}
+
+func (q *Queries) ListCuttingPatternPlacements(ctx context.Context, arg ListCuttingPatternPlacementsParams) ([]CuttingPatternPlacement, error) {
+	rows, err := q.db.Query(ctx, listCuttingPatternPlacements, arg.PatternID, arg.EnterpriseID)
 	if err != nil {
 		return nil, err
 	}
@@ -812,11 +855,16 @@ func (q *Queries) ListCuttingPatternPlacements(ctx context.Context, patternID in
 }
 
 const listCuttingPatternsByPlan = `-- name: ListCuttingPatternsByPlan :many
-SELECT id, plan_id, sequence, stock_length_mm, repeat_count, used_mm, kerf_loss_mm, remnant_mm, utilization_pct, is_remnant, created_at, stock_width_mm, stock_height_mm, used_area_mm2, remnant_area_mm2, remnant_width_mm, remnant_height_mm, enterprise_id FROM cutting_patterns WHERE plan_id = $1 ORDER BY sequence
+SELECT id, plan_id, sequence, stock_length_mm, repeat_count, used_mm, kerf_loss_mm, remnant_mm, utilization_pct, is_remnant, created_at, stock_width_mm, stock_height_mm, used_area_mm2, remnant_area_mm2, remnant_width_mm, remnant_height_mm, enterprise_id FROM cutting_patterns WHERE plan_id = $1 AND enterprise_id = $2 ORDER BY sequence
 `
 
-func (q *Queries) ListCuttingPatternsByPlan(ctx context.Context, planID int64) ([]CuttingPattern, error) {
-	rows, err := q.db.Query(ctx, listCuttingPatternsByPlan, planID)
+type ListCuttingPatternsByPlanParams struct {
+	PlanID       int64
+	EnterpriseID int64
+}
+
+func (q *Queries) ListCuttingPatternsByPlan(ctx context.Context, arg ListCuttingPatternsByPlanParams) ([]CuttingPattern, error) {
+	rows, err := q.db.Query(ctx, listCuttingPatternsByPlan, arg.PlanID, arg.EnterpriseID)
 	if err != nil {
 		return nil, err
 	}
@@ -855,11 +903,16 @@ func (q *Queries) ListCuttingPatternsByPlan(ctx context.Context, planID int64) (
 }
 
 const listCuttingPlanConsumptions = `-- name: ListCuttingPlanConsumptions :many
-SELECT id, plan_id, item_code, source_type, lot, remnant_id, quantity, length_mm, unit_cost, total_cost, warehouse_id, movement_id, created_at, enterprise_id FROM cutting_plan_consumptions WHERE plan_id = $1 ORDER BY id
+SELECT id, plan_id, item_code, source_type, lot, remnant_id, quantity, length_mm, unit_cost, total_cost, warehouse_id, movement_id, created_at, enterprise_id FROM cutting_plan_consumptions WHERE plan_id = $1 AND enterprise_id = $2 ORDER BY id
 `
 
-func (q *Queries) ListCuttingPlanConsumptions(ctx context.Context, planID int64) ([]CuttingPlanConsumption, error) {
-	rows, err := q.db.Query(ctx, listCuttingPlanConsumptions, planID)
+type ListCuttingPlanConsumptionsParams struct {
+	PlanID       int64
+	EnterpriseID int64
+}
+
+func (q *Queries) ListCuttingPlanConsumptions(ctx context.Context, arg ListCuttingPlanConsumptionsParams) ([]CuttingPlanConsumption, error) {
+	rows, err := q.db.Query(ctx, listCuttingPlanConsumptions, arg.PlanID, arg.EnterpriseID)
 	if err != nil {
 		return nil, err
 	}
@@ -894,11 +947,19 @@ func (q *Queries) ListCuttingPlanConsumptions(ctx context.Context, planID int64)
 }
 
 const listCuttingPlanOrderCosts = `-- name: ListCuttingPlanOrderCosts :many
-SELECT id, plan_id, order_ref, demand_measure, allocated_cost, created_at FROM cutting_plan_order_costs WHERE plan_id = $1 ORDER BY order_ref
+SELECT id, plan_id, order_ref, demand_measure, allocated_cost, created_at FROM cutting_plan_order_costs
+WHERE plan_id = $1
+  AND EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = $2)
+ORDER BY order_ref
 `
 
-func (q *Queries) ListCuttingPlanOrderCosts(ctx context.Context, planID int64) ([]CuttingPlanOrderCost, error) {
-	rows, err := q.db.Query(ctx, listCuttingPlanOrderCosts, planID)
+type ListCuttingPlanOrderCostsParams struct {
+	PlanID       int64
+	EnterpriseID int64
+}
+
+func (q *Queries) ListCuttingPlanOrderCosts(ctx context.Context, arg ListCuttingPlanOrderCostsParams) ([]CuttingPlanOrderCost, error) {
+	rows, err := q.db.Query(ctx, listCuttingPlanOrderCosts, arg.PlanID, arg.EnterpriseID)
 	if err != nil {
 		return nil, err
 	}
@@ -925,11 +986,16 @@ func (q *Queries) ListCuttingPlanOrderCosts(ctx context.Context, planID int64) (
 }
 
 const listCuttingPlanParts = `-- name: ListCuttingPlanParts :many
-SELECT id, plan_id, item_code, label, length_mm, quantity, source_ref, created_at, width_mm, height_mm, grain, allow_rotation, geometry, edge_top, edge_bottom, edge_left, edge_right, band_item_code, band_cost_per_m, enterprise_id FROM cutting_plan_parts WHERE plan_id = $1 ORDER BY id
+SELECT id, plan_id, item_code, label, length_mm, quantity, source_ref, created_at, width_mm, height_mm, grain, allow_rotation, geometry, edge_top, edge_bottom, edge_left, edge_right, band_item_code, band_cost_per_m, enterprise_id FROM cutting_plan_parts WHERE plan_id = $1 AND enterprise_id = $2 ORDER BY id
 `
 
-func (q *Queries) ListCuttingPlanParts(ctx context.Context, planID int64) ([]CuttingPlanPart, error) {
-	rows, err := q.db.Query(ctx, listCuttingPlanParts, planID)
+type ListCuttingPlanPartsParams struct {
+	PlanID       int64
+	EnterpriseID int64
+}
+
+func (q *Queries) ListCuttingPlanParts(ctx context.Context, arg ListCuttingPlanPartsParams) ([]CuttingPlanPart, error) {
+	rows, err := q.db.Query(ctx, listCuttingPlanParts, arg.PlanID, arg.EnterpriseID)
 	if err != nil {
 		return nil, err
 	}
@@ -971,12 +1037,17 @@ func (q *Queries) ListCuttingPlanParts(ctx context.Context, planID int64) ([]Cut
 
 const listCuttingPlans = `-- name: ListCuttingPlans :many
 SELECT id, code, description, cut_type, source, status, material_item_code, machine_code, kerf_mm, trim_mm, min_remnant_mm, utilization_pct, scrap_pct, stock_used_count, cut_count, total_demand, total_stock, created_at, updated_at, created_by, warehouse_id, production_order_code, lot_consumption_mode, include_remnants, released_at, stock_uom, uom_factor, enterprise_id FROM cutting_plans
-WHERE ($1::BOOLEAN = FALSE OR status IN ('RASCUNHO','OTIMIZADO'))
+WHERE enterprise_id = $2 AND ($1::BOOLEAN = FALSE OR status IN ('RASCUNHO','OTIMIZADO'))
 ORDER BY code DESC
 `
 
-func (q *Queries) ListCuttingPlans(ctx context.Context, dollar_1 bool) ([]CuttingPlan, error) {
-	rows, err := q.db.Query(ctx, listCuttingPlans, dollar_1)
+type ListCuttingPlansParams struct {
+	Column1      bool
+	EnterpriseID int64
+}
+
+func (q *Queries) ListCuttingPlans(ctx context.Context, arg ListCuttingPlansParams) ([]CuttingPlan, error) {
+	rows, err := q.db.Query(ctx, listCuttingPlans, arg.Column1, arg.EnterpriseID)
 	if err != nil {
 		return nil, err
 	}
@@ -1025,11 +1096,16 @@ func (q *Queries) ListCuttingPlans(ctx context.Context, dollar_1 bool) ([]Cuttin
 }
 
 const listCuttingStockPieces = `-- name: ListCuttingStockPieces :many
-SELECT id, plan_id, length_mm, quantity, lot, is_remnant, created_at, remnant_id, heat_number, width_mm, height_mm, enterprise_id FROM cutting_stock_pieces WHERE plan_id = $1 ORDER BY id
+SELECT id, plan_id, length_mm, quantity, lot, is_remnant, created_at, remnant_id, heat_number, width_mm, height_mm, enterprise_id FROM cutting_stock_pieces WHERE plan_id = $1 AND enterprise_id = $2 ORDER BY id
 `
 
-func (q *Queries) ListCuttingStockPieces(ctx context.Context, planID int64) ([]CuttingStockPiece, error) {
-	rows, err := q.db.Query(ctx, listCuttingStockPieces, planID)
+type ListCuttingStockPiecesParams struct {
+	PlanID       int64
+	EnterpriseID int64
+}
+
+func (q *Queries) ListCuttingStockPieces(ctx context.Context, arg ListCuttingStockPiecesParams) ([]CuttingStockPiece, error) {
+	rows, err := q.db.Query(ctx, listCuttingStockPieces, arg.PlanID, arg.EnterpriseID)
 	if err != nil {
 		return nil, err
 	}
@@ -1063,17 +1139,18 @@ func (q *Queries) ListCuttingStockPieces(ctx context.Context, planID int64) ([]C
 
 const listRemnantsByItem = `-- name: ListRemnantsByItem :many
 SELECT id, item_code, warehouse_id, length_mm, lot, heat_number, certificate, status, unit_cost, origin_plan_id, consumed_plan_id, created_at, updated_at, created_by, width_mm, height_mm, enterprise_id FROM stock_remnants
-WHERE item_code = $1 AND ($2::BOOLEAN = FALSE OR status = 'AVAILABLE')
+WHERE enterprise_id = $3 AND item_code = $1 AND ($2::BOOLEAN = FALSE OR status = 'AVAILABLE')
 ORDER BY status, length_mm ASC
 `
 
 type ListRemnantsByItemParams struct {
-	ItemCode int64
-	Column2  bool
+	ItemCode     int64
+	Column2      bool
+	EnterpriseID int64
 }
 
 func (q *Queries) ListRemnantsByItem(ctx context.Context, arg ListRemnantsByItemParams) ([]StockRemnant, error) {
-	rows, err := q.db.Query(ctx, listRemnantsByItem, arg.ItemCode, arg.Column2)
+	rows, err := q.db.Query(ctx, listRemnantsByItem, arg.ItemCode, arg.Column2, arg.EnterpriseID)
 	if err != nil {
 		return nil, err
 	}
@@ -1113,16 +1190,17 @@ func (q *Queries) ListRemnantsByItem(ctx context.Context, arg ListRemnantsByItem
 const markRemnantConsumed = `-- name: MarkRemnantConsumed :exec
 UPDATE stock_remnants SET
     status = 'CONSUMED', consumed_plan_id = $2, updated_at = NOW()
-WHERE id = $1 AND status = 'AVAILABLE'
+WHERE id = $1 AND status = 'AVAILABLE' AND enterprise_id = $3
 `
 
 type MarkRemnantConsumedParams struct {
 	ID             int64
 	ConsumedPlanID *int64
+	EnterpriseID   int64
 }
 
 func (q *Queries) MarkRemnantConsumed(ctx context.Context, arg MarkRemnantConsumedParams) error {
-	_, err := q.db.Exec(ctx, markRemnantConsumed, arg.ID, arg.ConsumedPlanID)
+	_, err := q.db.Exec(ctx, markRemnantConsumed, arg.ID, arg.ConsumedPlanID, arg.EnterpriseID)
 	return err
 }
 
@@ -1146,30 +1224,45 @@ UPDATE cutting_plans SET
     status      = 'FIRMADO',
     released_at = NOW(),
     updated_at  = NOW()
-WHERE id = $1
+WHERE id = $1 AND enterprise_id = $2
 `
 
+type ReleaseCuttingPlanParams struct {
+	ID           int64
+	EnterpriseID int64
+}
+
 // ─── release / firmar ─────────────────────────────────────────────────────────
-func (q *Queries) ReleaseCuttingPlan(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, releaseCuttingPlan, id)
+func (q *Queries) ReleaseCuttingPlan(ctx context.Context, arg ReleaseCuttingPlanParams) error {
+	_, err := q.db.Exec(ctx, releaseCuttingPlan, arg.ID, arg.EnterpriseID)
 	return err
 }
 
 const removeCuttingPlanPart = `-- name: RemoveCuttingPlanPart :exec
-DELETE FROM cutting_plan_parts WHERE id = $1
+DELETE FROM cutting_plan_parts WHERE id = $1 AND enterprise_id = $2
 `
 
-func (q *Queries) RemoveCuttingPlanPart(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, removeCuttingPlanPart, id)
+type RemoveCuttingPlanPartParams struct {
+	ID           int64
+	EnterpriseID int64
+}
+
+func (q *Queries) RemoveCuttingPlanPart(ctx context.Context, arg RemoveCuttingPlanPartParams) error {
+	_, err := q.db.Exec(ctx, removeCuttingPlanPart, arg.ID, arg.EnterpriseID)
 	return err
 }
 
 const removeCuttingStockPiece = `-- name: RemoveCuttingStockPiece :exec
-DELETE FROM cutting_stock_pieces WHERE id = $1
+DELETE FROM cutting_stock_pieces WHERE id = $1 AND enterprise_id = $2
 `
 
-func (q *Queries) RemoveCuttingStockPiece(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, removeCuttingStockPiece, id)
+type RemoveCuttingStockPieceParams struct {
+	ID           int64
+	EnterpriseID int64
+}
+
+func (q *Queries) RemoveCuttingStockPiece(ctx context.Context, arg RemoveCuttingStockPieceParams) error {
+	_, err := q.db.Exec(ctx, removeCuttingStockPiece, arg.ID, arg.EnterpriseID)
 	return err
 }
 
@@ -1183,7 +1276,7 @@ UPDATE cutting_plans SET
     total_demand     = $7,
     total_stock      = $8,
     updated_at       = NOW()
-WHERE id = $1
+WHERE id = $1 AND enterprise_id = $9
 `
 
 type UpdateCuttingPlanResultParams struct {
@@ -1195,6 +1288,7 @@ type UpdateCuttingPlanResultParams struct {
 	CutCount       int32
 	TotalDemand    pgtype.Numeric
 	TotalStock     pgtype.Numeric
+	EnterpriseID   int64
 }
 
 func (q *Queries) UpdateCuttingPlanResult(ctx context.Context, arg UpdateCuttingPlanResultParams) error {
@@ -1207,6 +1301,7 @@ func (q *Queries) UpdateCuttingPlanResult(ctx context.Context, arg UpdateCutting
 		arg.CutCount,
 		arg.TotalDemand,
 		arg.TotalStock,
+		arg.EnterpriseID,
 	)
 	return err
 }

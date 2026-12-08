@@ -33,6 +33,21 @@ func (uc *CreateAllocationBaseUseCase) Execute(
 		CreatedBy:   dto.CreatedBy,
 	}
 
+	itens := make([]*entity.AllocationBaseItem, 0, len(dto.Items))
+	for _, item := range dto.Items {
+		itens = append(itens, &entity.AllocationBaseItem{CostCenterCode: item.CostCenterCode, Amount: item.Amount, Percentage: item.Percentage})
+	}
+	// Base e linhas na mesma transação quando o repositório oferece.
+	if t, ok := uc.Repo.(interface {
+		CriarComItens(context.Context, *entity.AllocationBase, []*entity.AllocationBaseItem) (*entity.AllocationBase, error)
+	}); ok {
+		result, err := t.CriarComItens(ctx, ab, itens)
+		if err != nil {
+			return nil, err
+		}
+		return toAllocationBaseResponse(result), nil
+	}
+
 	result, err := uc.Repo.Create(ctx, ab)
 	if err != nil {
 		return nil, err

@@ -220,7 +220,7 @@ func (uc *UseCase) Faturar(ctx context.Context, pedido PedidoDeFaturamento, usua
 		if err != nil {
 			return nil, fmt.Errorf("ler as linhas da nota em aberto: %w", err)
 		}
-		if err := conferirRetomada(criada, existentes, nota); err != nil {
+		if err := conferirRetomada(criada, existentes, nota, pedidoDaNota(remessa, nota)); err != nil {
 			return nil, err
 		}
 		for _, it := range existentes {
@@ -502,7 +502,7 @@ func chaveDaRemessa(remessa *entity.Remessa) *string {
 // linhas casam pela sequência: um rascunho com serviço retomado como nota sem
 // serviço, ou com outra quantidade, ficaria com o conteúdo antigo e a baixa com o
 // novo — nota dizendo uma coisa e saldo baixado de outra.
-func conferirRetomada(criada *fiscalentity.FiscalExit, existentes []*fiscalentity.FiscalExitItem, nota *NotaDeRetorno) error {
+func conferirRetomada(criada *fiscalentity.FiscalExit, existentes []*fiscalentity.FiscalExitItem, nota *NotaDeRetorno, pedido *int64) error {
 	recusar := func() error {
 		tipo := "sem serviço"
 		if strings.TrimSpace(criada.Cfop) == CFOPServico {
@@ -513,6 +513,23 @@ func conferirRetomada(criada *fiscalentity.FiscalExit, existentes []*fiscalentit
 			criada.NumeroNF, tipo))
 	}
 	if strings.TrimSpace(criada.Cfop) != nota.Linhas[0].CFOP {
+		return recusar()
+	}
+	// A capa não é recalculada ao gravar linhas: totais diferentes deixariam a
+	// soma dos itens longe do vNF (rejeição 564/610) depois de baixar o saldo.
+	mesmoValor := func(a, b decimal.Decimal) bool { return a.Round(2).Equal(b.Round(2)) }
+	if !mesmoValor(criada.ValorTotal, nota.ValorTotal) || !mesmoValor(criada.ValorProdutos, nota.ValorTotal) ||
+		!mesmoValor(criada.ValorPIS, nota.ValorPIS) || !mesmoValor(criada.ValorCOFINS, nota.ValorCOFINS) ||
+		strings.TrimSpace(criada.NaturezaOperacao) != strings.TrimSpace(nota.NaturezaOperacao) {
+		return recusar()
+	}
+	// O pedido decide a condição e o fechamento na autorização; os dados
+	// adicionais levam o texto legal e a NF de entrada do cliente.
+	mesmoTexto := func(a *string, b string) bool {
+		return a != nil && strings.TrimSpace(*a) == strings.TrimSpace(b) || a == nil && strings.TrimSpace(b) == ""
+	}
+	mesmoPedido := (criada.SalesOrderCode == nil) == (pedido == nil) && (pedido == nil || *criada.SalesOrderCode == *pedido)
+	if !mesmoPedido || !mesmoTexto(criada.InformacoesComplementares, nota.Observacao) {
 		return recusar()
 	}
 	porSequencia := make(map[int]LinhaDaNota, len(nota.Linhas))

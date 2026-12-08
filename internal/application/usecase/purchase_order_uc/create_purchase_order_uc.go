@@ -106,7 +106,7 @@ func (uc *CreatePurchaseOrderUseCase) Execute(
 			return nil, derr
 		}
 		if paymentTerm == nil {
-			paymentTerm = def.PaymentConditionID
+			paymentTerm = def.PaymentConditionCode
 		}
 		if priceTable == nil {
 			priceTable = def.PurchasePriceTableCode

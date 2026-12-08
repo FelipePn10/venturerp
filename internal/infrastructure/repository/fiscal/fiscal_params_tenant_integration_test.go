@@ -55,6 +55,15 @@ func TestFiscalParamsAreIsolatedByTenant(t *testing.T) {
 	if _, err := repo.CreateTaxParam(b.Ctx, &entity.ICMSIPITaxParam{UF: "PR", OperationType: entity.TaxParamOperationSaida, ItemCode: &itemA}); err == nil {
 		t.Fatal("empresa B criou regra fiscal para item da A")
 	}
+	// QA-025: a alteração também não pode apontar a regra da B para o item da A.
+	tpB, err := repo.CreateTaxParam(b.Ctx, &entity.ICMSIPITaxParam{UF: "PR", OperationType: entity.TaxParamOperationSaida})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpB.ItemCode = &itemA
+	if _, err := repo.UpdateTaxParam(b.Ctx, tpB); err == nil {
+		t.Fatal("empresa B alterou a própria regra fiscal para o item da A")
+	}
 
 	// Redução / substituição
 	rs, err := repo.CreateICMSReductionSubstitution(a.Ctx, &entity.ICMSReductionSubstitution{UF: "SC", OperationType: entity.ICMSOpSaida,

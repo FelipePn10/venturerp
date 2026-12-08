@@ -43,6 +43,9 @@ type DevolucaoCompraUseCase struct {
 	Estoque       EstoqueDaSaida
 	FinancialRepo financialrepo.FinancialRepository
 	Auth          ports.AuthService
+	// Transacao grava capa e itens da NF-e de devolução juntos: uma falha no
+	// meio deixava rascunho órfão (QA-038). Sem ela (testes), roda direto.
+	Transacao func(ctx context.Context, fn func(repository.FiscalRepository) error) error
 }
 
 type DevolucaoItemDTO struct {
@@ -221,38 +224,49 @@ func (uc *DevolucaoCompraUseCase) Criar(ctx context.Context, dto DevolucaoCompra
 	exit.ValorIPI, exit.ValorICMS, exit.ValorPIS, exit.ValorCOFINS = fl(ipi), fl(icms), fl(pis), fl(cofins)
 	exit.BaseICMSST, exit.ValorICMSST, exit.ValorTotal = fl(baseST), fl(st), fl(total)
 	exit.Cfop = devolucao.CFOP(deref(porID[linhas[0].Origem.ItemID].CfopEntrada), mesmaUF, exterior)
-	if exit.NumeroNF, err = uc.Repo.GetNextNFNumber(ctx); err != nil {
-		return nil, err
+	emTransacao := uc.Transacao
+	if emTransacao == nil {
+		emTransacao = func(ctx context.Context, fn func(repository.FiscalRepository) error) error { return fn(uc.Repo) }
 	}
-	criada, err := uc.Repo.CreateExit(ctx, exit)
+	var criada *entity.FiscalExit
+	err = emTransacao(ctx, func(repo repository.FiscalRepository) error {
+		if exit.NumeroNF, err = repo.GetNextNFNumber(ctx); err != nil {
+			return err
+		}
+		criada, err = repo.CreateExit(ctx, exit)
+		if err != nil {
+			return err
+		}
+		for i, l := range linhas {
+			it := porID[l.Origem.ItemID]
+			q := l.Quantidade
+			entryItem := it.ID
+			cod := ""
+			if it.ItemCode != nil {
+				cod = fmt.Sprint(*it.ItemCode)
+			}
+			// A devolução é emitida pela empresa: o CST é o dela, não o do fornecedor.
+			cstICMS := devolucao.CSTICMS(deref(it.CstICMS), emitenteSimples)
+			item := &entity.FiscalExitItem{
+				FiscalExitID: criada.ID, Sequence: i + 1, ItemCode: it.ItemCode, Mask: it.Mask, Ncm: it.Ncm,
+				Cfop: devolucao.CFOP(deref(it.CfopEntrada), mesmaUF, exterior), Quantity: q, UnitPrice: it.UnitPrice, TotalPrice: fl(l.Total),
+				BaseICMS: fl(l.BaseICMS), AliqICMS: it.AliqICMS, ValorICMS: fl(l.ICMS), BaseIPI: fl(l.BaseIPI), AliqIPI: it.AliqIPI, ValorIPI: fl(l.IPI),
+				ValorPIS: fl(l.PIS), ValorCOFINS: fl(l.COFINS), BaseICMSST: fl(l.BaseST), ValorICMSST: fl(l.ST),
+				CstICMS: &cstICMS, CstIPI: it.CstIPI, CstPIS: it.CstPIS, CstCOFINS: it.CstCOFINS,
+				OrigemMercadoria: firstNonEmpty(deref(it.Origem), "0"), Description: it.Description, UnidadeComercial: it.UOM,
+				FiscalEntryItemID: &entryItem,
+			}
+			if cod != "" {
+				item.CodigoProduto = &cod
+			}
+			if _, err := repo.CreateExitItem(ctx, item); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	for i, l := range linhas {
-		it := porID[l.Origem.ItemID]
-		q := l.Quantidade
-		entryItem := it.ID
-		cod := ""
-		if it.ItemCode != nil {
-			cod = fmt.Sprint(*it.ItemCode)
-		}
-		// A devolução é emitida pela empresa: o CST é o dela, não o do fornecedor.
-		cstICMS := devolucao.CSTICMS(deref(it.CstICMS), emitenteSimples)
-		item := &entity.FiscalExitItem{
-			FiscalExitID: criada.ID, Sequence: i + 1, ItemCode: it.ItemCode, Mask: it.Mask, Ncm: it.Ncm,
-			Cfop: devolucao.CFOP(deref(it.CfopEntrada), mesmaUF, exterior), Quantity: q, UnitPrice: it.UnitPrice, TotalPrice: fl(l.Total),
-			BaseICMS: fl(l.BaseICMS), AliqICMS: it.AliqICMS, ValorICMS: fl(l.ICMS), BaseIPI: fl(l.BaseIPI), AliqIPI: it.AliqIPI, ValorIPI: fl(l.IPI),
-			ValorPIS: fl(l.PIS), ValorCOFINS: fl(l.COFINS), BaseICMSST: fl(l.BaseST), ValorICMSST: fl(l.ST),
-			CstICMS: &cstICMS, CstIPI: it.CstIPI, CstPIS: it.CstPIS, CstCOFINS: it.CstCOFINS,
-			OrigemMercadoria: firstNonEmpty(deref(it.Origem), "0"), Description: it.Description, UnidadeComercial: it.UOM,
-			FiscalEntryItemID: &entryItem,
-		}
-		if cod != "" {
-			item.CodigoProduto = &cod
-		}
-		if _, err := uc.Repo.CreateExitItem(ctx, item); err != nil {
-			return nil, err
-		}
 	}
 	saida, err := uc.Repo.GetExitByID(ctx, criada.ID)
 	if err != nil {
@@ -396,6 +410,10 @@ func (uc *DevolucaoCompraUseCase) Efetivar(ctx context.Context, exit *entity.Fis
 	})
 	if err != nil {
 		return falha(err)
+	}
+	if res.JaEfetivada {
+		// Reprocessar (ou outra chamada ao mesmo tempo) não lança a apuração duas vezes.
+		return nil
 	}
 	avisos := uc.apuracao(ctx, exit.DataEmissao, creditos, decimal.NewFromInt(-1))
 	if res.Abatido.IsPositive() {

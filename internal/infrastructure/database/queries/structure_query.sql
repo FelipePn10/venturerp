@@ -10,7 +10,8 @@ WITH RECURSIVE where_used AS (
         s.parent_mask,
         s.sequence,
         s.is_active,
-        1 AS level
+        1 AS level,
+        ARRAY[s.child_code, s.parent_code] AS caminho
     FROM item_structures s
     WHERE s.child_code = $1
       AND s.is_active = TRUE
@@ -26,11 +27,15 @@ WITH RECURSIVE where_used AS (
         s.parent_mask,
         s.sequence,
         s.is_active,
-        wu.level + 1
+        wu.level + 1,
+        wu.caminho || s.parent_code
     FROM item_structures s
     JOIN where_used wu ON wu.parent_code = s.child_code
     WHERE s.is_active = TRUE
       AND ($2::int = 0 OR wu.level < $2::int)
+      -- Estrutura circular (A → B → A) não volta a um item do caminho: sem isso
+      -- a recursão com todos os níveis não terminava (QA-038).
+      AND NOT s.parent_code = ANY(wu.caminho)
 )
 SELECT
     wu.level,

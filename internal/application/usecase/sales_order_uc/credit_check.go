@@ -94,7 +94,14 @@ func (c *CreditChecker) Check(ctx context.Context, code int64, pedidos repositor
 	if err != nil {
 		return false, err
 	}
-	orderValue := orderExposureValue(order)
+	// O próprio pedido entra pelo saldo a faturar, como os outros: reanalisar um
+	// pedido já faturado em parte contava a parte faturada duas vezes (título +
+	// capa) e bloqueava quem estava dentro do limite (QA-035).
+	linhas, err := pedidos.ListItems(ctx, code)
+	if err != nil {
+		return false, fmt.Errorf("lendo as linhas do pedido: %w", err)
+	}
+	orderValue := valorEmAberto(order, linhas)
 
 	decision := entity.EvaluateCredit(customer.CreditLimit, openReceivables, openOrders, orderValue, customer.Blocked)
 	if !decision.Approved {
@@ -171,7 +178,11 @@ func valorEmAberto(o *entity.SalesOrder, linhas []*entity.SalesOrderItem) decima
 		if !saldo.IsPositive() {
 			continue
 		}
+		// Mesma ordem da capa (orderExposureValue): com impostos, líquido, bruto.
 		valor := l.TotalNetWithIPI.Add(l.TotalST)
+		if !valor.IsPositive() {
+			valor = l.TotalNet
+		}
 		if !valor.IsPositive() {
 			valor = l.TotalGross
 		}

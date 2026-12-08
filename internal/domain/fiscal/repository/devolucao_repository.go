@@ -46,6 +46,9 @@ type ResultadoDevolucao struct {
 	CreditoReceber decimal.Decimal // virou título a receber do fornecedor
 	ContaReceberID *int64
 	Movimentos     int
+	// JaEfetivada: a nota já tinha sido efetivada antes desta chamada — nada foi
+	// feito agora, e a apuração não pode ser lançada de novo (QA-030).
+	JaEfetivada bool
 }
 
 type DevolucaoRepository interface {

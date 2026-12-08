@@ -318,3 +318,25 @@ func TestIntegration_TransferenciaComReferenciaDeDocumento(t *testing.T) {
 		t.Fatal("o estorno avulso de uma transferência de documento deveria ser recusado")
 	}
 }
+
+// QA-033: endereço A com +10 a R$ 100 e endereço B com −9 (sem valor) no mesmo
+// almoxarifado. O médio é 100 — antes saía 1.000 / 1 = 1.000 e a transferência
+// levava o destino a R$ 1.000.
+func TestIntegration_TransferenciaComEnderecoNegativoNaoInflaOCusto(t *testing.T) {
+	e := novoAmbienteEstoque(t)
+	pool := testutil.Pool(t)
+	if err := e.mover(t, e.item, e.almox, "IN", 10, 100, "A"); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Exec(t, pool, `INSERT INTO stock_balances(item_code,mask,warehouse_id,address,quantity,avg_cost,total_cost,enterprise_id)
+		VALUES($1,'',$2,'B',-9,100,0,$3)`, e.item, e.almox, e.empresa)
+	res, err := e.repo.TransferirEntreAlmoxarifados(e.ctx, stockentity.TransferenciaEstoque{
+		ItemCode: e.item, DeAlmox: e.almox, ParaAlmox: e.livre, Quantidade: dec("1"), EnderecoDe: strPtr("A"), Ator: e.ator,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Entrada.UnitPrice.Equal(decimal.NewFromInt(100)) {
+		t.Fatalf("a transferência levou o custo %s, quer 100", res.Entrada.UnitPrice)
+	}
+}

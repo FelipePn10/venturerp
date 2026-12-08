@@ -18,6 +18,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	appsecurity "github.com/FelipePn10/panossoerp/internal/application/security"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/production_order_uc"
+	"github.com/FelipePn10/panossoerp/internal/domain/domainerr"
 	stockentity "github.com/FelipePn10/panossoerp/internal/domain/stock/entity"
 	stockrepo "github.com/FelipePn10/panossoerp/internal/domain/stock/repository"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/auth"
@@ -180,5 +181,84 @@ func TestApontamentoComBackflushTudoOuNada(t *testing.T) {
 	}
 	if atendidoA != "20.0000" {
 		t.Fatalf("atendido do material A = %s, quer 20", atendidoA)
+	}
+}
+
+// QA-036: dois apontamentos da mesma OF calculavam as baixas sobre a mesma foto
+// e baixavam a mesma fração duas vezes. Aqui o segundo grava ENTRE o cálculo e
+// a transação do primeiro: o primeiro tem de ser recusado (conflito).
+func TestApontamentoConcorrenteNaoBaixaDuasVezes(t *testing.T) {
+	pool := testutil.Pool(t)
+	bg := context.Background()
+	actor := testutil.Actor(t, pool)
+	u := testutil.UniqueCode()
+	empresaCode := int64(1_960_000_000 + u%30_000_000)
+	var empresaID, of, operador int64
+	if err := pool.QueryRow(bg, `INSERT INTO enterprise(code,name) VALUES($1,'Apontamento concorrente') RETURNING id`, empresaCode).Scan(&empresaID); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(bg, contextkey.UserKey, &appsecurity.AuthUser{ID: actor.String(), Role: "ADMIN", EnterpriseID: empresaID, EnterpriseCode: empresaCode})
+	pai, filho := u, u+1
+	deposito := testutil.NovoAlmoxarifado(t, pool, empresaID)
+	for _, c := range []int64{pai, filho} {
+		testutil.Exec(t, pool, `INSERT INTO items(code,business_code,warehouse_code,created_by,enterprise_id) VALUES($1,($1::bigint)::text,3,$2,$3)`, c, actor, empresaID)
+	}
+	if err := pool.QueryRow(bg, `INSERT INTO production_orders(order_number,item_code,planned_qty,status,created_by,enterprise_id)
+		VALUES($1,$2,10,'IN_PROGRESS',$3,$4) RETURNING id`, u, pai, actor, empresaID).Scan(&of); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Exec(t, pool, `INSERT INTO production_order_materials(production_order_id,enterprise_id,material_kind,item_code,mask,quantity,warehouse_id,automatic_issue,created_by)
+		VALUES ($1,$2,'DEMAND',$3,'',20,$4,TRUE,$5)`, of, empresaID, filho, deposito, actor)
+	if err := pool.QueryRow(bg, `INSERT INTO employees(code,name,created_by,enterprise_id) VALUES($1,'Operador',$2,$3) RETURNING id`, u%1_000_000_000, actor, empresaID).Scan(&operador); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stockpg.NewStockRepositorySQLC(pool).CreateMovement(ctx, &stockentity.StockMovement{
+		ItemCode: filho, WarehouseID: deposito, MovementType: stockentity.MovementTypeIn, Quantity: decimal.NewFromFloat(100), UnitPrice: decimal.NewFromFloat(1), CreatedBy: actor,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(bg, `DELETE FROM production_consumptions WHERE production_order_id=$1`, of)
+		_, _ = pool.Exec(bg, `DELETE FROM production_appointments WHERE production_order_id=$1`, of)
+		_, _ = pool.Exec(bg, `DELETE FROM stock_movements WHERE enterprise_id=$1`, empresaID)
+		_, _ = pool.Exec(bg, `DELETE FROM stock_balances WHERE enterprise_id=$1`, empresaID)
+		_, _ = pool.Exec(bg, `DELETE FROM production_order_materials WHERE production_order_id=$1`, of)
+		_, _ = pool.Exec(bg, `DELETE FROM production_orders WHERE id=$1`, of)
+		_, _ = pool.Exec(bg, `DELETE FROM employees WHERE id=$1`, operador)
+		_, _ = pool.Exec(bg, `DELETE FROM items WHERE enterprise_id=$1`, empresaID)
+		_, _ = pool.Exec(bg, `DELETE FROM enterprise WHERE id=$1`, empresaID)
+	})
+	emTx := func(ctx context.Context, fn func(production_order_uc.ApontamentoRepos) error) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := fn(production_order_uc.ApontamentoRepos{Ordens: productionpg.NewProductionOrderRepositoryPGX(tx), Estoque: stockpg.NewStockRepositoryTx(tx)}); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	novo := func() *production_order_uc.AddAppointmentUseCase {
+		return &production_order_uc.AddAppointmentUseCase{Repo: productionpg.NewProductionOrderRepositoryPGX(pool), Auth: &auth.AuthService{}, StockRepo: stockpg.NewStockRepositorySQLC(pool), Transacao: emTx}
+	}
+	dto := request.AddAppointmentDTO{ProductionOrderID: of, EmployeeID: &operador, ProducedQty: decimal.RequireFromString("5")}
+	outro := novo()
+	primeiro := novo()
+	primeiro.Transacao = func(ctx context.Context, fn func(production_order_uc.ApontamentoRepos) error) error {
+		if _, err := outro.Execute(ctx, dto); err != nil {
+			t.Fatalf("apontamento do meio: %v", err)
+		}
+		return emTx(ctx, fn)
+	}
+	if _, err := primeiro.Execute(ctx, dto); !errors.As(err, new(*domainerr.ConflictError)) {
+		t.Fatalf("o apontamento com baixa calculada sobre foto velha devia dar conflito, veio %v", err)
+	}
+	var baixado string
+	if err := pool.QueryRow(bg, `SELECT COALESCE(SUM(quantity),0)::numeric(18,4)::text FROM stock_movements WHERE enterprise_id=$1 AND movement_type='OUT' AND item_code=$2`, empresaID, filho).Scan(&baixado); err != nil {
+		t.Fatal(err)
+	}
+	if baixado != "10.0000" {
+		t.Fatalf("baixado %s, quer 10 (só o apontamento que passou)", baixado)
 	}
 }

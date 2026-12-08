@@ -39,3 +39,17 @@ func blocoK(arq string) string {
 	}
 	return strings.Join(out, "\n")
 }
+
+// QA-029: uso e consumo (07), imobilizado (08), serviço (09) e outros (99) não
+// entram no K200 — o PVA recusa o arquivo.
+func TestK200SoComTiposPermitidos(t *testing.T) {
+	fim := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	var estoque []ItemInventario
+	for _, tipo := range []string{"01", "07", "08", "09", "99"} {
+		estoque = append(estoque, ItemInventario{Item: ItemCadastro{Cod: "T" + tipo, Desc: "Item " + tipo, UnidInv: "UN", Tipo: tipo}, Quantidade: decimal.NewFromInt(1)})
+	}
+	k := blocoK(Generate(Montar(DadosEFD{Periodo: EFDPeriodo{DataInicial: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), DataFinal: fim}, EstoqueK: estoque})))
+	if !strings.Contains(k, "|T01|") || strings.Count(k, "|K200|") != 1 {
+		t.Fatalf("só o item 01 vai ao K200:\n%s", k)
+	}
+}

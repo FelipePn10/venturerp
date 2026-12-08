@@ -168,6 +168,106 @@ func TestFinanciamentoGeraTitulosEIsolaEmpresas(t *testing.T) {
 	}
 }
 
+// Auditoria QA 07/12: a conta bancária do contrato vai para os títulos; campo
+// maior que a coluna do título é recusado antes de gravar (não 500); o filtro
+// "Quitados" e a busca pelo fornecedor cadastrado batem com o que a tela mostra;
+// o saldo devedor abate o pagamento parcial.
+func TestFinanciamentoContaLimitesFiltroESaldo(t *testing.T) {
+	pool := testutil.Pool(t)
+	fornecedor := testutil.UniqueCode() % 900_000_000
+	a, _ := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		testutil.Exec(t, pool, `DELETE FROM financiamento_parcelas WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `DELETE FROM financiamentos WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `DELETE FROM contas_pagar_rateios WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `DELETE FROM contas_pagar WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `DELETE FROM contas_bancarias WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `DELETE FROM plano_contas WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `DELETE FROM suppliers WHERE code=$1`, fornecedor)
+	})
+	fin := financialrepo.NewFinancialRepositoryPG(pool)
+	uc := &financial_uc.FinanciamentoUseCase{Repo: fin, Financ: financialrepo.NewFinanciamentoRepositoryPG(pool), Auth: &infraauth.AuthService{}}
+	principal, err := fin.CreatePlanoContas(a.Ctx, &entity.PlanoContas{Codigo: "2.1.5", Descricao: "Empréstimos", Tipo: "PASSIVO", Natureza: "CREDITO", Nivel: 3, IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conta int64
+	linha(t, pool, `INSERT INTO contas_bancarias(banco,agencia,conta,descricao,created_by,enterprise_id) VALUES('341','1','2','Itaú',$1,$2) RETURNING id`,
+		[]any{testutil.Actor(t, pool), a.ID}, &conta)
+	testutil.Exec(t, pool, `INSERT INTO suppliers(code,name,document_number,created_by,enterprise_id) VALUES($1,'Financeira Cadastrada','11444777000161',$2,$3)`,
+		fornecedor, testutil.Actor(t, pool), a.ID)
+
+	hoje := time.Now().UTC().Truncate(24 * time.Hour)
+	dto := request.FinanciamentoDTO{
+		NumeroContrato: "FIN-QA", Descricao: "Empilhadeira", Tipo: "FINANCIAMENTO", Sistema: "PRICE", FornecedorID: &fornecedor, ContaBancariaID: &conta,
+		DataContratacao: hoje.Format("2006-01-02"), PrimeiroVencimento: hoje.AddDate(0, 1, 0).Format("2006-01-02"),
+		QuantidadeParcelas: 2, ValorFinanciado: decimal.NewFromInt(1000), TaxaMensal: decimal.NewFromInt(1),
+		PlanoContasPrincipalID: principal.ID,
+	}
+
+	longo := dto
+	longo.NumeroContrato = "N123456789012345678901234567890123456789012345678901"
+	if _, err := uc.Criar(a.Ctx, longo); !errors.As(err, new(*errorsuc.ValidationError)) {
+		t.Fatalf("número de 52 caracteres: %v", err)
+	}
+	forma := "TRANSFERENCIA BANCARIA"
+	longo = dto
+	longo.FormaPagamento = &forma
+	if _, err := uc.Criar(a.Ctx, longo); !errors.As(err, new(*errorsuc.ValidationError)) {
+		t.Fatalf("forma de pagamento de 22 caracteres: %v", err)
+	}
+	limite := dto
+	limite.NumeroContrato = "12345678901234567890123456789012345678901234567890"
+	limite.QuantidadeParcelas = 600
+	if _, err := uc.Criar(a.Ctx, limite); err != nil {
+		t.Fatalf("número de 50 caracteres com 600 parcelas: %v", err)
+	}
+
+	criado, err := uc.Criar(a.Ctx, dto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var semConta int
+	linha(t, pool, `SELECT count(*) FROM contas_pagar c JOIN financiamento_parcelas p ON p.conta_pagar_id=c.id
+		WHERE p.financiamento_id=$1 AND c.conta_bancaria_id IS DISTINCT FROM $2`, []any{criado.ID, conta}, &semConta)
+	if semConta != 0 {
+		t.Fatalf("%d título(s) sem a conta bancária do contrato", semConta)
+	}
+
+	if l, err := uc.Listar(a.Ctx, nil, strPtr("Cadastrada")); err != nil || len(l) != 2 {
+		t.Fatalf("busca pelo fornecedor cadastrado: %d contrato(s), %v", len(l), err)
+	}
+
+	// Parcela 1 com R$ 100 pagos: primeiro os juros, o resto amortiza o principal.
+	p1 := criado.Parcelas[0]
+	testutil.Exec(t, pool, `UPDATE contas_pagar SET valor_pago=100 WHERE id=$1`, *p1.ContaPagarID)
+	det, err := uc.Detalhar(a.Ctx, criado.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quer := decimal.NewFromInt(1000).Sub(decimal.NewFromInt(100).Sub(p1.Juros))
+	if !det.SaldoDevedor.Equal(quer) {
+		t.Fatalf("saldo devedor %s, quer %s", det.SaldoDevedor, quer)
+	}
+
+	testutil.Exec(t, pool, `UPDATE contas_pagar c SET status='PAGO', valor_pago=valor_bruto, data_pagamento=$2::date
+		FROM financiamento_parcelas p WHERE p.conta_pagar_id=c.id AND p.financiamento_id=$1`, criado.ID, hoje)
+	quitados, err := uc.Listar(a.Ctx, strPtr("QUITADO"), nil)
+	if err != nil || len(quitados) != 1 || quitados[0].ID != criado.ID {
+		t.Fatalf("filtro Quitados: %d contrato(s), %v", len(quitados), err)
+	}
+	ativos, err := uc.Listar(a.Ctx, strPtr("ATIVO"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range ativos {
+		if f.ID == criado.ID {
+			t.Fatal("contrato quitado continua no filtro Ativos")
+		}
+	}
+}
+
+func strPtr(s string) *string { return &s }
+
 func linha(t *testing.T, pool *pgxpool.Pool, sql string, args []any, dest ...any) {
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), sql, args...).Scan(dest...); err != nil {

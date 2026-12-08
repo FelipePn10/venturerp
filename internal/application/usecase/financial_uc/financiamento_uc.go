@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -78,6 +79,8 @@ func (uc *FinanciamentoUseCase) Simular(ctx context.Context, dto request.Financi
 	}, nil
 }
 
+const maxNumeroContrato = 50
+
 // Criar grava o contrato e os títulos. A conferência de plano, centro,
 // fornecedor e conta bancária é da empresa autenticada: o id de outra empresa
 // existe no banco, mas o título apareceria no plano de contas de outro CNPJ.
@@ -94,11 +97,12 @@ func (uc *FinanciamentoUseCase) Criar(ctx context.Context, dto request.Financiam
 	switch {
 	case numero == "":
 		return nil, errorsuc.NewValidationError("informe o número do contrato")
-	case len(numero) > 60:
-		return nil, errorsuc.NewValidationError("o número do contrato tem no máximo 60 caracteres")
+	// O título da parcela leva "<número> 600/600" num campo de 60 caracteres.
+	case utf8.RuneCountInString(numero) > maxNumeroContrato:
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("o número do contrato tem no máximo %d caracteres", maxNumeroContrato))
 	case descricao == "":
 		return nil, errorsuc.NewValidationError("informe a descrição do contrato (o bem financiado ou a finalidade)")
-	case len(descricao) > 200:
+	case utf8.RuneCountInString(descricao) > 200:
 		return nil, errorsuc.NewValidationError("a descrição tem no máximo 200 caracteres")
 	}
 	tipo, ok := entity.TipoValido(dto.Tipo)
@@ -106,6 +110,13 @@ func (uc *FinanciamentoUseCase) Criar(ctx context.Context, dto request.Financiam
 		return nil, errorsuc.NewValidationError("escolha o tipo: FINANCIAMENTO, EMPRESTIMO, LEASING, CONSORCIO ou PARCELAMENTO")
 	}
 	credor := textoOpcional(dto.Credor)
+	if credor != nil && utf8.RuneCountInString(*credor) > 200 {
+		return nil, errorsuc.NewValidationError("o nome do credor tem no máximo 200 caracteres")
+	}
+	// A forma de pagamento vai para o título, que guarda até 20 caracteres.
+	if f := textoOpcional(dto.FormaPagamento); f != nil && utf8.RuneCountInString(*f) > 20 {
+		return nil, errorsuc.NewValidationError("a forma de pagamento tem no máximo 20 caracteres")
+	}
 	if dto.FornecedorID == nil && credor == nil {
 		return nil, errorsuc.NewValidationError("informe o fornecedor (banco/financeira) ou o nome do credor")
 	}
@@ -306,6 +317,13 @@ func textoOpcional(s *string) *string {
 	return &v
 }
 
+// principalEmAberto: o pagamento parcial quita primeiro os juros da parcela e
+// o que sobra amortiza o principal.
+func principalEmAberto(p entity.FinanciamentoParcela) decimal.Decimal {
+	amortizado := decimal.Max(decimal.Zero, p.ValorPago.Sub(p.Juros))
+	return decimal.Max(decimal.Zero, p.Principal.Sub(amortizado))
+}
+
 // taxaAnual: equivalente composta, (1+i)^12 − 1, em %.
 func taxaAnual(mensalPct decimal.Decimal) decimal.Decimal {
 	if !mensalPct.IsPositive() {
@@ -358,7 +376,7 @@ func financiamentoResponse(f *entity.Financiamento, comParcelas bool) *response.
 			r.ParcelasCanceladas++
 		default:
 			r.ParcelasEmAberto++
-			r.SaldoDevedor = r.SaldoDevedor.Add(p.Principal)
+			r.SaldoDevedor = r.SaldoDevedor.Add(principalEmAberto(p))
 			if r.ProximoVencimento == nil {
 				s := dataISO(p.DataVencimento)
 				r.ProximoVencimento = &s

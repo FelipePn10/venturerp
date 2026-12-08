@@ -6,6 +6,7 @@ import (
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
+	mrpentity "github.com/FelipePn10/panossoerp/internal/domain/mrp_calculation/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/structure/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/structure/formula"
 	"github.com/FelipePn10/panossoerp/internal/domain/structure_query/repository"
@@ -16,6 +17,11 @@ import (
 type ConsultStructureUseCase struct {
 	Repo  repository.StructureQueryRepository
 	Items any
+	// Perdas lê o parâmetro 20 (fórmula de perda): sem ele a consulta usa a
+	// fórmula padrão, a mesma do custo e da OP.
+	Perdas interface {
+		LoadTypedPlanningParams(ctx context.Context) (*mrpentity.TypedPlanningParams, error)
+	}
 }
 
 func NewConsultStructureUseCase(repo repository.StructureQueryRepository, items ...any) *ConsultStructureUseCase {
@@ -36,8 +42,19 @@ func (uc *ConsultStructureUseCase) Execute(
 		return nil, err
 	}
 
+	formulaPerda := entity.FormulaPerdaPadrao
+	if uc.Perdas != nil {
+		p, err := uc.Perdas.LoadTypedPlanningParams(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("lendo a fórmula de perdas da estrutura: %w", err)
+		}
+		if p != nil && p.FormulaPerdasEstrutura != 0 {
+			formulaPerda = p.FormulaPerdasEstrutura
+		}
+	}
+
 	var rows []response.ConsultStructureRowResponse
-	if err := uc.descend(ctx, dto, itemCode, dto.Mask, 1, &rows); err != nil {
+	if err := uc.descend(ctx, dto, itemCode, dto.Mask, 1, formulaPerda, map[int64]bool{itemCode: true}, &rows); err != nil {
 		return nil, err
 	}
 
@@ -59,6 +76,8 @@ func (uc *ConsultStructureUseCase) descend(
 	parentCode int64,
 	parentMask string,
 	level int,
+	formulaPerda int,
+	caminho map[int64]bool,
 	out *[]response.ConsultStructureRowResponse,
 ) error {
 	if dto.Levels > 0 && level > dto.Levels {
@@ -71,13 +90,20 @@ func (uc *ConsultStructureUseCase) descend(
 	}
 
 	for _, child := range children {
-		row, childMask, err := uc.buildRow(ctx, child.ItemStructure, child.WarehouseCode, child.TypeStruct, parentMask, level)
+		row, childMask, err := uc.buildRow(ctx, child.ItemStructure, child.WarehouseCode, child.TypeStruct, parentMask, level, formulaPerda)
 		if err != nil {
 			return err
 		}
 		*out = append(*out, row)
 
-		if err := uc.descend(ctx, dto, child.ChildCode, childMask, level+1, out); err != nil {
+		// Estrutura circular: mostra a linha, mas não desce de novo pelo mesmo item.
+		if caminho[child.ChildCode] {
+			continue
+		}
+		caminho[child.ChildCode] = true
+		err = uc.descend(ctx, dto, child.ChildCode, childMask, level+1, formulaPerda, caminho, out)
+		delete(caminho, child.ChildCode)
+		if err != nil {
 			return err
 		}
 	}
@@ -93,6 +119,7 @@ func (uc *ConsultStructureUseCase) buildRow(
 	structureType int16,
 	parentMask string,
 	level int,
+	formulaPerda int,
 ) (row response.ConsultStructureRowResponse, childMask string, err error) {
 
 	// Resolve a máscara efetiva do filho para a próxima descida.
@@ -110,11 +137,15 @@ func (uc *ConsultStructureUseCase) buildRow(
 	// As variáveis da configuração (as "perguntas" respondidas) alimentam tanto a
 	// fórmula de quantidade quanto a de perda.
 	vars := map[string]decimal.Decimal{}
-	if (s.HasQuantityFormula() || (s.LossFormula != nil && *s.LossFormula != "")) && childMask != "" {
-		var errMascara error
-		vars, errMascara = uc.Repo.GetMaskAnswersWithNames(ctx, s.ChildCode, childMask)
-		if errMascara != nil {
-			return row, "", fmt.Errorf("lendo as respostas da máscara do componente: %w", errMascara)
+	// Basta uma das máscaras: componente sem máscara própria ainda usa as
+	// perguntas do pai — antes a guarda exigia a do filho e o pai nunca era lido.
+	if (s.HasQuantityFormula() || (s.LossFormula != nil && *s.LossFormula != "")) && (childMask != "" || parentMask != "") {
+		if childMask != "" {
+			var errMascara error
+			vars, errMascara = uc.Repo.GetMaskAnswersWithNames(ctx, s.ChildCode, childMask)
+			if errMascara != nil {
+				return row, "", fmt.Errorf("lendo as respostas da máscara do componente: %w", errMascara)
+			}
 		}
 		if len(vars) == 0 && parentMask != "" {
 			// Fórmula escrita com as variáveis do pai (caso mais comum em
@@ -128,7 +159,8 @@ func (uc *ConsultStructureUseCase) buildRow(
 	}
 
 	quantity, formulaApplied := s.ResolvedQuantity(vars)
-	corrected := quantity.Mul(decimal.NewFromInt(1).Add(s.LossPercentage.Div(decimal.NewFromInt(100))))
+	// Mesma fórmula de perda do custo, da OP e do MRP (parâmetro 20).
+	corrected := entity.QuantidadeComPerdaDecimal(quantity, s.LossPercentage, formulaPerda)
 
 	if s.LossFormula != nil && *s.LossFormula != "" {
 		if result, ok := formula.EvaluateSafe(*s.LossFormula, vars); ok {

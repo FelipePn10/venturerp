@@ -627,7 +627,7 @@ func valorizarSaidaPelaMedia(ctx context.Context, tx pgx.Tx, enterpriseID int64,
 	}
 	var avgCost decimal.NullDecimal
 	err := tx.QueryRow(ctx,
-		`SELECT CASE WHEN SUM(quantity) > 0 THEN ROUND(SUM(total_cost) / SUM(quantity), 10) ELSE MAX(avg_cost) END
+		`SELECT CASE WHEN SUM(GREATEST(quantity, 0)) > 0 THEN ROUND(SUM(total_cost) / SUM(GREATEST(quantity, 0)), 10) ELSE MAX(avg_cost) END
 		   FROM public.stock_balances
 		  WHERE item_code=$1 AND mask=$2 AND warehouse_id=$3 AND enterprise_id=$4`,
 		m.ItemCode, m.Mask, m.WarehouseID, enterpriseID).Scan(&avgCost)
@@ -841,7 +841,7 @@ func (r *StockRepositorySQLC) GetBalance(ctx context.Context, itemCode int64, ma
 	err := r.pool.QueryRow(ctx,
 		`SELECT MIN(id), item_code, mask, warehouse_id, SUM(quantity), SUM(reserved_qty), SUM(quantity) - SUM(reserved_qty),
 		        MAX(minimum_stock), MAX(maximum_stock), MAX(safety_stock),
-		        CASE WHEN SUM(quantity) > 0 THEN ROUND(SUM(total_cost) / SUM(quantity), 10) ELSE MAX(avg_cost) END,
+		        CASE WHEN SUM(GREATEST(quantity, 0)) > 0 THEN ROUND(SUM(total_cost) / SUM(GREATEST(quantity, 0)), 10) ELSE MAX(avg_cost) END,
 		        MAX(last_cost), SUM(total_cost), MAX(last_movement_at), MAX(updated_at)
 		 FROM public.stock_balances WHERE item_code = $1 AND mask = $2 AND warehouse_id = $3 AND enterprise_id=$4
 		 GROUP BY item_code, mask, warehouse_id`,
@@ -1655,7 +1655,7 @@ func (r *StockRepositorySQLC) CreateInventory(ctx context.Context, inv *entity.P
 	tag, err := tx.Exec(ctx,
 		`WITH custo AS (
 		     SELECT item_code, mask,
-		            CASE WHEN SUM(quantity) > 0 THEN SUM(total_cost) / SUM(quantity) ELSE MAX(avg_cost) END AS unit_cost
+		            CASE WHEN SUM(GREATEST(quantity, 0)) > 0 THEN SUM(total_cost) / SUM(GREATEST(quantity, 0)) ELSE MAX(avg_cost) END AS unit_cost
 		       FROM public.stock_balances
 		      WHERE enterprise_id = $2 AND warehouse_id = $3 GROUP BY item_code, mask),
 		  linhas AS (
@@ -1924,7 +1924,7 @@ func (r *StockRepositorySQLC) FecharInventario(ctx context.Context, id int64, at
 			custo := d.custo
 			var atual decimal.NullDecimal
 			if err := tx.QueryRow(ctx,
-				`SELECT CASE WHEN SUM(quantity) > 0 THEN ROUND(SUM(total_cost)/SUM(quantity), 10) ELSE MAX(avg_cost) END
+				`SELECT CASE WHEN SUM(GREATEST(quantity, 0)) > 0 THEN ROUND(SUM(total_cost)/SUM(GREATEST(quantity, 0)), 10) ELSE MAX(avg_cost) END
 				   FROM public.stock_balances WHERE enterprise_id=$1 AND item_code=$2 AND mask=$3 AND warehouse_id=$4`,
 				enterpriseID, d.item, d.mask, almox).Scan(&atual); err != nil {
 				return nil, fmt.Errorf("reading average cost for the inventory adjustment: %w", err)
@@ -2073,7 +2073,7 @@ func (r *StockRepositorySQLC) CountInventoryItem(ctx context.Context, item *enti
 			(inventory_id, item_code, mask, warehouse_id, address, lot, system_qty, unit_cost,
 			 counted_qty, difference_qty, counted_by, counted_at, count_number)
 		 SELECT $1::bigint, $2::bigint, $3::text, $4::bigint, $8::text, $9::text, `+saldoDaLinhaDeInventarioSQL+`,
-		        COALESCE((SELECT CASE WHEN SUM(b.quantity) > 0 THEN SUM(b.total_cost)/SUM(b.quantity) ELSE MAX(b.avg_cost) END
+		        COALESCE((SELECT CASE WHEN SUM(GREATEST(b.quantity, 0)) > 0 THEN SUM(b.total_cost)/SUM(GREATEST(b.quantity, 0)) ELSE MAX(b.avg_cost) END
 		                    FROM public.stock_balances b
 		                   WHERE b.enterprise_id=$7 AND b.item_code=$2::bigint AND b.mask=$3::text AND b.warehouse_id=$4::bigint), 0),
 		        $5::numeric, $5::numeric - `+saldoDaLinhaDeInventarioSQL+`, $6::uuid, NOW(), 1

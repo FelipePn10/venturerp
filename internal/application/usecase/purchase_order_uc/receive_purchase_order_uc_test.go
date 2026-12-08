@@ -247,3 +247,87 @@ func TestToleranciaOlhaOTotalDosLotesDaLinha(t *testing.T) {
 		t.Fatalf("falta de 1 no total, dentro de 2%%, encerra a linha uma vez: %v", out.Warnings)
 	}
 }
+
+// repoComTrava devolve, já com a trava, o recebido que outro lançamento gravou.
+type repoComTrava struct {
+	*receivePORepo
+	recebidoAgora map[int64]decimal.Decimal
+}
+
+func (r repoComTrava) TravarRecebido(context.Context, int64) (map[int64]decimal.Decimal, error) {
+	return r.recebidoAgora, nil
+}
+
+// QA-022: dois recebimentos ao mesmo tempo validavam o mesmo saldo. Com o pedido
+// travado, o que chega depois vê o recebido mudado e é recusado sem gravar.
+func TestRecebimentoConcorrenteEhRecusadoComOPedidoTravado(t *testing.T) {
+	for _, caso := range []struct {
+		nome     string
+		agora    decimal.Decimal
+		recusado bool
+	}{{"outro recebeu antes", decimal.NewFromInt(6), true}, {"ninguém recebeu", decimal.NewFromInt(2), false}} {
+		repo := receiveRepo()
+		stock := &receiveStockRepo{}
+		travado := repoComTrava{repo, map[int64]decimal.Decimal{55: caso.agora}}
+		uc := ReceivePurchaseOrderUseCase{Repo: repo, StockRepo: stock, Auth: receiveAuth{canPO: true, canStock: true},
+			Transacao: func(ctx context.Context, fn func(RecebimentoRepos) error) error {
+				return fn(RecebimentoRepos{Pedidos: travado, Estoque: stock})
+			}}
+		_, err := uc.Execute(context.Background(), receiveDTO())
+		_, conflito := errorsuc.AsConflict(err)
+		if conflito != caso.recusado || (caso.recusado && (len(stock.movements) != 0 || repo.registered != nil)) {
+			t.Fatalf("%s: err %v, movimentos %d, registrado %v", caso.nome, err, len(stock.movements), repo.registered)
+		}
+	}
+}
+
+// QA-032: com 80 de 100 cancelados, receber 100 passava pela tolerância do
+// cadastro calculada sobre o pedido cheio.
+func TestToleranciaNaoReabreOCancelado(t *testing.T) {
+	repo := receiveRepo()
+	l := repo.items[0]
+	l.RequestedQty, l.CancelledQty, l.ReceivedQty = decimal.NewFromInt(100), decimal.NewFromInt(80), decimal.Zero
+	pct := decimal.NewFromInt(10)
+	uc := ReceivePurchaseOrderUseCase{Repo: repo, StockRepo: &receiveStockRepo{}, Regras: regraFixa{RegraDoItem{ToleranciaExcessoPct: &pct}}, Auth: receiveAuth{canPO: true, canStock: true}}
+	dto := receiveDTO()
+	dto.Items[0].Quantity = decimal.NewFromInt(100)
+	if _, err := uc.Execute(context.Background(), dto); err == nil {
+		t.Fatal("recebeu 100 com só 20 em aberto")
+	}
+	dto.Items[0].Quantity = decimal.NewFromInt(22)
+	if _, err := uc.Execute(context.Background(), dto); err != nil {
+		t.Fatalf("22 cabe nos 20 + 10%%: %v", err)
+	}
+}
+
+type repoManutencao struct {
+	*receivePORepo
+	gravada *poentity.PurchaseOrderItem
+}
+
+func (r *repoManutencao) UpdateItem(_ context.Context, it *poentity.PurchaseOrderItem) (*poentity.PurchaseOrderItem, error) {
+	r.gravada = it
+	return it, nil
+}
+func (r *repoManutencao) Update(_ context.Context, o *poentity.PurchaseOrder) (*poentity.PurchaseOrder, error) {
+	return o, nil
+}
+
+// QA-032: linha comprada em CX (1 CX = 10 UN) com o preço trocado de 100 para 200:
+// o preço por UN tem de ir a 20, senão o recebimento valoriza o estoque a 10.
+func TestTrocaDePrecoRecalculaOPrecoDaUnidadeDeEstoque(t *testing.T) {
+	cx, un := "CX", "UN"
+	repo := &repoManutencao{receivePORepo: &receivePORepo{
+		order: &poentity.PurchaseOrder{Code: 10, Status: poentity.PurchaseOrderStatusDRAFT, IsActive: true},
+		items: []*poentity.PurchaseOrderItem{{Code: 55, Sequence: 1, RequestedQty: decimal.NewFromInt(1), InternalQty: decimal.NewFromInt(10),
+			UnitPrice: decimal.NewFromInt(100), InternalPrice: decimal.NewFromInt(10), PurchaseUOM: &cx, InternalUOM: &un, Status: poentity.PurchaseOrderItemStatusOPEN, IsActive: true}},
+	}}
+	novo := decimal.NewFromInt(200)
+	uc := UpdatePurchaseOrderItemUseCase{Repo: repo, Auth: receiveAuth{canPO: true}}
+	if _, err := uc.Execute(context.Background(), request.UpdatePurchaseOrderItemDTO{PurchaseOrderCode: 10, ItemLineCode: 55, UnitPrice: &novo}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.gravada == nil || !repo.gravada.InternalPrice.Equal(decimal.NewFromInt(20)) {
+		t.Fatalf("preço por UN = %v, quer 20", repo.gravada)
+	}
+}

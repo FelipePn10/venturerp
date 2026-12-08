@@ -174,7 +174,7 @@ func (uc *ApprovePurchaseSuggestionUseCase) Execute(ctx context.Context, dto req
 		if derr != nil {
 			return nil, derr
 		}
-		paymentTerm = def.PaymentConditionID
+		paymentTerm = def.PaymentConditionCode
 	}
 
 	// A ordem planejada ainda é float (etapa 4): converte na fronteira.

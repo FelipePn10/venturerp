@@ -191,3 +191,13 @@ func TestBuildFocusItems_DiferimentoTotalComValorZero(t *testing.T) {
 		t.Fatal("vICMSDif tem de ir, mesmo zero")
 	}
 }
+
+// QA-028: a origem 8 (importação acima de 70%) caía em 0 — nacional.
+func TestOrigemOitoVaiParaANFe(t *testing.T) {
+	for origem, quer := range map[string]int{"8": 8, "0": 0, "5": 5, "": 0, "9": 0} {
+		out := buildFocusItems([]*fiscalentity.FiscalExitItem{{Sequence: 1, OrigemMercadoria: origem}}, &fiscalentity.FiscalConfig{})
+		if out[0].OrigemMercadoria != quer {
+			t.Fatalf("origem %q virou %d, quer %d", origem, out[0].OrigemMercadoria, quer)
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
@@ -22,9 +23,19 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
 )
 
-type PG struct{ pool *pgxpool.Pool }
+type conexao interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+type PG struct{ pool conexao }
 
 func New(pool *pgxpool.Pool) *PG { return &PG{pool: pool} }
+
+// NewTx liga o repositório a uma transação aberta (Begin vira savepoint).
+func NewTx(tx pgx.Tx) *PG { return &PG{pool: tx} }
 
 func (r *PG) LinhasDaNota(ctx context.Context, fiscalExitID int64) (int64, *int64, string, []dom.LinhaDaNota, error) {
 	empresa, err := tenant.ID(ctx)
@@ -285,6 +296,7 @@ func (r *PG) Efetivar(ctx context.Context, e dom.Efetivacao) (*dom.Resultado, er
 	}
 	res := &dom.Resultado{}
 	if situacao == dom.Efetivada {
+		res.JaEfetivada = true
 		return res, nil // idempotente
 	}
 	por := e.Por

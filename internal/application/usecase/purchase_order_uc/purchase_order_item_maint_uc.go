@@ -100,8 +100,14 @@ func (uc *UpdatePurchaseOrderItemUseCase) Execute(ctx context.Context, dto reque
 	} else {
 		it.InternalQty = it.RequestedQty
 	}
-	if dto.UnitPrice != nil && (it.PurchaseUOM == nil || it.InternalUOM == nil || *it.PurchaseUOM == *it.InternalUOM) {
-		it.InternalPrice = it.UnitPrice
+	if dto.UnitPrice != nil {
+		if it.PurchaseUOM == nil || it.InternalUOM == nil || *it.PurchaseUOM == *it.InternalUOM || !it.InternalQty.IsPositive() {
+			it.InternalPrice = it.UnitPrice
+		} else {
+			// Preço por UM de estoque = valor da linha ÷ quantidade em estoque. Sem
+			// isto o recebimento valorizava o estoque pelo preço antigo (QA-032).
+			it.InternalPrice = it.UnitPrice.Mul(it.RequestedQty).DivRound(it.InternalQty, 10) // como na criação (unidade_interna.go)
+		}
 	}
 	if dto.WarehouseID != nil {
 		if *dto.WarehouseID <= 0 {

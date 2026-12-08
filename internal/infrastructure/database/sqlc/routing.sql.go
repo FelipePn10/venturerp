@@ -548,7 +548,11 @@ const createOperationDocument = `-- name: CreateOperationDocument :one
 INSERT INTO operation_documents (
     operation_id, route_operation_id, kind, title, reference, revision, instructions,
     is_active, enterprise_id, created_by
-) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $9, $8)
+)
+SELECT $1, $2, $3, $4, $5, $6, $7, TRUE, $9, $8
+ WHERE ($1::bigint IS NULL OR EXISTS (SELECT 1 FROM operations o WHERE o.id = $1 AND o.enterprise_id = $9))
+   AND ($2::bigint IS NULL OR EXISTS (SELECT 1 FROM route_operations ro JOIN manufacturing_routes mr ON mr.id = ro.route_id
+                                       WHERE ro.id = $2 AND mr.enterprise_id = $9))
 RETURNING id, operation_id, route_operation_id, kind, title, reference, revision, instructions, is_active, enterprise_id, created_at, updated_at, created_by
 `
 
@@ -565,6 +569,8 @@ type CreateOperationDocumentParams struct {
 }
 
 // ─── operation_documents (desenho / instrução / ficha de processo) ────────────
+// A operação de biblioteca ou a etapa do roteiro têm de ser da empresa (QA-026):
+// sem linha devolvida, o vínculo é de outra empresa ou não existe.
 func (q *Queries) CreateOperationDocument(ctx context.Context, arg CreateOperationDocumentParams) (OperationDocument, error) {
 	row := q.db.QueryRow(ctx, createOperationDocument,
 		arg.OperationID,

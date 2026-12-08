@@ -1824,3 +1824,32 @@ func TestOndaDevolveAReservaParaAsLinhasDoPedido(t *testing.T) {
 		t.Fatalf("reserva por linha = %v, esperado %d→6 e %d→4", porLinha, l1, l2)
 	}
 }
+
+// QA-033: dois acertos do mesmo saldo ao mesmo tempo aplicavam a diferença duas
+// vezes (10 gravado como 7 voltava a 13). Com o item travado antes de medir,
+// um acerta e o outro não acha mais o que acertar.
+func TestFaseA_AcertoConcorrenteNaoDobraADiferenca(t *testing.T) {
+	e := novoAmbienteEstoque(t)
+	pool := testutil.Pool(t)
+	t.Cleanup(func() {
+		testutil.Exec(t, pool, `DELETE FROM stock_inconsistency_fixes WHERE enterprise_id=$1`, e.empresa)
+	})
+	exigir(t, e.mover(t, e.item, e.almox, "IN", 10, 5, ""))
+	testutil.Exec(t, pool, `UPDATE stock_balances SET quantity=7 WHERE enterprise_id=$1 AND item_code=$2`, e.empresa, e.item)
+	erros := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			erros <- e.repo.CorrigirInconsistencia(e.ctx, stockentity.InconsistenciaSaldo, e.item, "", e.almox, "acerto concorrente", e.ator)
+		}()
+	}
+	ok := 0
+	for i := 0; i < 2; i++ {
+		if <-erros == nil {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("acertos que passaram: %d, quer 1", ok)
+	}
+	igual(t, "saldo depois dos dois acertos", e.somar(t, `SELECT SUM(quantity) FROM stock_balances WHERE enterprise_id=$1 AND item_code=$2`, e.empresa, e.item), "10")
+}

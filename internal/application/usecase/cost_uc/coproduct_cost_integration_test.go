@@ -61,3 +61,29 @@ func TestIntegration_CostRollup_CoproductAndFixedQty(t *testing.T) {
 	}
 	t.Logf("material_cost=%.2f — by-product credit + fixed-qty amortization OK", res.MaterialCost)
 }
+
+// QA-034: a linha da máscara substitui a genérica do mesmo componente, e linha
+// vencida não entra no custo.
+func TestIntegration_FilhosDoCustoRespeitamMascaraEVigencia(t *testing.T) {
+	q, pool := testutil.Queries(t)
+	scRepo := standardCostRepo.New(q, pool)
+	ctx := testutil.TenantContext(t, pool)
+	uid := uuid.New()
+	p, a, b := testutil.UniqueCode(), testutil.UniqueCode(), testutil.UniqueCode()
+	for _, code := range []int64{p, a, b} {
+		testutil.SeedItem(t, pool, ctx, code, uid)
+	}
+	defer testutil.Exec(t, pool, "DELETE FROM items WHERE code IN ($1,$2,$3)", p, a, b)
+	testutil.Exec(t, pool, "INSERT INTO item_structures (parent_code, child_code, quantity, sequence, created_by) VALUES ($1,$2,2,1,$3)", p, a, uid)
+	testutil.Exec(t, pool, "INSERT INTO item_structures (parent_code, child_code, quantity, sequence, parent_mask, created_by) VALUES ($1,$2,3,2,'M',$3)", p, a, uid)
+	testutil.Exec(t, pool, "INSERT INTO item_structures (parent_code, child_code, quantity, sequence, start_date, end_date, created_by) VALUES ($1,$2,1,3,'2020-01-01','2020-12-31',$3)", p, b, uid)
+	defer testutil.Exec(t, pool, "DELETE FROM item_structures WHERE parent_code = $1", p)
+
+	filhos, err := scRepo.GetDirectChildren(ctx, p, "M")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filhos) != 1 || filhos[0].ChildCode != a || !filhos[0].Quantity.Equal(decimal.NewFromInt(3)) {
+		t.Fatalf("esperava só A com 3 (linha da máscara), veio %+v", filhos)
+	}
+}
