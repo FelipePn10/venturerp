@@ -6,6 +6,11 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.30] — 2026-12-08
+
+- fix: revisão do PR — plano do corte conferido no INSERT e máscara vencida (`f1a75eeb`)
+- fix: correções das auditorias de QA de 07/12 e 08/12/2026 (`ae1a500c`)
+
 ### Correções (auditoria de QA de 07/12/2026)
 - fix(corte): o **plano de corte** e os retalhos passam a filtrar pela empresa em toda leitura, alteração e
   exclusão (planos, peças, barras, padrões, consumos, lotes FIFO e rateio por OF). Antes, num banco com duas
