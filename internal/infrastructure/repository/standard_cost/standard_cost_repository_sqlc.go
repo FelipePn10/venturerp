@@ -153,17 +153,7 @@ func (r *StandardCostRepositorySQLC) GetDirectChildren(ctx context.Context, pare
 	// Só o que vale hoje, e a linha da máscara substitui a genérica do mesmo
 	// componente: antes o custo somava as duas e linhas vencidas (QA-034).
 	hoje := time.Now()
-	daMascara := map[int64]bool{}
-	for _, row := range rows {
-		if row.ParentMask.Valid {
-			daMascara[row.ChildCode] = true
-		}
-	}
-	out := make([]domainrepo.BOMChild, 0, len(rows))
-	for _, row := range rows {
-		if !row.IsActive || (!row.ParentMask.Valid && daMascara[row.ChildCode]) {
-			continue
-		}
+	vigente := func(row sqlc.GetDirectChildrenForMaskRow) bool {
 		vig := structentity.ItemStructure{}
 		if row.StartDate.Valid {
 			vig.StartDate = &row.StartDate.Time
@@ -171,7 +161,19 @@ func (r *StandardCostRepositorySQLC) GetDirectChildren(ctx context.Context, pare
 		if row.EndDate.Valid {
 			vig.EndDate = &row.EndDate.Time
 		}
-		if !vig.VigenteEm(hoje) {
+		return row.IsActive && vig.VigenteEm(hoje)
+	}
+	// Só a linha da máscara VIGENTE substitui a genérica: vencida ou futura,
+	// a genérica continua valendo.
+	daMascara := map[int64]bool{}
+	for _, row := range rows {
+		if row.ParentMask.Valid && vigente(row) {
+			daMascara[row.ChildCode] = true
+		}
+	}
+	out := make([]domainrepo.BOMChild, 0, len(rows))
+	for _, row := range rows {
+		if !vigente(row) || (!row.ParentMask.Valid && daMascara[row.ChildCode]) {
 			continue
 		}
 		out = append(out, domainrepo.BOMChild{

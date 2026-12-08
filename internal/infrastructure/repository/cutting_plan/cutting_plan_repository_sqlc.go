@@ -154,6 +154,9 @@ func (r *CuttingPlanRepositorySQLC) AddPart(ctx context.Context, part *entity.Cu
 		BandCostPerM:  pgutil.ToPgNumericFromFloat64(part.BandCostPerM),
 		EnterpriseID:  enterpriseID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errorsuc.NewNotFoundError("plano de corte não encontrado")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("adding part: %w", err)
 	}
@@ -203,6 +206,9 @@ func (r *CuttingPlanRepositorySQLC) AddStockPiece(ctx context.Context, s *entity
 		HeightMm:     pgutil.ToPgNumericFromFloat64(s.HeightMM),
 		EnterpriseID: enterpriseID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errorsuc.NewNotFoundError("plano de corte não encontrado")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("adding stock piece: %w", err)
 	}

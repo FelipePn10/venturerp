@@ -116,11 +116,13 @@ INSERT INTO cutting_plan_parts (
     plan_id, enterprise_id, item_code, label, length_mm, quantity, source_ref,
     width_mm, height_mm, grain, allow_rotation, geometry,
     edge_top, edge_bottom, edge_left, edge_right, band_item_code, band_cost_per_m
-) VALUES (
+)
+SELECT
     $1, $18, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
     $12, $13, $14, $15, $16, $17
-) RETURNING id, plan_id, item_code, label, length_mm, quantity, source_ref, created_at, width_mm, height_mm, grain, allow_rotation, geometry, edge_top, edge_bottom, edge_left, edge_right, band_item_code, band_cost_per_m, enterprise_id
+WHERE EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = $18)
+RETURNING id, plan_id, item_code, label, length_mm, quantity, source_ref, created_at, width_mm, height_mm, grain, allow_rotation, geometry, edge_top, edge_bottom, edge_left, edge_right, band_item_code, band_cost_per_m, enterprise_id
 `
 
 type AddCuttingPlanPartParams struct {
@@ -145,6 +147,7 @@ type AddCuttingPlanPartParams struct {
 }
 
 // ─── cutting_plan_parts ───────────────────────────────────────────────────────
+// O plano é da empresa: peça não se pendura em plano de outra.
 func (q *Queries) AddCuttingPlanPart(ctx context.Context, arg AddCuttingPlanPartParams) (CuttingPlanPart, error) {
 	row := q.db.QueryRow(ctx, addCuttingPlanPart,
 		arg.PlanID,
@@ -197,10 +200,12 @@ const addCuttingStockPiece = `-- name: AddCuttingStockPiece :one
 INSERT INTO cutting_stock_pieces (
     plan_id, enterprise_id, length_mm, quantity, lot, is_remnant, remnant_id, heat_number,
     width_mm, height_mm
-) VALUES (
+)
+SELECT
     $1, $10, $2, $3, $4, $5, $6, $7,
     $8, $9
-) RETURNING id, plan_id, length_mm, quantity, lot, is_remnant, created_at, remnant_id, heat_number, width_mm, height_mm, enterprise_id
+WHERE EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = $10)
+RETURNING id, plan_id, length_mm, quantity, lot, is_remnant, created_at, remnant_id, heat_number, width_mm, height_mm, enterprise_id
 `
 
 type AddCuttingStockPieceParams struct {
@@ -217,6 +222,7 @@ type AddCuttingStockPieceParams struct {
 }
 
 // ─── cutting_stock_pieces ─────────────────────────────────────────────────────
+// O plano é da empresa: barra não se pendura em plano de outra.
 func (q *Queries) AddCuttingStockPiece(ctx context.Context, arg AddCuttingStockPieceParams) (CuttingStockPiece, error) {
 	row := q.db.QueryRow(ctx, addCuttingStockPiece,
 		arg.PlanID,

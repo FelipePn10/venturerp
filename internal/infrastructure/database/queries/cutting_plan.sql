@@ -51,11 +51,14 @@ INSERT INTO cutting_plan_parts (
     plan_id, enterprise_id, item_code, label, length_mm, quantity, source_ref,
     width_mm, height_mm, grain, allow_rotation, geometry,
     edge_top, edge_bottom, edge_left, edge_right, band_item_code, band_cost_per_m
-) VALUES (
+)
+-- O plano é da empresa: peça não se pendura em plano de outra.
+SELECT
     $1, sqlc.arg(enterprise_id), $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
     $12, $13, $14, $15, $16, $17
-) RETURNING *;
+WHERE EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = sqlc.arg(enterprise_id))
+RETURNING *;
 
 -- name: ListCuttingPlanParts :many
 SELECT * FROM cutting_plan_parts WHERE plan_id = $1 AND enterprise_id = sqlc.arg(enterprise_id) ORDER BY id;
@@ -69,10 +72,13 @@ DELETE FROM cutting_plan_parts WHERE id = $1 AND enterprise_id = sqlc.arg(enterp
 INSERT INTO cutting_stock_pieces (
     plan_id, enterprise_id, length_mm, quantity, lot, is_remnant, remnant_id, heat_number,
     width_mm, height_mm
-) VALUES (
+)
+-- O plano é da empresa: barra não se pendura em plano de outra.
+SELECT
     $1, sqlc.arg(enterprise_id), $2, $3, $4, $5, $6, $7,
     $8, $9
-) RETURNING *;
+WHERE EXISTS (SELECT 1 FROM cutting_plans p WHERE p.id = $1 AND p.enterprise_id = sqlc.arg(enterprise_id))
+RETURNING *;
 
 -- name: ListCuttingStockPieces :many
 SELECT * FROM cutting_stock_pieces WHERE plan_id = $1 AND enterprise_id = sqlc.arg(enterprise_id) ORDER BY id;
