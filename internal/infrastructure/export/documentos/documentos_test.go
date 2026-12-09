@@ -58,10 +58,10 @@ func TestNotaEntradaConfereComPedido(t *testing.T) {
 	d := uc.NotaEntrada{Cabecalho: cab, Numero: 900102, Serie: "1", Emissao: agora, Entrada: agora, Situacao: "APPROVED", PedidoCompra: 4,
 		Fornecedor: uc.Parte{Nome: "JANDAIA"}, Total: D("100"), Chave: strings.Repeat("4", 44),
 		Itens: []uc.ItemNotaEntrada{
-			{Seq: 1, Codigo: "8", Quantidade: D("10"), Unitario: D("7.4"), Total: D("74"), Pedido: 4, LinhaPedido: 1, QtdPedido: D("10"), PrecoPedido: D("7.4"), CreditaICMS: true, ICMS: D("14.43"), QtdEstoque: D("10"), CustoAquisicao: D("59.57")},
+			{Seq: 1, Codigo: "8", CFOPNota: "5101", CFOP: "1101", Quantidade: D("10"), Unitario: D("7.4"), Total: D("74"), Pedido: 4, LinhaPedido: 1, QtdPedido: D("10"), PrecoPedido: D("7.4"), CreditaICMS: true, ICMS: D("14.43"), QtdEstoque: D("10"), CustoAquisicao: D("59.57")},
 			{Seq: 2, Codigo: "9", Quantidade: D("12"), Unitario: D("8"), Total: D("96"), Pedido: 4, LinhaPedido: 2, QtdPedido: D("10"), PrecoPedido: D("7.4")},
 		}}
-	conferir(t, "nota de entrada", Gerador{}.NotaEntrada(d), 1, "ESPELHO DA NOTA FISCAL DE ENTRADA", "Confere", "Divergente", "5,9570", "APROVADA")
+	conferir(t, "nota de entrada", Gerador{}.NotaEntrada(d), 1, "ESPELHO DA NOTA FISCAL DE ENTRADA", "Confere", "Divergente", "5,9570", "APROVADA", "CFOP NF", "CFOP ENTR.", "5101", "1101")
 }
 
 func TestTitulosReceberEPagar(t *testing.T) {

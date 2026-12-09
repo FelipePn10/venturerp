@@ -266,7 +266,7 @@ func (c *Consultas) NotaEntrada(ctx context.Context, t uc.Tenant, id int64) (*uc
 
 	rows, err := c.pool.Query(ctx, `
 		SELECT fi.sequence, COALESCE(i.business_code, fi.item_code::text, ''), COALESCE(NULLIF(fi.description,''), `+nomeInterno("i")+`), COALESCE(fi.ncm,''),
-		       COALESCE(fi.cfop_entrada, fi.cfop, ''), COALESCE(fi.uom, i.warehouse_unit_of_measurement, ''),
+		       COALESCE(fi.cfop_entrada, fi.cfop, ''), COALESCE(fi.cfop, ''), COALESCE(fi.uom, i.warehouse_unit_of_measurement, ''),
 		       COALESCE(fi.cst_icms,''), fi.quantity::text, fi.unit_price::text, fi.total_price::text,
 		       fi.base_icms::text, fi.aliq_icms::text, fi.valor_icms::text, fi.aliq_ipi::text, fi.valor_ipi::text, fi.valor_pis::text, fi.valor_cofins::text,
 		       fi.gera_credito_icms, fi.gera_credito_ipi, fi.gera_credito_pis, fi.gera_credito_cofins,
@@ -288,7 +288,7 @@ func (c *Consultas) NotaEntrada(ctx context.Context, t uc.Tenant, id int64) (*uc
 		var it uc.ItemNotaEntrada
 		var q, u, tot, b, aI, vI, aP, vP, pis, cof, qp, pp, qe, custo string
 		var linha int
-		if err := rows.Scan(&it.Seq, &it.Codigo, &it.Descricao, &it.NCM, &it.CFOP, &it.UM, &it.CST, &q, &u, &tot, &b, &aI, &vI, &aP, &vP, &pis, &cof,
+		if err := rows.Scan(&it.Seq, &it.Codigo, &it.Descricao, &it.NCM, &it.CFOP, &it.CFOPNota, &it.UM, &it.CST, &q, &u, &tot, &b, &aI, &vI, &aP, &vP, &pis, &cof,
 			&it.CreditaICMS, &it.CreditaIPI, &it.CreditaPIS, &it.CreditaCOFINS, &it.PlanoContas, &it.Deposito, &it.Pedido, &linha, &qp, &pp, &qe, &custo); err != nil {
 			rows.Close()
 			return nil, err

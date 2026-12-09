@@ -170,15 +170,16 @@ func (Gerador) NotaEntrada(d uc.NotaEntrada) []byte {
 
 	// Itens.
 	q.titulo("DADOS DOS PRODUTOS")
-	cols := []col{{"#", 0.3, pdfkit.AlignCenter}, {"Código", 0.85, pdfkit.AlignLeft}, {"Descrição", 2.6, pdfkit.AlignLeft},
-		{"NCM", 0.75, pdfkit.AlignCenter}, {"CST", 0.4, pdfkit.AlignCenter}, {"CFOP", 0.45, pdfkit.AlignCenter}, {"Un", 0.35, pdfkit.AlignCenter},
+	// CFOP da nota (o do fornecedor, como no DANFE) e o de entrada escriturado.
+	cols := []col{{"#", 0.3, pdfkit.AlignCenter}, {"Código", 0.85, pdfkit.AlignLeft}, {"Descrição", 1.85, pdfkit.AlignLeft},
+		{"NCM", 0.75, pdfkit.AlignCenter}, {"CST", 0.4, pdfkit.AlignCenter}, {"CFOP NF", 0.65, pdfkit.AlignCenter}, {"CFOP entr.", 0.7, pdfkit.AlignCenter}, {"Un", 0.35, pdfkit.AlignCenter},
 		{"Qtde", 0.8, pdfkit.AlignRight}, {"V. unit.", 0.75, pdfkit.AlignRight}, {"V. total", 0.85, pdfkit.AlignRight},
 		{"BC ICMS", 0.8, pdfkit.AlignRight}, {"ICMS", 0.65, pdfkit.AlignRight}, {"Alíq.", 0.55, pdfkit.AlignRight}, {"IPI", 0.5, pdfkit.AlignRight}}
 	st := estiloTabela{cabFundo: grafite, cabTexto: branco, grade: linha, vertical: true, tam: 6.9, tamCab: 5.7, altLinha: 15}
 	t := f.tabela(mg, cw, cols, st)
 	t.cabecalho()
 	for _, it := range d.Itens {
-		t.linha([]string{fmt.Sprint(it.Seq), it.Codigo, it.Descricao, it.NCM, it.CST, it.CFOP, it.UM, qtd(it.Quantidade), num(it.Unitario, 4),
+		t.linha([]string{fmt.Sprint(it.Seq), it.Codigo, it.Descricao, it.NCM, it.CST, it.CFOPNota, it.CFOP, it.UM, qtd(it.Quantidade), num(it.Unitario, 4),
 			num(it.Total, 2), num(it.BaseICMS, 2), num(it.ICMS, 2), pctCurto(it.AliqICMS), num(it.IPI, 2)}, reg, tinta, nil)
 	}
 	f.y += 12
