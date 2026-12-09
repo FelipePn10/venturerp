@@ -6,6 +6,11 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.32] — 2026-12-09
+
+- test: aquecimento do pool limitado ao máximo de conexões (`717ccc9d`)
+- fix: correções da auditoria de QA de 09/12/2026 (`daf15b31`)
+
 ### Correções (auditoria de QA de 09/12/2026)
 - fix(nfse): a **NFS-e** é reservada antes de ir à prefeitura: dois cliques (ou dois usuários) transmitem uma vez só. Se a resposta não chega, a nota fica "em processamento" e a nova tentativa consulta o retorno antes de transmitir de novo.
 - fix(expedição): o **romaneio** confere a empresa do item, do almoxarifado, da linha do pedido, da nota e do cliente; separar, conferir, despachar e cancelar travam o romaneio, e volumes e itens só mudam com ele aberto. O monitor de separação filtra pela empresa do romaneio. Romaneio já faturado não fatura de novo pela carga, e a carga volta a "carregada" quando a nota dela é cancelada.
