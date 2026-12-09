@@ -5,6 +5,7 @@ package arquivo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -32,8 +33,16 @@ func (r *PG) Parametros(ctx context.Context) (dom.Parametros, error) {
 	if err != nil {
 		return dom.Parametros{}, err
 	}
+	return parametros(ctx, r.pool, empresa)
+}
+
+type consulta interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func parametros(ctx context.Context, q consulta, empresa int64) (dom.Parametros, error) {
 	p := dom.Parametros{CotaBytes: dom.CotaPadrao, TamanhoMaximo: dom.TamanhoMaximoPadrao}
-	err = r.pool.QueryRow(ctx, `SELECT cota_bytes, tamanho_maximo, updated_at, updated_by, alterado_por, observacao
+	err := q.QueryRow(ctx, `SELECT cota_bytes, tamanho_maximo, updated_at, updated_by, alterado_por, observacao
 		  FROM arquivo_parametros WHERE enterprise_id=$1`, empresa).
 		Scan(&p.CotaBytes, &p.TamanhoMaximo, &p.AtualizadoEm, &p.AtualizadoPor, &p.AlteradoPor, &p.Observacao)
 	switch {
@@ -44,7 +53,7 @@ func (r *PG) Parametros(ctx context.Context) (dom.Parametros, error) {
 	}
 	// Uso: cada conteúdo distinto uma vez, mais o que está reservado por envios
 	// em andamento (senão dez envios simultâneos furam a cota).
-	err = r.pool.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		SELECT COALESCE((SELECT sum(tamanho) FROM (SELECT DISTINCT ON (sha256) tamanho FROM arquivos
 		                  WHERE enterprise_id=$1 AND conteudo_removido_em IS NULL) d), 0)
 		     + COALESCE((SELECT sum(tamanho) FROM arquivo_envios WHERE enterprise_id=$1 AND expira_em > now()), 0),
@@ -62,9 +71,28 @@ func (r *PG) CriarEnvio(ctx context.Context, e *dom.Envio) error {
 	if e.SHA256Informado != "" {
 		sha = &e.SHA256Informado
 	}
-	_, err = r.pool.Exec(ctx, `INSERT INTO arquivo_envios(id, enterprise_id, nome, tamanho, sha256_informado, created_by, expira_em)
-		VALUES($1,$2,$3,$4,$5,$6,$7)`, e.ID, empresa, e.Nome, e.Tamanho, sha, e.CriadoPor, e.ExpiraEm)
-	return err
+	// Um envio aberto por vez na empresa: a cota é reconferida dentro da
+	// trava, senão envios simultâneos liam o mesmo uso e furavam a cota.
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('arquivo-cota:' || $1::bigint, 0))`, empresa); err != nil {
+		return err
+	}
+	p, err := parametros(ctx, tx, empresa)
+	if err != nil {
+		return err
+	}
+	if err := dom.ConferirCota(p, e.Tamanho); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO arquivo_envios(id, enterprise_id, nome, tamanho, sha256_informado, created_by, expira_em)
+		VALUES($1,$2,$3,$4,$5,$6,$7)`, e.ID, empresa, e.Nome, e.Tamanho, sha, e.CriadoPor, e.ExpiraEm); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *PG) Envio(ctx context.Context, id uuid.UUID) (*dom.Envio, error) {
@@ -401,7 +429,13 @@ func (r *PG) RemoverConteudo(ctx context.Context, ids []int64, motivo string, at
 		return 0, 0, err
 	}
 
-	// O disco sai quando nenhum arquivo vivo da empresa tem o mesmo conteúdo.
+	if err := tx.Commit(ctx); err != nil {
+		return 0, 0, err
+	}
+
+	// O disco sai DEPOIS do commit (antes, um commit que falhasse deixava o
+	// banco apontando para conteúdo já apagado). Liberar reconfere, sob a
+	// trava do conteúdo, que nenhum arquivo vivo usa o mesmo sha.
 	tamanhos := map[string]int64{}
 	var shas []string
 	for _, v := range alvos {
@@ -413,24 +447,13 @@ func (r *PG) RemoverConteudo(ctx context.Context, ids []int64, motivo string, at
 	sort.Strings(shas)
 	var liberado int64
 	for _, sha := range shas {
-		if _, err := tx.Exec(ctx, trava, empresa, sha); err != nil {
-			return 0, 0, err
+		apagou, err := r.Liberar(ctx, Conteudo{Empresa: empresa, SHA256: sha}, func() error { return remover(sha) })
+		if err != nil {
+			return len(alvos), liberado, fmt.Errorf("conteúdo removido dos documentos, mas o espaço em disco não foi liberado: %w", err)
 		}
-		var vivo bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM arquivos WHERE enterprise_id = $1 AND sha256 = $2 AND conteudo_removido_em IS NULL)`,
-			empresa, sha).Scan(&vivo); err != nil {
-			return 0, 0, err
+		if apagou {
+			liberado += tamanhos[sha]
 		}
-		if vivo {
-			continue
-		}
-		if err := remover(sha); err != nil {
-			return 0, 0, err
-		}
-		liberado += tamanhos[sha]
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, err
 	}
 	return len(alvos), liberado, nil
 }

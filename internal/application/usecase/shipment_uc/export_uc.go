@@ -152,19 +152,39 @@ func (uc *ShipmentExportUseCase) buildRomaneioData(ctx context.Context, shipment
 						}
 						d.TotalGross = so.TotalGross.InexactFloat64()
 						d.TotalNet = so.TotalNet.InexactFloat64()
-						for i := range d.Items {
-							if i < len(so.Items) {
-								si := so.Items[i]
-								d.Items[i].UnitPrice = si.UnitPrice.InexactFloat64()
-								d.Items[i].TotalPrice = si.TotalGross.InexactFloat64()
-								d.Items[i].ICMSPct = si.ICMSPct.InexactFloat64()
-								d.Items[i].IPIPct = si.IPIPct.InexactFloat64()
-								d.Items[i].PISPct = si.PISPct.InexactFloat64()
-								d.Items[i].COFINSPct = si.COFINSPct.InexactFloat64()
-								d.Items[i].STPct = si.STPct.InexactFloat64()
-								d.Items[i].WeightNet = si.UnitWeightNet.Mul(si.RequestedQty).InexactFloat64()
-								d.Items[i].WeightGross = si.UnitWeightGross.Mul(si.RequestedQty).InexactFloat64()
+						// A linha do romaneio casa com a do pedido pelo código da linha
+						// (ou pelo item), não pela posição: romaneio parcial ou de outra
+						// ordem trocava preço e imposto entre itens.
+						porCodigo := map[int64]int{}
+						for j, si := range so.Items {
+							porCodigo[si.LineCode] = j
+						}
+						for i, it := range s.Items {
+							j, ok := -1, false
+							if it.SalesOrderItemCode != nil {
+								j, ok = porCodigo[*it.SalesOrderItemCode]
 							}
+							for k := 0; !ok && k < len(so.Items); k++ {
+								if so.Items[k].ItemCode == it.ItemCode {
+									j, ok = k, true
+								}
+							}
+							if !ok || i >= len(d.Items) {
+								continue
+							}
+							si := so.Items[j]
+							d.Items[i].UnitPrice = si.UnitPrice.InexactFloat64()
+							// Valor e peso da quantidade EXPEDIDA, não da linha inteira do pedido.
+							if si.RequestedQty.IsPositive() {
+								d.Items[i].TotalPrice = si.TotalGross.Mul(it.Quantity).Div(si.RequestedQty).InexactFloat64()
+							}
+							d.Items[i].ICMSPct = si.ICMSPct.InexactFloat64()
+							d.Items[i].IPIPct = si.IPIPct.InexactFloat64()
+							d.Items[i].PISPct = si.PISPct.InexactFloat64()
+							d.Items[i].COFINSPct = si.COFINSPct.InexactFloat64()
+							d.Items[i].STPct = si.STPct.InexactFloat64()
+							d.Items[i].WeightNet = si.UnitWeightNet.Mul(it.Quantity).InexactFloat64()
+							d.Items[i].WeightGross = si.UnitWeightGross.Mul(it.Quantity).InexactFloat64()
 						}
 					}
 				}
@@ -182,14 +202,17 @@ func (uc *ShipmentExportUseCase) buildRomaneioData(ctx context.Context, shipment
 								d.Destinatario = sup
 							}
 						}
-						for i := range d.Items {
-							if i < len(po.Items) {
-								pi := po.Items[i]
+						for i, it := range s.Items {
+							for _, pi := range po.Items {
+								if pi.ItemCode != it.ItemCode || i >= len(d.Items) {
+									continue
+								}
 								d.Items[i].UnitPrice = pi.UnitPrice.InexactFloat64()
-								d.Items[i].TotalPrice = pi.TotalPrice.InexactFloat64()
+								d.Items[i].TotalPrice = pi.UnitPrice.Mul(it.Quantity).InexactFloat64()
 								d.Items[i].ICMSPct = pi.ICMSPct.InexactFloat64()
 								d.Items[i].IPIPct = pi.IPIPct.InexactFloat64()
 								d.Items[i].STPct = pi.ICMSSTPct.InexactFloat64()
+								break
 							}
 						}
 					}

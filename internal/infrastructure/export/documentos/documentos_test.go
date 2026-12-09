@@ -170,3 +170,13 @@ func TestFichaCertificadoMapa(t *testing.T) {
 	m := cutting_plan_uc.MapaCorte{Plano: &entity.CuttingPlan{Code: 7, CutType: entity.CutTypeGuillotine2D, KerfMM: 3}, MaterialCodigo: "8", Padroes: pts, Gerado: agora}
 	conferir(t, "mapa de corte", MapaCorte{}.MapaCorte(m), 3, "MAPA DE CORTE", "5 chapa", "2", "Cortado ______ de 3", "sobra 600 mm")
 }
+
+// QA-048 (09/12/2026): nota digitada à mão guarda o CFOP de entrada no item;
+// a coluna do CFOP da nota só mostra CFOP de saída do emitente.
+func TestCFOPDaNotaSoMostraSaida(t *testing.T) {
+	for in, want := range map[string]string{"5101": "5101", "6102": "6102", "7101": "7101", "1102": "—", "": "—"} {
+		if got := cfopDaNota(in); got != want {
+			t.Errorf("cfopDaNota(%q) = %q, quero %q", in, got, want)
+		}
+	}
+}

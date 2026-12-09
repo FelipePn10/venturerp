@@ -463,6 +463,16 @@ func (uc *UseCase) GenerateOrders(ctx context.Context, dto request.GenerateTechn
 	if err != nil {
 		return nil, err
 	}
+	// Um gerador por chamado: duplo clique ou outro usuário recebe conflito.
+	if t, ok := uc.Repo.(interface {
+		TravarChamado(ctx context.Context, enterpriseID, callCode int64) (func(), error)
+	}); ok {
+		liberar, errTrava := t.TravarChamado(ctx, tenantID, dto.CallCode)
+		if errTrava != nil {
+			return nil, errTrava
+		}
+		defer liberar()
+	}
 	call, err := uc.Repo.GetCall(ctx, tenantID, dto.CallCode)
 	if err != nil {
 		return nil, err
@@ -485,8 +495,24 @@ func (uc *UseCase) GenerateOrders(ctx context.Context, dto request.GenerateTechn
 	if err := validateOrderGenerationParameters(dto, needsSalesOrder, needsProductionOrder); err != nil {
 		return nil, err
 	}
+	// O que já foi gerado (outra tentativa, mesmo que parcial) não se gera de
+	// novo: a geração retoma o que faltou.
+	vinculos, err := uc.Repo.ListOrderLinks(ctx, tenantID, call.Code)
+	if err != nil {
+		return nil, err
+	}
+	var pedidoGerado *int64
+	ofDoItem := map[int64]bool{}
+	for _, v := range vinculos {
+		switch {
+		case v.GeneratedType == "SALES_ORDER" && v.SalesOrderCode != nil:
+			pedidoGerado = v.SalesOrderCode
+		case v.GeneratedType == "PRODUCTION_ORDER" && v.CallItemCode != nil:
+			ofDoItem[*v.CallItemCode] = true
+		}
+	}
 	out := &response.TechnicalAssistanceOrderGenerationResponse{CallCode: call.Code}
-	if needsSalesOrder {
+	if needsSalesOrder && pedidoGerado == nil {
 		salesOrderCode, err := uc.generateSalesOrder(ctx, call, dto, actor)
 		if err != nil {
 			return nil, err
@@ -496,7 +522,7 @@ func (uc *UseCase) GenerateOrders(ctx context.Context, dto request.GenerateTechn
 		out.GeneratedLinks++
 	}
 	for _, item := range call.Items {
-		if !uc.itemNeedsProductionOrder(ctx, item) {
+		if !uc.itemNeedsProductionOrder(ctx, item) || ofDoItem[item.Code] {
 			continue
 		}
 		prodID, err := uc.generateProductionOrder(ctx, call, item, dto, actor)
@@ -507,9 +533,25 @@ func (uc *UseCase) GenerateOrders(ctx context.Context, dto request.GenerateTechn
 		out.ProductionOrderID = &prodID
 		out.GeneratedLinks++
 	}
+	if out.GeneratedLinks == 0 {
+		return nil, errorsuc.NewConflictError(fmt.Sprintf("o pedido e as ordens do chamado %d já foram gerados", call.CallNumber))
+	}
+	anterior := call.Status
 	call.Status = entity.CallStatusWaitingOrder
 	if _, errChamado := uc.Repo.UpdateCall(ctx, tenantID, call); errChamado != nil {
 		return nil, fmt.Errorf("atualizando o chamado com as ordens geradas: %w", errChamado)
+	}
+	// Mesmo efeito da mudança de situação pela tela: gerar é responder, e
+	// aguardando pedido PAUSA o relógio do SLA.
+	if uc.SLA != nil {
+		if err := uc.SLA.Responder(ctx, call.Code); err != nil {
+			return nil, err
+		}
+		if anterior != call.Status {
+			if err := uc.SLA.MudouStatus(ctx, call.Code, string(anterior), string(call.Status)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return out, nil
 }
@@ -597,6 +639,14 @@ func (uc *UseCase) generateSalesOrder(ctx context.Context, call *entity.Call, dt
 	if err != nil {
 		return 0, err
 	}
+	// Falhou depois de criar o pedido: ele é cancelado, senão ficava órfão
+	// (sem vínculo) e a nova tentativa criava outro.
+	desfazer := func(causa error) error {
+		if errCanc := uc.SalesOrders.Cancel(context.WithoutCancel(ctx), created.Code, "geração pela assistência técnica não concluída", nil); errCanc != nil {
+			return fmt.Errorf("%w; o pedido %d não pôde ser cancelado: %v", causa, created.Code, errCanc)
+		}
+		return causa
+	}
 	for i, item := range call.Items {
 		if !uc.itemNeedsSalesOrder(ctx, item) {
 			continue
@@ -613,11 +663,11 @@ func (uc *UseCase) generateSalesOrder(ctx context.Context, call *entity.Call, dt
 			Status:         orderentity.SalesOrderItemStatusOpen,
 			Notes:          strPtr("Item gerado por assistência técnica"),
 		}); errItem != nil {
-			return 0, fmt.Errorf("incluindo o item no pedido de venda da assistência: %w", errItem)
+			return 0, desfazer(fmt.Errorf("incluindo o item no pedido de venda da assistência: %w", errItem))
 		}
 	}
 	if _, errVinculo := uc.Repo.AddOrderLink(ctx, tenantID, &entity.OrderLink{CallCode: call.Code, GeneratedType: "SALES_ORDER", SalesOrderCode: &created.Code, CreatedBy: actor}); errVinculo != nil {
-		return 0, fmt.Errorf("vinculando o pedido de venda ao chamado: %w", errVinculo)
+		return 0, desfazer(fmt.Errorf("vinculando o pedido de venda ao chamado: %w", errVinculo))
 	}
 	return created.Code, nil
 }

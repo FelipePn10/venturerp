@@ -106,13 +106,28 @@ type AberturaDTO struct {
 	Observacoes  *string `json:"observacoes,omitempty"`
 }
 
-func quando(s *string) (*time.Time, error) {
+// quando lê a data/hora do agendamento. Com fuso (RFC3339) vale como veio;
+// sem fuso é hora de parede da EMPRESA — o servidor roda em UTC e lia 14:00
+// como 11:00 de Brasília.
+func (uc *UseCase) quando(ctx context.Context, s *string) (*time.Time, error) {
 	v := limpo(s)
 	if v == nil {
 		return nil, nil
 	}
-	for _, f := range []string{time.RFC3339, "2006-01-02T15:04", "2006-01-02"} {
-		if t, err := time.ParseInLocation(f, *v, time.Local); err == nil {
+	if t, err := time.Parse(time.RFC3339, *v); err == nil {
+		return &t, nil
+	}
+	loc := time.Local
+	if f, ok := uc.Repo.(interface {
+		FusoDaEmpresa(context.Context) (*time.Location, error)
+	}); ok {
+		var err error
+		if loc, err = f.FusoDaEmpresa(ctx); err != nil {
+			return nil, err
+		}
+	}
+	for _, f := range []string{"2006-01-02T15:04", "2006-01-02"} {
+		if t, err := time.ParseInLocation(f, *v, loc); err == nil {
 			return &t, nil
 		}
 	}
@@ -131,7 +146,7 @@ func (uc *UseCase) Abrir(ctx context.Context, dto AberturaDTO) (*OSResponse, err
 	if err != nil {
 		return nil, err
 	}
-	agenda, err := quando(dto.AgendadaPara)
+	agenda, err := uc.quando(ctx, dto.AgendadaPara)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +230,7 @@ type AgendaDTO struct {
 }
 
 func (uc *UseCase) Agendar(ctx context.Context, id int64, dto AgendaDTO) (*OSResponse, error) {
-	q, err := quando(&dto.Quando)
+	q, err := uc.quando(ctx, &dto.Quando)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +307,10 @@ func (uc *UseCase) Reabrir(ctx context.Context, id int64, motivo string) (*OSRes
 	if err != nil {
 		return nil, err
 	}
-	m := dom.Mudanca{Para: dom.EmExecucao, Detalhe: &motivo, Por: uc.ator(ctx)}
+	if o.Situacao != dom.Concluida {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("só OS concluída é reaberta (esta está %s)", dom.Rotulo(o.Situacao)))
+	}
+	m := dom.Mudanca{De: dom.Concluida, Para: dom.EmExecucao, Detalhe: &motivo, Por: uc.ator(ctx)}
 	if o.Local == dom.LocalFabrica {
 		m.SerieEmAssistencia = verdade(true)
 	}
@@ -360,6 +378,9 @@ func (uc *UseCase) AddHora(ctx context.Context, id int64, dto HoraDTO) (*OSRespo
 	}
 	if !dto.Horas.IsPositive() {
 		return nil, errorsuc.NewValidationError("informe as horas")
+	}
+	if (dto.CustoHora != nil && dto.CustoHora.IsNegative()) || (dto.PrecoHora != nil && dto.PrecoHora.IsNegative()) {
+		return nil, errorsuc.NewValidationError("custo e preço da hora não podem ser negativos")
 	}
 	p, err := uc.Repo.Parametros(ctx)
 	if err != nil {

@@ -140,6 +140,9 @@ func (r *FiscalRepositoryPG) GravarLoteContabil(ctx context.Context, lote contab
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := journal.Travar(ctx, tx, empresa, lote.SourceType, lote.SourceID); err != nil {
+		return err
+	}
 	if ja, err := journal.Existe(ctx, tx, empresa, lote.SourceType, lote.SourceID); err != nil || ja {
 		return err // idempotente
 	}
@@ -155,5 +158,18 @@ func (r *FiscalRepositoryPG) EstornarLoteContabil(ctx context.Context, origem st
 	if err != nil {
 		return 0, err
 	}
-	return journal.Estornar(ctx, r.pool, empresa, origem, id, origemEstorno, prefixo, data)
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Mesma trava da gravação: o estorno não corre ao lado de quem ainda grava.
+	if err := journal.Travar(ctx, tx, empresa, origem, id); err != nil {
+		return 0, err
+	}
+	n, err := journal.Estornar(ctx, tx, empresa, origem, id, origemEstorno, prefixo, data)
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit(ctx)
 }

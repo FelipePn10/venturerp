@@ -1264,6 +1264,7 @@ func (app *application) mount() chi.Router {
 		SalesOrders:     createSalesOrderUC,
 		SalesOrderItems: createSalesOrderItemUC,
 		Representatives: representativeRepository,
+		PedidosGerados:  soRepo,
 	})
 	commercialCommissionHandler := handler.NewCommercialCommissionHandler(&commercial_commission_uc.UseCase{
 		Repo: commercialCommissionRepo.New(app.db.Pool), Auth: authService,

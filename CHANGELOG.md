@@ -6,6 +6,19 @@ pipeline de release.
 
 ## Unreleased
 
+### Correções (auditoria de QA de 09/12/2026)
+- fix(nfse): a **NFS-e** é reservada antes de ir à prefeitura: dois cliques (ou dois usuários) transmitem uma vez só. Se a resposta não chega, a nota fica "em processamento" e a nova tentativa consulta o retorno antes de transmitir de novo.
+- fix(expedição): o **romaneio** confere a empresa do item, do almoxarifado, da linha do pedido, da nota e do cliente; separar, conferir, despachar e cancelar travam o romaneio, e volumes e itens só mudam com ele aberto. O monitor de separação filtra pela empresa do romaneio. Romaneio já faturado não fatura de novo pela carga, e a carga volta a "carregada" quando a nota dela é cancelada.
+- fix(metas): o **realizado** da meta conta cada pedido uma vez (antes somava o total do pedido em cada linha), ignora pedido cancelado, rascunho e orçamento, e a meta de faturamento é apurada pelas notas autorizadas.
+- fix(vendas recorrentes): o **reajuste** confirmado grava (herda frequência, moeda, renovação e políticas do contrato); reajuste de -100% é recusado; contrato cancelado ou inativo não gera pedido, e o pedido gerado pela metade é cancelado.
+- fix(assistência técnica): gerar pedido e ordem do **chamado** duas vezes não duplica (a segunda retoma o que faltou ou avisa); gerar responde o chamado e pausa o SLA; o RMA alterado por outro usuário recusa a transição; item, motivo de defeito e item da meta precisam ser da empresa; código inválido na rota não executa mais a ação.
+- fix(pós-venda): o indicador de SLA considera a pausa e o risco do chamado; a **ordem de serviço** só reabre se concluída, recusa custo e preço de hora negativos, confere a peça baixada dentro do cancelamento e lê o horário do agendamento no fuso da empresa.
+- fix(contabilidade): a **ECD** cita a conta do lançamento pelo código do plano, conta linhas (e não bytes) no encerramento e lista todos os registros no bloco 9; o lançamento exige conta analítica, débito diferente do crédito, centro de custo quando a conta exige e centro de custo da empresa. A contabilização e o estorno da nota de saída não duplicam com cliques simultâneos.
+- fix(arquivos): envios simultâneos não passam da cota da empresa; o espaço do arquivo removido só é liberado no disco depois de gravada a remoção.
+- fix(fiscal): o espelho da nota de entrada mostra o CFOP da nota só quando ele é de saída do emitente (nota digitada à mão não repete o CFOP de entrada) e a coluna de unidade não corta mais.
+- fix(expedição): a impressão do romaneio casa cada linha com a do pedido pelo código e mostra valor e peso da quantidade expedida.
+- fix(segurança): o banco passa a recusar, também, item, almoxarifado, linha de pedido, nota, série, plano, conta e centro de custo de outra empresa nas linhas do romaneio, da carga, da meta, do chamado, do RMA e dos lançamentos contábeis — mesmo que algum caminho esqueça de conferir.
+
 ## [v1.19.31] — 2026-12-09
 
 - fix(fiscal): espelho da entrada mostra o CFOP da nota e o de entrada (`70cbff42`)

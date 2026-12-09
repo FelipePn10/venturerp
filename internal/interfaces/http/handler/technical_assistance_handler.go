@@ -118,9 +118,13 @@ func (h *TechnicalAssistanceHandler) AddCallItem(w http.ResponseWriter, r *http.
 	if !decodeJSON(w, r, &dto) {
 		return
 	}
-	if code, ok := pathInt64(w, r, "code"); ok {
-		dto.CallCode = code
+	// A rota manda: código inválido já respondeu 400 e não pode seguir
+	// com o código do corpo.
+	code, ok := pathInt64(w, r, "code")
+	if !ok {
+		return
 	}
+	dto.CallCode = code
 	result, err := h.uc.AddCallItem(r.Context(), dto)
 	h.respond(w, result, err, http.StatusCreated)
 }
@@ -130,9 +134,13 @@ func (h *TechnicalAssistanceHandler) AddReturnNote(w http.ResponseWriter, r *htt
 	if !decodeJSON(w, r, &dto) {
 		return
 	}
-	if code, ok := pathInt64(w, r, "code"); ok {
-		dto.CallCode = code
+	// A rota manda: código inválido já respondeu 400 e não pode seguir
+	// com o código do corpo.
+	code, ok := pathInt64(w, r, "code")
+	if !ok {
+		return
 	}
+	dto.CallCode = code
 	result, err := h.uc.AddReturnNote(r.Context(), dto)
 	h.respond(w, result, err, http.StatusCreated)
 }
@@ -142,9 +150,13 @@ func (h *TechnicalAssistanceHandler) GenerateOrders(w http.ResponseWriter, r *ht
 	if !decodeJSON(w, r, &dto) {
 		return
 	}
-	if code, ok := pathInt64(w, r, "code"); ok {
-		dto.CallCode = code
+	// A rota manda: código inválido já respondeu 400 e não pode seguir
+	// com o código do corpo.
+	code, ok := pathInt64(w, r, "code")
+	if !ok {
+		return
 	}
+	dto.CallCode = code
 	result, err := h.uc.GenerateOrders(r.Context(), dto)
 	h.respond(w, result, err, http.StatusOK)
 }
@@ -154,9 +166,13 @@ func (h *TechnicalAssistanceHandler) UpdateStatus(w http.ResponseWriter, r *http
 	if !decodeJSON(w, r, &dto) {
 		return
 	}
-	if code, ok := pathInt64(w, r, "code"); ok {
-		dto.Code = code
+	// A rota manda: código inválido já respondeu 400 e não pode seguir
+	// com o código do corpo.
+	code, ok := pathInt64(w, r, "code")
+	if !ok {
+		return
 	}
+	dto.Code = code
 	result, err := h.uc.UpdateStatus(r.Context(), dto)
 	h.respond(w, result, err, http.StatusOK)
 }

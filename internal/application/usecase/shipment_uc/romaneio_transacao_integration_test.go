@@ -45,8 +45,10 @@ func TestRomaneioTudoOuNada(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.WithValue(bg, contextkey.UserKey, &appsecurity.AuthUser{ID: ator.String(), Role: "ADMIN", EnterpriseID: empresa, EnterpriseCode: code})
-	testutil.Exec(t, pool, `INSERT INTO items(code,business_code,warehouse_code,created_by,enterprise_id) VALUES($1,($1::bigint)::text,4,$2,$3)`, u, ator, empresa)
-	testutil.Exec(t, pool, `INSERT INTO stock_balances(item_code,warehouse_id,quantity,reserved_qty,enterprise_id) VALUES($1,4,50,0,$2)`, u, empresa)
+	// Almoxarifado da PRÓPRIA empresa: o item do romaneio confere a empresa dele.
+	deposito := testutil.NovoAlmoxarifado(t, pool, empresa)
+	testutil.Exec(t, pool, `INSERT INTO items(code,business_code,warehouse_code,created_by,enterprise_id) VALUES($1,($1::bigint)::text,$4,$2,$3)`, u, ator, empresa, deposito)
+	testutil.Exec(t, pool, `INSERT INTO stock_balances(item_code,warehouse_id,quantity,reserved_qty,enterprise_id) VALUES($1,$3,50,0,$2)`, u, empresa, deposito)
 	t.Cleanup(func() {
 		_, _ = pool.Exec(bg, `DELETE FROM stock_reservations WHERE enterprise_id=$1`, empresa)
 		_, _ = pool.Exec(bg, `DELETE FROM stock_balances WHERE enterprise_id=$1`, empresa)
@@ -54,6 +56,7 @@ func TestRomaneioTudoOuNada(t *testing.T) {
 		_, _ = pool.Exec(bg, `DELETE FROM shipment_items WHERE shipment_id IN (SELECT id FROM shipments WHERE enterprise_id=$1)`, empresa)
 		_, _ = pool.Exec(bg, `DELETE FROM shipments WHERE enterprise_id=$1`, empresa)
 		_, _ = pool.Exec(bg, `DELETE FROM items WHERE code=$1`, u)
+		_, _ = pool.Exec(bg, `DELETE FROM warehouse WHERE id=$1`, deposito)
 		_, _ = pool.Exec(bg, `DELETE FROM notification_outbox WHERE enterprise_id=$1`, empresa)
 		_, _ = pool.Exec(bg, `DELETE FROM enterprise WHERE id=$1`, empresa)
 	})
@@ -82,7 +85,6 @@ func TestRomaneioTudoOuNada(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deposito := int64(4)
 	if _, err := uc.AddItem(ctx, shipment_uc.AddShipmentItemInput{ShipmentCode: criado.Code, Sequence: 1, ItemCode: u, WarehouseID: &deposito, Quantity: decimal.NewFromFloat(6)}); err != nil {
 		t.Fatal(err)
 	}

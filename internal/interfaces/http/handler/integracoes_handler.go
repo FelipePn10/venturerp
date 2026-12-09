@@ -20,10 +20,14 @@ type IntegracoesHandler struct {
 
 // Status: GET /api/integracoes/status.
 func (h *IntegracoesHandler) Status(w http.ResponseWriter, r *http.Request) {
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"bank": h.Banco, "whatsapp": h.WhatsApp, "freight": h.Frete, "portal": h.Portal,
-		"bank_webhook_ready": h.Banco && h.WebhookToken != "", "training": h.Treino,
-	})
+	jsonResponse(w, http.StatusOK, struct {
+		Bank             bool `json:"bank"`
+		WhatsApp         bool `json:"whatsapp"`
+		Freight          bool `json:"freight"`
+		Portal           bool `json:"portal"`
+		BankWebhookReady bool `json:"bank_webhook_ready"`
+		Training         bool `json:"training"`
+	}{h.Banco, h.WhatsApp, h.Frete, h.Portal, h.Banco && h.WebhookToken != "", h.Treino})
 }
 
 // RegistrarWebhookInter: POST /api/integracoes/inter/webhook-registrar {base_url}

@@ -261,6 +261,9 @@ type Chamado struct {
 
 // Mudanca: troca de situação e os campos que vão junto.
 type Mudanca struct {
+	// De, quando informado, é a única situação de onde a mudança parte
+	// (reabrir é só de concluída; Iniciar é que sai de aberta/agendada).
+	De                 string
 	Para               string
 	TecnicoCode        *int64
 	AgendadaPara       *time.Time

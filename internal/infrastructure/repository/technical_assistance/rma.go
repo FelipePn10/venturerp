@@ -51,7 +51,7 @@ func (r *RepositoryPGX) CreateRMA(ctx context.Context, enterpriseID int64, value
 	for _, item := range value.Items {
 		item.RMACode = value.Code
 		err = tx.QueryRow(ctx, `INSERT INTO technical_assistance_rma_items(rma_code,call_item_code,item_code,quantity,serial_number,lot_number,requested_destination)
-			SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS(SELECT 1 FROM technical_assistance_call_items i WHERE i.code=$2 AND i.call_code=$8)
+			SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS(SELECT 1 FROM technical_assistance_call_items i WHERE i.code=$2 AND i.call_code=$8 AND i.item_code=$3)
 			RETURNING code`, item.RMACode, item.CallItemCode, item.ItemCode, item.Quantity, item.SerialNumber, item.LotNumber, item.RequestedDestination, value.CallCode).Scan(&item.Code)
 		if err != nil {
 			return nil, fmt.Errorf("item do RMA não pertence ao chamado: %w", err)
@@ -131,6 +131,11 @@ func (r *RepositoryPGX) TransitionRMA(ctx context.Context, enterpriseID, code in
 	current := &entity.RMA{}
 	if err = tx.QueryRow(ctx, `SELECT `+rmaColumns+` FROM technical_assistance_rmas WHERE code=$1 AND enterprise_id=$2 FOR UPDATE`, code, enterpriseID).Scan(rmaScanTargets(current)...); err != nil {
 		return nil, err
+	}
+	// A transição foi validada sobre a leitura anterior: se outro usuário
+	// mexeu no RMA desde então (ex.: cancelou), ela não vale mais.
+	if current.Status != changes.Status || !current.UpdatedAt.Equal(changes.UpdatedAt) {
+		return nil, errorsuc.NewConflictError(fmt.Sprintf("o RMA %d foi alterado por outro usuário (agora %s); atualize a tela e refaça a operação", code, current.Status))
 	}
 	before, _ := json.Marshal(current)
 	err = tx.QueryRow(ctx, `UPDATE technical_assistance_rmas SET status=$3,authorization_number=$4,authorized_at=$5,reverse_carrier_code=$6,reverse_tracking_code=$7,received_at=$8,inspection_notes=$9,inspected_at=$10,destination=$11,product_cost=$12,freight_cost=$13,service_cost=$14,fiscal_document_key=$15,stock_movement_code=$16,updated_at=NOW() WHERE code=$1 AND enterprise_id=$2 RETURNING `+rmaColumns,

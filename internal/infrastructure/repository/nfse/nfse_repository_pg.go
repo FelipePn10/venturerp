@@ -145,6 +145,28 @@ func (r *NFSeRepositoryPG) UpdateStatus(ctx context.Context, id int64, status en
 	return r.GetByID(ctx, id)
 }
 
+func (r *NFSeRepositoryPG) ReservarTransmissao(ctx context.Context, id int64, ref string, refAnterior *string) (*entity.NFSe, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE public.nfse SET status = 'PROCESSANDO', focus_ref = $1, updated_at = NOW()
+		  WHERE id = $2 AND enterprise_id = $3
+		    AND (status IN ('RASCUNHO','REJEITADA') OR (status = 'PROCESSANDO' AND focus_ref = $4))`,
+		ref, id, empresa, refAnterior)
+	if err != nil {
+		return nil, fmt.Errorf("reservando a transmissão da NFS-e: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		if _, err := r.GetByID(ctx, id); err != nil {
+			return nil, err
+		}
+		return nil, errorsuc.NewConflictError("esta NFS-e já está sendo transmitida à prefeitura; aguarde e consulte de novo")
+	}
+	return r.GetByID(ctx, id)
+}
+
 func (r *NFSeRepositoryPG) UpdateAuthorization(ctx context.Context, id int64, numeroNFSe, codigoVerificacao, url, focusRef string) (*entity.NFSe, error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {

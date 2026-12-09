@@ -384,3 +384,56 @@ func TestEnvioRespeitaAReservaDoDisco(t *testing.T) {
 		t.Fatalf("parâmetros: reserva %d total %d cota %d %v", p.DiscoReserva, p.DiscoTotal, p.CotaBytes, err)
 	}
 }
+
+// QA-051 (09/12/2026): envios simultâneos liam o mesmo uso e, juntos,
+// passavam da cota da empresa.
+func TestEnviosSimultaneosNaoFuramACota(t *testing.T) {
+	pool := testutil.Pool(t)
+	bg := context.Background()
+	a, _ := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		for _, q := range []string{`DELETE FROM arquivo_envios WHERE enterprise_id = ANY($1)`, `DELETE FROM arquivo_parametros WHERE enterprise_id = ANY($1)`} {
+			if _, err := pool.Exec(bg, q, []int64{a.ID, b.ID}); err != nil {
+				t.Logf("limpeza: %v", err)
+			}
+		}
+	})
+	testutil.Exec(t, pool, `INSERT INTO arquivo_parametros(enterprise_id, cota_bytes, tamanho_maximo, alterado_por, observacao)
+		VALUES ($1, 104857600, 104857600, 'teste', 'cota de 100 MB')`, a.ID)
+	real, err := armazenamento.NovoDisco(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := &arquivo_uc.UseCase{Repo: arquivorepo.New(pool), Disco: &discoMedido{Armazenamento: real, livre: 500 << 30, total: 1000 << 30}, Auth: authDoContexto{}}
+	const n = 8
+	// Conexões abertas antes e largada única, senão a corrida não acontece.
+	var conns []interface{ Release() }
+	for i := 0; i < n; i++ {
+		c, err := pool.Acquire(bg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+	}
+	for _, c := range conns {
+		c.Release()
+	}
+	largada := make(chan struct{})
+	erros := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			<-largada
+			_, err := uc.IniciarEnvio(a.Ctx, arquivo_uc.IniciarEnvioDTO{Nome: "sessenta.pdf", Tamanho: 60 << 20})
+			erros <- err
+		}()
+	}
+	close(largada)
+	aceitos := 0
+	for i := 0; i < n; i++ {
+		if <-erros == nil {
+			aceitos++
+		}
+	}
+	if aceitos != 1 {
+		t.Fatalf("%d envios de 60 MB abertos numa cota de 100 MB", aceitos)
+	}
+}

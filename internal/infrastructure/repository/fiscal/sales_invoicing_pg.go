@@ -168,6 +168,18 @@ func (r *FiscalRepositoryPG) NotasDoPedido(ctx context.Context, salesOrderCode i
 // desbloqueio falhar, a conexão é fechada: devolver ao pool uma sessão que
 // ainda segura o lock travaria o pedido indefinidamente.
 func (r *FiscalRepositoryPG) TravarPedido(ctx context.Context, salesOrderCode int64) (func(), error) {
+	return r.travarFaturamento(ctx, "faturamento-pedido", salesOrderCode,
+		fmt.Sprintf("o pedido %d está sendo faturado por outro usuário neste momento; aguarde e confira a prévia antes de tentar de novo", salesOrderCode))
+}
+
+// TravarRomaneio serializa o faturamento do romaneio (avulso ou na carga),
+// com ou sem pedido: duas notas para o mesmo embarque não saem ao mesmo tempo.
+func (r *FiscalRepositoryPG) TravarRomaneio(ctx context.Context, shipmentCode int64) (func(), error) {
+	return r.travarFaturamento(ctx, "faturamento-romaneio", shipmentCode,
+		fmt.Sprintf("o romaneio %d está sendo faturado por outro usuário neste momento; aguarde e atualize a tela", shipmentCode))
+}
+
+func (r *FiscalRepositoryPG) travarFaturamento(ctx context.Context, tipo string, codigo int64, ocupado string) (func(), error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
 		return nil, err
@@ -176,15 +188,15 @@ func (r *FiscalRepositoryPG) TravarPedido(ctx context.Context, salesOrderCode in
 	if err != nil {
 		return nil, fmt.Errorf("reservando conexão para o faturamento: %w", err)
 	}
-	chave := fmt.Sprintf("faturamento-pedido:%d:%d", empresa, salesOrderCode)
+	chave := fmt.Sprintf("%s:%d:%d", tipo, empresa, codigo)
 	var obtido bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, chave).Scan(&obtido); err != nil {
 		conn.Release()
-		return nil, fmt.Errorf("bloqueando o pedido %d para faturar: %w", salesOrderCode, err)
+		return nil, fmt.Errorf("bloqueando %s %d: %w", tipo, codigo, err)
 	}
 	if !obtido {
 		conn.Release()
-		return nil, errorsuc.NewConflictError(fmt.Sprintf("o pedido %d está sendo faturado por outro usuário neste momento; aguarde e confira a prévia antes de tentar de novo", salesOrderCode))
+		return nil, errorsuc.NewConflictError(ocupado)
 	}
 	liberar := func() {
 		fim := context.WithoutCancel(ctx)
