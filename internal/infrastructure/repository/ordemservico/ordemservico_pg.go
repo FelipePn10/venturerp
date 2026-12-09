@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -252,6 +253,24 @@ func (r *PG) Mudar(ctx context.Context, id int64, m dom.Mudanca) error {
 	return tx.Commit(ctx)
 }
 
+// FusoDaEmpresa: a hora digitada no agendamento é hora de parede da empresa
+// (padrão America/Sao_Paulo), não do servidor.
+func (r *PG) FusoDaEmpresa(ctx context.Context) (*time.Location, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var tz string
+	if err := r.pool.QueryRow(ctx, `SELECT COALESCE((SELECT NULLIF(timezone,'') FROM enterprise_notification_settings WHERE enterprise_id=$1),'America/Sao_Paulo')`, empresa).Scan(&tz); err != nil {
+		return nil, fmt.Errorf("lendo o fuso da empresa: %w", err)
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil, fmt.Errorf("fuso da empresa %q inválido: %w", tz, err)
+	}
+	return loc, nil
+}
+
 // situacaoTravada lê a situação da OS com a linha travada.
 func situacaoTravada(ctx context.Context, tx pgx.Tx, empresa, id int64) (string, error) {
 	var de string
@@ -322,8 +341,21 @@ func mudarTx(ctx context.Context, tx pgx.Tx, empresa, id int64, m dom.Mudanca) e
 	if err != nil {
 		return err
 	}
+	if m.De != "" && de != m.De {
+		return errorsuc.NewValidationError(fmt.Sprintf("a OS está %s; só sai de %s", dom.Rotulo(de), dom.Rotulo(m.De)))
+	}
 	if err := dom.Transicao(de, m.Para); err != nil {
 		return err
+	}
+	// Conferido com a OS travada: a peça lançada agora também trava a OS.
+	if m.Para == dom.Cancelada {
+		var baixada bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM os_pecas WHERE enterprise_id=$1 AND os_id=$2 AND stock_movement_id IS NOT NULL)`, empresa, id).Scan(&baixada); err != nil {
+			return err
+		}
+		if baixada {
+			return errorsuc.NewValidationError("a OS tem peça que já saiu do estoque: remova a peça (ela volta ao estoque) antes de cancelar")
+		}
 	}
 	if m.TecnicoCode != nil {
 		if err := conferirTecnico(ctx, tx, empresa, *m.TecnicoCode); err != nil {

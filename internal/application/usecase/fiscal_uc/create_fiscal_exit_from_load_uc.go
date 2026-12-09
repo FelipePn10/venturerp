@@ -58,7 +58,9 @@ func (uc *CreateFiscalExitFromLoadUseCase) Execute(ctx context.Context, dto requ
 	}
 
 	loadCode := dto.LoadCode
-	created, err := uc.criarNota(ctx, load.Shipments, dto, "LOAD", &loadCode, nil, load.ShippingCarrierID)
+	created, liberar, err := uc.criarNota(ctx, load.Shipments, dto, "LOAD", &loadCode, nil, load.ShippingCarrierID)
+	// As travas dos romaneios ficam até a nota estar ligada a eles.
+	defer liberar()
 	if err != nil {
 		return nil, err
 	}
@@ -89,21 +91,20 @@ func (uc *CreateFiscalExitFromLoadUseCase) Execute(ctx context.Context, dto requ
 
 // criarNota monta e cria a NF-e dos romaneios (da carga ou de um romaneio só).
 func (uc *CreateFiscalExitFromLoadUseCase) criarNota(ctx context.Context, links []*shipentity.ShipmentLoadShipment, dto request.CreateFiscalExitFromLoadDTO,
-	source string, loadCode, shipmentCode, carrier *int64) (*response.FiscalExitResponse, error) {
+	source string, loadCode, shipmentCode, carrier *int64) (created *response.FiscalExitResponse, liberar func(), err error) {
 	overrides := fiscalLoadOverrides(dto.ItemOverrides)
 	items, salesOrderCode, liberar, err := uc.itemsFromLoad(ctx, links, dto, overrides)
-	defer liberar()
 	if err != nil {
-		return nil, err
+		return nil, liberar, err
 	}
 
 	if err := uc.completarDoCadastro(ctx, items, dto, overrides); err != nil {
-		return nil, err
+		return nil, liberar, err
 	}
 
 	numeroNF, err := uc.FiscalRepo.GetNextNFNumber(ctx)
 	if err != nil {
-		return nil, err
+		return nil, liberar, err
 	}
 	createDTO := request.CreateFiscalExitDTO{
 		NumeroNF:                numeroNF,
@@ -136,7 +137,7 @@ func (uc *CreateFiscalExitFromLoadUseCase) criarNota(ctx context.Context, links 
 	if salesOrderCode != nil && uc.SalesOrderRepo != nil {
 		tipo, err := uc.tipoNotaDaCarga(ctx, *salesOrderCode, items)
 		if err != nil {
-			return nil, err
+			return nil, liberar, err
 		}
 		createDTO.InvoiceTypeID = tipo
 		// Sem destinatário informado, o cliente do pedido.
@@ -147,7 +148,8 @@ func (uc *CreateFiscalExitFromLoadUseCase) criarNota(ctx context.Context, links 
 		}
 	}
 
-	return uc.CreateUC.Execute(ctx, createDTO)
+	created, err = uc.CreateUC.Execute(ctx, createDTO)
+	return created, liberar, err
 }
 
 // ExecuteFromShipment emite a NF-e direto do romaneio (fluxo guiado da
@@ -164,7 +166,8 @@ func (uc *CreateFiscalExitFromLoadUseCase) ExecuteFromShipment(ctx context.Conte
 		return nil, errorsuc.NewValidationError(fmt.Sprintf("o romaneio %d já tem %s vinculada", shipmentCode, ship.NotaDoRomaneio()))
 	}
 	code := shipmentCode
-	created, err := uc.criarNota(ctx, []*shipentity.ShipmentLoadShipment{{ShipmentCode: shipmentCode}}, dto, "SHIPMENT", nil, &code, ship.ShippingCarrierID)
+	created, liberar, err := uc.criarNota(ctx, []*shipentity.ShipmentLoadShipment{{ShipmentCode: shipmentCode}}, dto, "SHIPMENT", nil, &code, ship.ShippingCarrierID)
+	defer liberar()
 	if err != nil {
 		return nil, err
 	}
@@ -205,9 +208,23 @@ func (uc *CreateFiscalExitFromLoadUseCase) itemsFromLoad(
 	mixedSalesOrders := false
 	seq := 1
 	for _, link := range links {
+		// Trava o romaneio ANTES de ler: quem chega depois vê a nota ligada.
+		if t, ok := uc.Faturamento.(interface {
+			TravarRomaneio(ctx context.Context, shipmentCode int64) (func(), error)
+		}); ok && uc.Faturamento != nil {
+			solta, errTrava := t.TravarRomaneio(ctx, link.ShipmentCode)
+			if errTrava != nil {
+				return nil, nil, liberar, errTrava
+			}
+			travas = append(travas, solta)
+		}
 		ship, err := uc.ShipmentRepo.GetByCode(ctx, link.ShipmentCode)
 		if err != nil {
 			return nil, nil, liberar, err
+		}
+		// Romaneio já faturado (avulso ou noutra carga) não vira outra nota.
+		if ship.FiscalExitID != nil {
+			return nil, nil, liberar, errorsuc.NewValidationError(fmt.Sprintf("o romaneio %d já tem %s vinculada", ship.Code, ship.NotaDoRomaneio()))
 		}
 		if ship.Status == shipentity.ShipmentStatusCancelled {
 			return nil, nil, liberar, errorsuc.NewValidationError(fmt.Sprintf("o romaneio %d foi cancelado e não pode ser faturado", ship.Code))

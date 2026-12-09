@@ -83,3 +83,40 @@ func TestTechnicalAssistanceOrderGenerationExplainsMissingData(t *testing.T) {
 		}
 	}
 }
+
+type slaGravado struct {
+	respondeu bool
+	de, para  string
+}
+
+func (s *slaGravado) AplicarAoChamado(context.Context, int64) error { return nil }
+func (s *slaGravado) Responder(context.Context, int64) error        { s.respondeu = true; return nil }
+func (s *slaGravado) MudouStatus(_ context.Context, _ int64, de, para string) error {
+	s.de, s.para = de, para
+	return nil
+}
+
+// QA-045 (09/12/2026): a segunda geração criava outro pedido e outra OF, e o
+// chamado ia para "aguardando pedido" com o relógio do SLA correndo.
+func TestGerarPedidosDuasVezesNaoDuplicaEPausaOSLA(t *testing.T) {
+	salesReason, productionReason := int64(31), int64(32)
+	repo := &fakeTARepo{reasons: map[int64]*entity.DefectReason{salesReason: {Code: salesReason, GeneratesSalesOrder: true}, productionReason: {Code: productionReason, GeneratesProductionOrder: true}},
+		call:  &entity.Call{Code: 1, CallNumber: 10, EnterpriseCode: 1, CustomerCode: 20, Status: entity.CallStatusPending, OpenedAt: time.Now()},
+		items: []*entity.CallItem{{Code: 1, ItemCode: 100, Quantity: decimal.NewFromInt(1), DefectReasonCode: &salesReason}, {Code: 2, ItemCode: 200, Quantity: decimal.NewFromInt(2), DefectReasonCode: &productionReason}}}
+	sla := &slaGravado{}
+	uc := &UseCase{Repo: repo, Auth: taAllowAuth{}, SalesOrders: &assistanceSalesOrders{}, ProductionOrders: &assistanceProductionOrders{}, SLA: sla}
+	division, table, payment, warehouse := int64(1), int64(2), int64(3), int64(4)
+	dto := request.GenerateTechnicalAssistanceOrdersDTO{CallCode: 1, SalesDivisionCode: &division, PriceTableCode: &table, PaymentTermCode: &payment, WarehouseCode: &warehouse}
+	if _, err := uc.GenerateOrders(context.Background(), dto); err != nil {
+		t.Fatal(err)
+	}
+	if !sla.respondeu || sla.para != string(entity.CallStatusWaitingOrder) {
+		t.Fatalf("SLA não pausou: %+v", sla)
+	}
+	if _, err := uc.GenerateOrders(context.Background(), dto); err == nil {
+		t.Fatal("a segunda geração passou")
+	}
+	if len(repo.links) != 2 {
+		t.Fatalf("esperava 1 pedido + 1 OF, ficaram %d vínculos", len(repo.links))
+	}
+}

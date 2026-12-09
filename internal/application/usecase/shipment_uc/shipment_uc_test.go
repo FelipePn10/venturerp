@@ -245,10 +245,14 @@ func TestList(t *testing.T) {
 
 func TestConferItem(t *testing.T) {
 	repo := &fakeShipmentRepo{
-		getByCodeResp: &entity.Shipment{Code: 1001, Status: entity.ShipmentStatusSeparated},
+		getByCodeResp: &entity.Shipment{Code: 1001, Status: entity.ShipmentStatusSeparated, Items: []*entity.ShipmentItem{{ID: 10}}},
 	}
 	uc := &ShipmentUseCase{Repo: repo}
 
+	// Item de outro romaneio (id que não está neste): recusa.
+	if err := uc.ConferItem(context.Background(), 1001, 99, decimal.NewFromFloat(5)); err == nil || repo.conferredItemID == 99 {
+		t.Fatal("conferiu item de outro romaneio")
+	}
 	if err := uc.ConferItem(context.Background(), 1001, 10, decimal.NewFromFloat(5)); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

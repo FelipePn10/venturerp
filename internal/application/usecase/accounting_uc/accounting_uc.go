@@ -71,6 +71,30 @@ func (uc *JournalEntryUseCase) Create(ctx context.Context, e *accountingEntity.A
 	if !e.Value.IsPositive() {
 		return nil, errorsuc.NewValidationError("o valor de entrada deve ser maior que zero")
 	}
+	if e.DebitAccountID == e.CreditAccountID {
+		return nil, errorsuc.NewValidationError("a conta de débito e a de crédito devem ser diferentes")
+	}
+	// Só conta analítica recebe lançamento, e a que exige centro de custo
+	// não aceita a partida sem ele.
+	for _, lado := range []struct {
+		nome  string
+		conta int64
+		cc    *int64
+	}{{"débito", e.DebitAccountID, e.DebitCCID}, {"crédito", e.CreditAccountID, e.CreditCCID}} {
+		conta, err := uc.Repo.GetAccountingAccount(ctx, lado.conta)
+		if err != nil {
+			return nil, err
+		}
+		if conta.PlanID != e.PlanID {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("a conta de %s %s não é do plano do lançamento", lado.nome, conta.AccountNumber))
+		}
+		if !conta.IsAnalytic {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("a conta de %s %s é sintética e não recebe lançamento", lado.nome, conta.AccountNumber))
+		}
+		if conta.RequiresCostCenter && lado.cc == nil {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("a conta de %s %s exige centro de custo", lado.nome, conta.AccountNumber))
+		}
+	}
 	return uc.Repo.CreateJournalEntry(ctx, e)
 }
 
@@ -128,7 +152,9 @@ func (uc *ECDUseCase) GenerateECD(ctx context.Context, req ECDRequest) (string, 
 	}
 
 	contas := make([]ecd.ECDConta, 0, len(accounts))
+	numeroDaConta := make(map[int64]string, len(accounts))
 	for _, a := range accounts {
+		numeroDaConta[a.ID] = a.AccountNumber
 		tipoCta := "A"
 		if !a.IsAnalytic {
 			tipoCta = "S"
@@ -148,14 +174,20 @@ func (uc *ECDUseCase) GenerateECD(ctx context.Context, req ECDRequest) (string, 
 
 	lancamentos := make([]ecd.ECDLancamento, 0, len(entries))
 	for _, e := range entries {
+		// I250 cita a conta pelo mesmo código do I050, não pelo id interno.
+		debito, okD := numeroDaConta[e.DebitAccountID]
+		credito, okC := numeroDaConta[e.CreditAccountID]
+		if !okD || !okC {
+			return "", fmt.Errorf("o lançamento %s usa conta fora do plano de contas da ECD", e.EntryNumber)
+		}
 		lancamentos = append(lancamentos, ecd.ECDLancamento{
 			NumLcto:  e.EntryNumber,
 			DtLcto:   e.EntryDate,
 			CodHist:  e.HistoryCode,
 			DescHist: e.Description,
 			Partidas: []ecd.ECDPartida{
-				{CodCta: fmt.Sprint(e.DebitAccountID), VlLcto: e.Value, IndDC: "D"},
-				{CodCta: fmt.Sprint(e.CreditAccountID), VlLcto: e.Value, IndDC: "C"},
+				{CodCta: debito, VlLcto: e.Value, IndDC: "D"},
+				{CodCta: credito, VlLcto: e.Value, IndDC: "C"},
 			},
 		})
 	}

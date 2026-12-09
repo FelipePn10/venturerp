@@ -79,6 +79,13 @@ func Estornar(ctx context.Context, q Executor, empresa int64, origem string, id 
 	return int(tag.RowsAffected()), nil
 }
 
+// Travar serializa, até o fim da transação, quem grava ou estorna os
+// lançamentos da mesma origem (dois cliques não contabilizam duas vezes).
+func Travar(ctx context.Context, q Executor, empresa int64, origem string, id int64) error {
+	_, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(format('lote-contabil:%s:%s:%s', $1::bigint, $2::text, $3::bigint), 0))`, empresa, origem, id)
+	return err
+}
+
 // Existe diz se a origem já tem lançamentos (ex.: a nota foi contabilizada,
 // então o título dela está em Fornecedores/Clientes).
 func Existe(ctx context.Context, q Executor, empresa int64, origem string, id int64) (bool, error) {

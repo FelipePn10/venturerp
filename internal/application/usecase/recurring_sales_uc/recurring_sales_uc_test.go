@@ -208,7 +208,7 @@ func TestGenerateSalesOrderKeepsManualLinkCompatibility(t *testing.T) {
 
 func TestRecurringCreationAndGenerationRejectBlockedRepresentative(t *testing.T) {
 	next := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	repo := &fakeRSRepo{rows: []*entity.RecurringSale{{Code: 7, MovementType: entity.MovementSale, TermType: entity.TermIndefinite, NextAdjustmentDate: &next, Representatives: []*entity.Representative{{RepresentativeCode: 9, IsPrimary: true}}}}}
+	repo := &fakeRSRepo{rows: []*entity.RecurringSale{{Code: 7, IsActive: true, MovementType: entity.MovementSale, TermType: entity.TermIndefinite, NextAdjustmentDate: &next, Representatives: []*entity.Representative{{RepresentativeCode: 9, IsPrimary: true}}}}}
 	uc := &UseCase{Repo: repo, Auth: rsAllowAuth{}, Representatives: blockedRecurringRepresentativeRepo{}, SalesOrders: &fakeOrderCreator{}, SalesOrderItems: &fakeOrderItemCreator{}}
 	_, err := uc.Create(context.Background(), request.CreateRecurringSaleDTO{EnterpriseCode: 1, CustomerCode: 2, ItemCode: 3, SaleDate: "2026-07-01", NextAdjustmentDate: "2026-10-01", Representatives: []request.CreateRecurringSaleRepresentativeDTO{{RepresentativeCode: 9, IsPrimary: true}}})
 	if err == nil || !strings.Contains(err.Error(), "bloqueado") {

@@ -324,6 +324,20 @@ func statusTimestampColumn(status entity.ShipmentStatus) string {
 	return ""
 }
 
+// TravarRomaneio trava o romaneio na transação e devolve a situação atual.
+func (r *ShipmentRepositoryPG) TravarRomaneio(ctx context.Context, code int64) (entity.ShipmentStatus, error) {
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return "", err
+	}
+	var st string
+	err = r.pool.QueryRow(ctx, `SELECT status FROM public.shipments WHERE code = $1 AND enterprise_id = $2 FOR UPDATE`, code, enterpriseID).Scan(&st)
+	if err == pgx.ErrNoRows {
+		return "", errorsuc.NewNotFoundError(fmt.Sprintf("romaneio %d não encontrado", code))
+	}
+	return entity.ShipmentStatus(st), err
+}
+
 func (r *ShipmentRepositoryPG) UpdateStatus(ctx context.Context, code int64, status entity.ShipmentStatus, by *uuid.UUID, note string) error {
 	enterpriseID, err := tenant.ID(ctx)
 	if err != nil {
@@ -433,16 +447,31 @@ func (r *ShipmentRepositoryPG) AddItem(ctx context.Context, item *entity.Shipmen
 	if tenantErr != nil {
 		return nil, tenantErr
 	}
+	enterpriseCode, tenantErr := tenant.Code(ctx)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
+	// A linha não tem empresa própria: item, almoxarifado e linha do pedido
+	// são conferidos aqui contra a empresa do romaneio.
 	err := r.pool.QueryRow(ctx,
 		`INSERT INTO public.shipment_items
 			(shipment_id, sequence, item_code, sales_order_item_code, warehouse_id,
 			 quantity, conferred_qty, is_conferred, unit_net_weight, unit_gross_weight, notes)
 		 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
-		 WHERE EXISTS (SELECT 1 FROM public.shipments WHERE id=$1 AND enterprise_id=$12)
+		 WHERE $6::numeric > 0
+		   AND EXISTS (SELECT 1 FROM public.shipments WHERE id=$1 AND enterprise_id=$12)
+		   AND EXISTS (SELECT 1 FROM public.items i WHERE i.code=$3 AND i.enterprise_id=$12)
+		   AND ($5::bigint IS NULL OR EXISTS (SELECT 1 FROM public.warehouse w WHERE w.id=$5 AND w.enterprise_id=$12))
+		   AND ($4::bigint IS NULL OR EXISTS (SELECT 1 FROM public.sales_order_items soi
+		        JOIN public.sales_orders so ON so.code = soi.sales_order_code
+		        WHERE soi.code=$4 AND so.enterprise_code=$13))
 		 RETURNING id, created_at`,
 		item.ShipmentID, item.Sequence, item.ItemCode, item.SalesOrderItemCode, item.WarehouseID,
-		item.Quantity, item.ConferredQty, item.IsConferred, item.UnitNetWeight, item.UnitGrossWeight, item.Notes, enterpriseID,
+		item.Quantity, item.ConferredQty, item.IsConferred, item.UnitNetWeight, item.UnitGrossWeight, item.Notes, enterpriseID, enterpriseCode,
 	).Scan(&item.ID, &item.CreatedAt)
+	if err == pgx.ErrNoRows {
+		return nil, errorsuc.NewNotFoundError("item, almoxarifado ou linha do pedido não encontrado nesta empresa (ou quantidade zerada)")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("adding shipment item: %w", err)
 	}
@@ -877,6 +906,8 @@ func (r *ShipmentRepositoryPG) AddFiscalNoteToLoad(ctx context.Context, in repos
 		      s AS (SELECT id, code FROM public.shipments WHERE code = $2 AND enterprise_id=$7)
 		 INSERT INTO public.shipment_load_fiscal_notes (load_id, shipment_id, fiscal_exit_id, nfe_number, nfe_key, sequence)
 		 SELECT l.id, CASE WHEN $2::bigint IS NULL THEN NULL ELSE s.id END, $3, $4, $5, $6 FROM l LEFT JOIN s ON TRUE
+		  WHERE ($2::bigint IS NULL OR s.id IS NOT NULL)
+		    AND EXISTS (SELECT 1 FROM public.fiscal_exits fe WHERE fe.id = $3 AND fe.enterprise_id = $7)
 		 ON CONFLICT (load_id, fiscal_exit_id) DO UPDATE SET
 		    shipment_id = EXCLUDED.shipment_id, nfe_number = EXCLUDED.nfe_number,
 		    nfe_key = EXCLUDED.nfe_key, sequence = EXCLUDED.sequence
@@ -886,6 +917,9 @@ func (r *ShipmentRepositoryPG) AddFiscalNoteToLoad(ctx context.Context, in repos
 		in.LoadCode, in.ShipmentCode, in.FiscalExitID, in.NFeNumber, in.NFeKey, in.Sequence, enterpriseID,
 	).Scan(&out.ID, &out.LoadID, &out.LoadCode, &out.ShipmentID, &out.ShipmentCode,
 		&out.FiscalExitID, &out.NFeNumber, &out.NFeKey, &out.Sequence, &out.CreatedAt)
+	if err == pgx.ErrNoRows {
+		return nil, errorsuc.NewNotFoundError("carga, romaneio ou NF-e não encontrada nesta empresa")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("adding fiscal note to load: %w", err)
 	}
@@ -996,9 +1030,13 @@ func (r *ShipmentRepositoryPG) CreateDeliveryInstruction(ctx context.Context, d 
 		`WITH l AS (SELECT id, code FROM public.shipment_loads WHERE code = $1 AND enterprise_id=$7)
 		 INSERT INTO public.shipment_delivery_instructions (load_id, customer_id, title, instruction, priority, active, enterprise_id)
 		 SELECT l.id, $2, $3, $4, $5, $6, $7 FROM l
+		  WHERE ($2::bigint IS NULL OR EXISTS (SELECT 1 FROM public.customers c WHERE c.id = $2 AND c.enterprise_id = $7))
 		 RETURNING id, load_id, (SELECT code FROM l), customer_id, title, instruction, priority, active, created_at, updated_at`,
 		d.LoadCode, d.CustomerID, d.Title, d.Instruction, d.Priority, d.Active, enterpriseID,
 	).Scan(&d.ID, &d.LoadID, &d.LoadCode, &d.CustomerID, &d.Title, &d.Instruction, &d.Priority, &d.Active, &d.CreatedAt, &d.UpdatedAt)
+	if err == pgx.ErrNoRows {
+		return nil, errorsuc.NewNotFoundError("carga ou cliente não encontrado nesta empresa")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("creating delivery instruction: %w", err)
 	}
@@ -1188,6 +1226,9 @@ func (r *ShipmentRepositoryPG) SeparationMonitor(ctx context.Context, f reposito
 		 LEFT JOIN public.shipment_load_shipments lsi ON lsi.shipment_id = s.id
 		 LEFT JOIN public.shipment_loads l ON l.id = lsi.load_id
 		 LEFT JOIN public.shipment_items si ON si.shipment_id = s.id`)
+	// A empresa é a do romaneio: pela da carga (l, num LEFT JOIN) o romaneio
+	// sem carga sumia do monitor.
+	q = strings.Replace(q, "l.enterprise_id = $1", "s.enterprise_id = $1", 1)
 	q = strings.Replace(q, " ORDER BY code DESC", " GROUP BY s.id, l.id ORDER BY COALESCE(l.code, 0) DESC, s.code DESC", 1)
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -1315,10 +1356,21 @@ func (r *ShipmentRepositoryPG) ReabrirPelaNotaCancelada(ctx context.Context, exi
 	}
 	// A carga também solta a nota: sem isso ela seguia "já possui nota fiscal
 	// vinculada" e não podia ser faturada de novo.
+	// E a carga expedida volta a carregada: a nota dela foi cancelada, ela
+	// precisa ser faturada de novo (expedida, recusava "já foi expedida").
 	if _, err := r.pool.Exec(ctx,
-		`DELETE FROM public.shipment_load_fiscal_notes n
-		  USING public.shipment_loads l
-		  WHERE n.load_id = l.id AND l.enterprise_id = $1 AND n.fiscal_exit_id = $2`, enterpriseID, exitID); err != nil {
+		`WITH solta AS (
+		   DELETE FROM public.shipment_load_fiscal_notes n
+		    USING public.shipment_loads l
+		    WHERE n.load_id = l.id AND l.enterprise_id = $1 AND n.fiscal_exit_id = $2
+		   RETURNING n.load_id)
+		 UPDATE public.shipment_loads l
+		    SET status = CASE WHEN l.status = 'SHIPPED' THEN 'LOADED' ELSE l.status END,
+		        shipped_at = CASE WHEN l.status = 'SHIPPED' THEN NULL ELSE l.shipped_at END,
+		        total_fiscal_notes = (SELECT COUNT(*) FROM public.shipment_load_fiscal_notes x
+		                               WHERE x.load_id = l.id AND x.fiscal_exit_id <> $2),
+		        updated_at = NOW()
+		  WHERE l.id IN (SELECT load_id FROM solta) AND l.enterprise_id = $1`, enterpriseID, exitID); err != nil {
 		return fmt.Errorf("desligando a nota cancelada da carga: %w", err)
 	}
 	// O evento nomeia a nota pelo número fiscal; o rascunho descartado não tem.

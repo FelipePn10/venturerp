@@ -145,8 +145,13 @@ func (uc *ShipmentUseCase) AddItem(ctx context.Context, in AddShipmentItemInput)
 	if err != nil {
 		return nil, err
 	}
-	if ship.Status != entity.ShipmentStatusOpen && ship.Status != entity.ShipmentStatusSeparated {
-		return nil, errorsuc.NewValidationError(fmt.Sprintf("romaneio %d não aceita itens no status %s", in.ShipmentCode, ship.Status))
+	// Só no romaneio aberto: depois da separação a linha nova ficaria sem
+	// reserva de estoque.
+	if ship.Status != entity.ShipmentStatusOpen {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("romaneio %d não aceita itens no status %s: inclua o item num romaneio aberto", in.ShipmentCode, ship.Status))
+	}
+	if !in.Quantity.IsPositive() {
+		return nil, errorsuc.NewValidationError("a quantidade do item precisa ser maior que zero")
 	}
 	item := &entity.ShipmentItem{
 		ShipmentID:         ship.ID,
@@ -223,6 +228,11 @@ func (uc *ShipmentUseCase) ConferItem(ctx context.Context, shipmentCode, itemID 
 	if conferredQty.IsNegative() {
 		return errorsuc.NewValidationError("quantidade conferida não pode ser negativa")
 	}
+	// O item tem de ser DESTE romaneio: pelo id, conferia-se o item de um
+	// romaneio já expedido usando na rota o código de outro aberto.
+	if !temItem(ship, itemID) {
+		return errorsuc.NewNotFoundError(fmt.Sprintf("item %d não pertence ao romaneio %d", itemID, shipmentCode))
+	}
 	return uc.Repo.ConferItem(ctx, itemID, conferredQty)
 }
 
@@ -239,6 +249,9 @@ func (uc *ShipmentUseCase) Separate(ctx context.Context, code int64, actor uuid.
 		return errorsuc.NewValidationError(fmt.Sprintf("romaneio %d não possui itens para separar", code))
 	}
 	return uc.emTransacao(ctx, func(r RomaneioRepos) error {
+		if err := conferirSituacao(ctx, r.Romaneios, ship); err != nil {
+			return err
+		}
 		baixa := repository.BaixaPelaNFe{}
 		if b, ok := r.Romaneios.(baixaPelaNFe); ok {
 			var err error
@@ -284,7 +297,12 @@ func (uc *ShipmentUseCase) Confer(ctx context.Context, code int64, actor uuid.UU
 			return errorsuc.NewValidationError(fmt.Sprintf("item %d (seq %d) ainda não conferido", it.ItemCode, it.Sequence))
 		}
 	}
-	return uc.Repo.UpdateStatus(ctx, code, entity.ShipmentStatusConferred, &actor, "conferência")
+	return uc.emTransacao(ctx, func(r RomaneioRepos) error {
+		if err := conferirSituacao(ctx, r.Romaneios, ship); err != nil {
+			return err
+		}
+		return r.Romaneios.UpdateStatus(ctx, code, entity.ShipmentStatusConferred, &actor, "conferência")
+	})
 }
 
 // Ship moves CONFERRED → SHIPPED. It blocks on quantity divergences unless they
@@ -313,6 +331,9 @@ func (uc *ShipmentUseCase) Ship(ctx context.Context, code int64, actor uuid.UUID
 		nota += "; " + faltaEmbalagem
 	}
 	return uc.emTransacao(ctx, func(r RomaneioRepos) error {
+		if err := conferirSituacao(ctx, r.Romaneios, ship); err != nil {
+			return err
+		}
 		if err := releaseReservations(ctx, r.Estoque, ship.Code, true); err != nil {
 			return err
 		}
@@ -347,6 +368,9 @@ func (uc *ShipmentUseCase) Cancel(ctx context.Context, code int64, actor uuid.UU
 			code, ship.NotaDoRomaneio()))
 	}
 	return uc.emTransacao(ctx, func(r RomaneioRepos) error {
+		if err := conferirSituacao(ctx, r.Romaneios, ship); err != nil {
+			return err
+		}
 		if err := releaseReservations(ctx, r.Estoque, ship.Code, false); err != nil {
 			return err
 		}
@@ -386,6 +410,9 @@ func (uc *ShipmentUseCase) AddVolume(ctx context.Context, in AddVolumeInput) (*r
 	if err != nil {
 		return nil, err
 	}
+	if err := romaneioAlteravel(ship); err != nil {
+		return nil, err
+	}
 	if in.PackageType == "" {
 		in.PackageType = "CAIXA"
 	}
@@ -421,6 +448,16 @@ func (uc *ShipmentUseCase) ListVolumes(ctx context.Context, shipmentCode int64) 
 }
 
 func (uc *ShipmentUseCase) DeleteVolume(ctx context.Context, shipmentCode, volumeID int64) error {
+	ship, err := uc.Repo.GetByCode(ctx, shipmentCode)
+	if err != nil {
+		return err
+	}
+	if err := romaneioAlteravel(ship); err != nil {
+		return err
+	}
+	if !temVolume(ship, volumeID) {
+		return errorsuc.NewNotFoundError(fmt.Sprintf("volume %d não pertence ao romaneio %d", volumeID, shipmentCode))
+	}
 	if err := uc.Repo.DeleteVolume(ctx, volumeID); err != nil {
 		return err
 	}
@@ -523,6 +560,52 @@ func (uc *ShipmentUseCase) conferirVolumes(ctx context.Context, ship *entity.Shi
 		return errorsuc.NewValidationError(fmt.Sprintf("monte os volumes antes de despachar: o cadastro exige para %s", strings.Join(exigem, ", ")))
 	}
 	return nil
+}
+
+// conferirSituacao trava o romaneio na transação e confere que ninguém o
+// mudou desde a leitura: duas separações (ou despachos) ao mesmo tempo
+// reservavam o estoque e baixavam a embalagem duas vezes.
+func conferirSituacao(ctx context.Context, r repository.ShipmentRepository, ship *entity.Shipment) error {
+	t, ok := r.(interface {
+		TravarRomaneio(ctx context.Context, code int64) (entity.ShipmentStatus, error)
+	})
+	if !ok {
+		return nil
+	}
+	atual, err := t.TravarRomaneio(ctx, ship.Code)
+	if err != nil {
+		return err
+	}
+	if atual != ship.Status {
+		return errorsuc.NewConflictError(fmt.Sprintf("o romaneio %d mudou para %s enquanto era processado; atualize a tela", ship.Code, atual))
+	}
+	return nil
+}
+
+// romaneioAlteravel: expedido ou cancelado, o romaneio não muda mais.
+func romaneioAlteravel(ship *entity.Shipment) error {
+	if ship.Status == entity.ShipmentStatusShipped || ship.Status == entity.ShipmentStatusCancelled {
+		return errorsuc.NewValidationError(fmt.Sprintf("romaneio %d não pode ser alterado no status %s", ship.Code, ship.Status))
+	}
+	return nil
+}
+
+func temItem(ship *entity.Shipment, id int64) bool {
+	for _, it := range ship.Items {
+		if it.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func temVolume(ship *entity.Shipment, id int64) bool {
+	for _, v := range ship.Volumes {
+		if v.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func guardTransition(ship *entity.Shipment, next entity.ShipmentStatus) error {

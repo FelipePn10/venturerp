@@ -318,6 +318,7 @@ INSERT INTO accounting_account_refs (account_id, ref_account_id, empresa_id, cos
 SELECT $1, $2, $3::integer, $4
  WHERE EXISTS (SELECT 1 FROM accounting_accounts a JOIN accounting_plans p ON p.id = a.plan_id
                 WHERE a.id = $1 AND p.enterprise_id = $3::integer)
+   AND ($4::bigint IS NULL OR EXISTS (SELECT 1 FROM cost_centers c WHERE c.id = $4 AND c.enterprise_id = $3::integer))
 RETURNING id, account_id, ref_account_id, empresa_id, cost_center_id, created_at
 `
 
@@ -376,6 +377,8 @@ SELECT $1, $2::integer, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
  WHERE EXISTS (SELECT 1 FROM accounting_plans p WHERE p.id = $1 AND p.enterprise_id = $2::integer)
    AND EXISTS (SELECT 1 FROM accounting_accounts a WHERE a.id = $6 AND a.plan_id = $1)
    AND EXISTS (SELECT 1 FROM accounting_accounts a WHERE a.id = $7 AND a.plan_id = $1)
+   AND ($8::bigint IS NULL OR EXISTS (SELECT 1 FROM cost_centers c WHERE c.id = $8 AND c.enterprise_id = $2::integer))
+   AND ($9::bigint IS NULL OR EXISTS (SELECT 1 FROM cost_centers c WHERE c.id = $9 AND c.enterprise_id = $2::integer))
 RETURNING id, plan_id, empresa_id, entry_date, entry_number, batch_number, debit_account_id, credit_account_id, debit_cc_id, credit_cc_id, value, history_code, description, entry_type, created_at
 `
 

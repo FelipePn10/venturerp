@@ -181,12 +181,22 @@ func (r *Repository) AddGoalItem(ctx context.Context, item *entity.GoalItem) (*e
 	if err != nil {
 		return nil, err
 	}
+	empID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// O item da meta é da empresa da meta (a linha não tem empresa própria).
 	row := r.pool.QueryRow(ctx, `INSERT INTO public.sales_goal_items (goal_code,target_type,item_code,item_classification_code,item_group_code,sales_uom,target_quantity,target_value,bonus_pct,is_active)
 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
  WHERE EXISTS (SELECT 1 FROM public.sales_goals g WHERE g.code = $1 AND g.enterprise_code = $11)
+   AND ($3::bigint IS NULL OR EXISTS (SELECT 1 FROM public.items i WHERE i.code = $3 AND i.enterprise_id = $12))
 RETURNING id,goal_code,target_type,item_code,item_classification_code,item_group_code,sales_uom,target_quantity,target_value,bonus_pct,is_active,created_at,updated_at`,
-		item.GoalCode, item.TargetType, item.ItemCode, item.ItemClassificationCode, item.ItemGroupCode, item.SalesUOM, item.TargetQuantity, item.TargetValue, item.BonusPct, item.IsActive, emp)
-	return scanItem(row)
+		item.GoalCode, item.TargetType, item.ItemCode, item.ItemClassificationCode, item.ItemGroupCode, item.SalesUOM, item.TargetQuantity, item.TargetValue, item.BonusPct, item.IsActive, emp, empID)
+	v, err := scanItem(row)
+	if _, nf := errorsuc.AsNotFound(err); nf {
+		return nil, errorsuc.NewNotFoundError("meta ou item não encontrado na empresa autenticada")
+	}
+	return v, err
 }
 
 func (r *Repository) UpsertGroupTarget(ctx context.Context, target *entity.GroupTarget) (*entity.GroupTarget, error) {
@@ -240,7 +250,11 @@ func (r *Repository) Report(ctx context.Context, filter goalrepo.ReportFilter) (
 	if err != nil {
 		return nil, err
 	}
-	sqlText, args := reportSQL(filter, emp)
+	empID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sqlText, args := reportSQL(filter, emp, empID)
 	rows, err := r.pool.Query(ctx, sqlText, args...)
 	if err != nil {
 		return nil, err
@@ -280,22 +294,29 @@ func (r *Repository) listItems(ctx context.Context, goalCode int64) ([]*entity.G
 	return out, rows.Err()
 }
 
-func reportSQL(filter goalrepo.ReportFilter, empresa int64) (string, []any) {
-	// $1 é a empresa: metas, saldos E os pedidos que contam como realizado.
-	args := []any{empresa}
+func reportSQL(filter goalrepo.ReportFilter, empresa, empresaID int64) (string, []any) {
+	// $1 é a empresa (código): metas, saldos E os pedidos que contam como
+	// realizado. $2 é o id dela, de que as notas fiscais dependem.
+	args := []any{empresa, empresaID}
 	add := func(where *string, clause string, arg any) {
 		args = append(args, arg)
 		*where += fmt.Sprintf(" AND "+clause, len(args))
 	}
 	goalWhere := "WHERE g.is_active=TRUE AND g.enterprise_code=$1"
 	groupWhere := "WHERE gt.is_active=TRUE AND gt.enterprise_code=$1"
-	orderWhere := "WHERE so.is_active=TRUE AND so.status <> 'C' AND so.enterprise_code=$1"
+	// Venda realizada é pedido confirmado: rascunho, orçamento e cancelado
+	// não contam (o filtro antigo comparava com 'C', código que não existe).
+	orderWhere := "WHERE so.is_active=TRUE AND so.status NOT IN ('CANCELLED','R','OA','OF') AND so.enterprise_code=$1"
+	// Faturamento realizado é NF-e de venda autorizada, na data da emissão.
+	invWhere := "WHERE fe.is_active=TRUE AND fe.status='AUTHORIZED' AND fe.enterprise_id=$2"
 	if filter.RepresentativeCode != nil {
 		add(&goalWhere, "g.representative_code=$%d", *filter.RepresentativeCode)
 		add(&orderWhere, "so.representative_code=$%d", *filter.RepresentativeCode)
+		add(&invWhere, "so.representative_code=$%d", *filter.RepresentativeCode)
 	}
 	if filter.CustomerCode != nil {
 		add(&orderWhere, "so.customer_code=$%d", *filter.CustomerCode)
+		add(&invWhere, "so.customer_code=$%d", *filter.CustomerCode)
 		add(&groupWhere, "EXISTS (SELECT 1 FROM public.sales_goal_group_customers gc_filter WHERE gc_filter.group_goal_id=gt.id AND gc_filter.customer_code=$%d)", *filter.CustomerCode)
 	}
 	if filter.RegionCode != nil {
@@ -318,20 +339,35 @@ func reportSQL(filter goalrepo.ReportFilter, empresa int64) (string, []any) {
 		add(&goalWhere, "p.end_date >= $%d", *filter.From)
 		add(&groupWhere, "pg.end_date >= $%d", *filter.From)
 		add(&orderWhere, "COALESCE(so.sale_date, so.emission_date) >= $%d", *filter.From)
+		add(&invWhere, "fe.data_emissao >= $%d", *filter.From)
 	}
 	if filter.To != nil {
 		add(&goalWhere, "p.start_date <= $%d", *filter.To)
 		add(&groupWhere, "pg.start_date <= $%d", *filter.To)
 		add(&orderWhere, "COALESCE(so.sale_date, so.emission_date) <= $%d", *filter.To)
+		add(&invWhere, "fe.data_emissao <= $%d", *filter.To)
 	}
+	// Um registro por pedido (ou por nota): a quantidade é somada ANTES da
+	// junção — juntar as linhas e somar o total do pedido contava o valor
+	// uma vez por linha.
 	orderCTE := `orders AS (
-SELECT so.representative_code, so.customer_code, COALESCE(so.sale_date, so.emission_date) AS ref_date,
-       SUM(COALESCE(so.total_net,0)) AS realized_value,
-       SUM(COALESCE(soi.requested_qty,0)) AS realized_quantity
+SELECT 'SALES'::text AS base, so.representative_code, so.customer_code, COALESCE(so.sale_date, so.emission_date) AS ref_date,
+       COALESCE(so.total_net,0) AS realized_value,
+       COALESCE(q.qty,0) AS realized_quantity
 FROM public.sales_orders so
-LEFT JOIN public.sales_order_items soi ON soi.sales_order_code=so.code AND soi.is_active=TRUE
+LEFT JOIN (SELECT soi.sales_order_code, SUM(soi.requested_qty - COALESCE(soi.cancelled_qty,0)) AS qty
+             FROM public.sales_order_items soi
+            WHERE soi.is_active=TRUE AND soi.status <> 'CANCELLED'
+            GROUP BY soi.sales_order_code) q ON q.sales_order_code=so.code
 ` + orderWhere + `
-GROUP BY so.representative_code, so.customer_code, COALESCE(so.sale_date, so.emission_date)
+UNION ALL
+SELECT 'INVOICING'::text, so.representative_code, so.customer_code, fe.data_emissao,
+       COALESCE(fe.valor_produtos,0) - COALESCE(fe.valor_desconto,0),
+       COALESCE(q.qty,0)
+FROM public.fiscal_exits fe
+JOIN public.sales_orders so ON so.code=fe.sales_order_code AND so.enterprise_code=$1
+LEFT JOIN (SELECT fiscal_exit_id, SUM(quantity) AS qty FROM public.fiscal_exit_items GROUP BY fiscal_exit_id) q ON q.fiscal_exit_id=fe.id
+` + invWhere + `
 )`
 	sqlText := `WITH ` + orderCTE + `,
 rep_goals AS (
@@ -339,8 +375,8 @@ SELECT 'REPRESENTATIVE'::text AS scope, g.representative_code, NULL::bigint AS c
        p.code AS period_code, p.description AS period_description, g.analysis_base,
        COALESCE(SUM(gi.target_value),0) AS target_value,
        COALESCE(SUM(gi.target_quantity),0) AS target_quantity,
-       COALESCE((SELECT SUM(o.realized_value) FROM orders o WHERE o.representative_code=g.representative_code AND o.ref_date BETWEEN p.start_date AND p.end_date),0) AS realized_value,
-       COALESCE((SELECT SUM(o.realized_quantity) FROM orders o WHERE o.representative_code=g.representative_code AND o.ref_date BETWEEN p.start_date AND p.end_date),0) AS realized_quantity,
+       COALESCE((SELECT SUM(o.realized_value) FROM orders o WHERE o.base=g.analysis_base AND o.representative_code=g.representative_code AND o.ref_date BETWEEN p.start_date AND p.end_date),0) AS realized_value,
+       COALESCE((SELECT SUM(o.realized_quantity) FROM orders o WHERE o.base=g.analysis_base AND o.representative_code=g.representative_code AND o.ref_date BETWEEN p.start_date AND p.end_date),0) AS realized_quantity,
        COALESCE((SELECT SUM(b.balance_value) FROM public.sales_goal_balances b WHERE b.enterprise_code=$1 AND b.period_code=p.code AND b.representative_code=g.representative_code AND b.goal_type=g.analysis_base),0) AS balance_value,
        GREATEST(g.award_pct, COALESCE(MAX(gi.bonus_pct),0)) AS bonus_pct
 FROM public.sales_goals g
@@ -359,7 +395,7 @@ SELECT 'GROUP'::text AS scope, NULL::bigint AS representative_code, gt.commercia
 FROM public.sales_goal_group_targets gt
 JOIN public.sales_goal_periods pg ON pg.code=gt.period_code
 LEFT JOIN public.sales_goal_group_customers gc ON gc.group_goal_id=gt.id AND gc.is_active=TRUE
-LEFT JOIN orders o ON o.customer_code=gc.customer_code AND o.ref_date BETWEEN pg.start_date AND pg.end_date
+LEFT JOIN orders o ON o.base=gt.goal_type AND o.customer_code=gc.customer_code AND o.ref_date BETWEEN pg.start_date AND pg.end_date
 ` + groupWhere + `
 GROUP BY gt.commercial_group_code,pg.code,pg.description,gt.goal_type,gt.minimum_value,gt.minimum_bonus_pct,gt.probable_value,gt.probable_bonus_pct,gt.ideal_value,gt.ideal_bonus_pct
 )

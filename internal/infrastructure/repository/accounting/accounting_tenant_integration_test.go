@@ -4,6 +4,7 @@ package accounting_test
 
 import (
 	"context"
+	"github.com/FelipePn10/panossoerp/internal/application/usecase/accounting_uc"
 	"testing"
 	"time"
 
@@ -101,6 +102,37 @@ func TestAccountingIsIsolatedByTenant(t *testing.T) {
 	if _, err := repo.CreateJournalEntry(a.Ctx, lanc); err != nil {
 		t.Fatalf("empresa A não lançou no próprio plano: %v", err)
 	}
+	// QA-050 (09/12/2026): centro de custo de outra empresa e regras da conta.
+	ator := testutil.Actor(t, pool)
+	var ccB int64
+	if err := pool.QueryRow(context.Background(), `INSERT INTO cost_centers (code, description, type, start_date, created_by, enterprise_id)
+		VALUES ($1,'CC B','PRODUCTIVE',CURRENT_DATE,$2,$3) RETURNING id`, int32(testutil.UniqueCode()%1_000_000_000), ator, b.ID).Scan(&ccB); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM cost_centers WHERE id=$1`, ccB) })
+	comCC := *lanc
+	comCC.EntryNumber, comCC.DebitCCID = "L-CC", &ccB
+	if _, err := repo.CreateJournalEntry(a.Ctx, &comCC); err == nil {
+		t.Fatal("o lançamento da A aceitou centro de custo da B")
+	}
+	uc := &accounting_uc.JournalEntryUseCase{Repo: repo}
+	sintetica := *lanc
+	sintetica.EntryNumber, sintetica.DebitAccountID = "L-S", raiz.ID
+	if _, err := uc.Create(a.Ctx, &sintetica); err == nil {
+		t.Fatal("lançou em conta sintética")
+	}
+	mesma := *lanc
+	mesma.EntryNumber, mesma.CreditAccountID = "L-M", deb.ID
+	if _, err := uc.Create(a.Ctx, &mesma); err == nil {
+		t.Fatal("lançou com débito e crédito na mesma conta")
+	}
+	testutil.Exec(t, pool, `UPDATE accounting_accounts SET requires_cost_center = TRUE WHERE id = $1`, deb.ID)
+	semCC := *lanc
+	semCC.EntryNumber = "L-X"
+	if _, err := uc.Create(a.Ctx, &semCC); err == nil {
+		t.Fatal("lançou sem centro de custo em conta que exige")
+	}
+	testutil.Exec(t, pool, `UPDATE accounting_accounts SET requires_cost_center = FALSE WHERE id = $1`, deb.ID)
 	if l, err := repo.ListJournalEntries(a.Ctx, plano.ID, 0, inicio, inicio); err != nil || len(l) != 1 {
 		t.Fatalf("empresa A deveria ver o próprio lançamento: %d (%v)", len(l), err)
 	}

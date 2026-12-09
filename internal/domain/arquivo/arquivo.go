@@ -149,6 +149,14 @@ func NomeDoArquivo(nome string) (string, error) {
 	return limpo, nil
 }
 
+// ConferirCota: o arquivo inteiro tem de caber no que a empresa ainda tem.
+func ConferirCota(p Parametros, tamanho int64) error {
+	if p.UsadoBytes+tamanho > p.CotaBytes {
+		return domainerr.NewValidation(fmt.Sprintf("a empresa usa %s de %s de espaço para arquivos; este não cabe", Legivel(p.UsadoBytes), Legivel(p.CotaBytes)))
+	}
+	return nil
+}
+
 // NovoEnvio abre o upload depois de conferir nome, tamanho e cota.
 func NovoEnvio(nome string, tamanho int64, sha string, p Parametros, ator uuid.UUID, agora time.Time) (*Envio, error) {
 	limpo, err := NomeDoArquivo(nome)
@@ -161,8 +169,8 @@ func NovoEnvio(nome string, tamanho int64, sha string, p Parametros, ator uuid.U
 		return nil, domainerr.NewValidation("o arquivo está vazio")
 	case tamanho > p.TamanhoMaximo:
 		return nil, domainerr.NewValidation(fmt.Sprintf("o arquivo tem %s e o máximo da empresa é %s", Legivel(tamanho), Legivel(p.TamanhoMaximo)))
-	case p.UsadoBytes+tamanho > p.CotaBytes:
-		return nil, domainerr.NewValidation(fmt.Sprintf("a empresa usa %s de %s de espaço para arquivos; este não cabe", Legivel(p.UsadoBytes), Legivel(p.CotaBytes)))
+	case ConferirCota(p, tamanho) != nil:
+		return nil, ConferirCota(p, tamanho)
 	case sha != "" && !sha256Valido.MatchString(sha):
 		return nil, domainerr.NewValidation("sha256 informado é inválido")
 	}

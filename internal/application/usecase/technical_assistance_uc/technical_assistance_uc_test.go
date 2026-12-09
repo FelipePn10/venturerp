@@ -37,6 +37,7 @@ type fakeTARepo struct {
 	items    []*entity.CallItem
 	notes    []*entity.ReturnNote
 	tenantID int64
+	links    []*entity.OrderLink
 }
 
 func (f *fakeTARepo) NextCallNumber(context.Context, int64) (int64, error) { return 1, nil }
@@ -109,11 +110,12 @@ func (f *fakeTARepo) AddReturnNote(_ context.Context, _ int64, note *entity.Retu
 func (f *fakeTARepo) ListReturnNotes(context.Context, int64, int64) ([]*entity.ReturnNote, error) {
 	return f.notes, nil
 }
-func (f *fakeTARepo) AddOrderLink(context.Context, int64, *entity.OrderLink) (*entity.OrderLink, error) {
-	return nil, nil
+func (f *fakeTARepo) AddOrderLink(_ context.Context, _ int64, l *entity.OrderLink) (*entity.OrderLink, error) {
+	f.links = append(f.links, l)
+	return l, nil
 }
 func (f *fakeTARepo) ListOrderLinks(context.Context, int64, int64) ([]*entity.OrderLink, error) {
-	return nil, nil
+	return f.links, nil
 }
 func (f *fakeTARepo) Report(context.Context, int64, tarepo.ReportFilter) (*tarepo.Report, error) {
 	return nil, nil

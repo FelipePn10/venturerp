@@ -159,6 +159,14 @@ func TestOrdemDeServicoGarantiaEstoqueEFaturamento(t *testing.T) {
 	if _, err := uc.AddHora(a.Ctx, o.ID, ordem_servico_uc.HoraDTO{Data: hoje, Tipo: "DESLOCAMENTO", Horas: d("1")}); err != nil {
 		t.Fatal(err)
 	}
+	// QA-060 (09/12/2026): custo negativo e reabrir OS que não está concluída.
+	menos := d("-10")
+	if _, err := uc.AddHora(a.Ctx, o.ID, ordem_servico_uc.HoraDTO{Data: hoje, Horas: d("1"), CustoHora: &menos}); err == nil {
+		t.Fatal("aceitou custo de hora negativo")
+	}
+	if _, err := uc.Reabrir(a.Ctx, o.ID, "voltar"); err == nil {
+		t.Fatal("reabriu OS que está em execução")
+	}
 	if _, err := uc.AddDespesa(a.Ctx, o.ID, ordem_servico_uc.DespesaDTO{Tipo: "KM", Quantidade: d("100")}); err != nil {
 		t.Fatal(err)
 	}
@@ -237,6 +245,18 @@ func TestOrdemDeServicoGarantiaEstoqueEFaturamento(t *testing.T) {
 	o2, err := uc.Abrir(a.Ctx, ordem_servico_uc.AberturaDTO{CallCode: call.Code, CallItemCode: &itemFora, Local: "CLIENTE", TecnicoCode: &tecnico})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := uc.Reabrir(a.Ctx, o2.ID, "voltar"); err == nil {
+		t.Fatal("reabrir uma OS aberta a colocava em execução sem passar por Iniciar")
+	}
+	// QA-057: 14:00 digitado é 14:00 de Brasília (17:00 UTC), não do servidor.
+	amanha := time.Now().AddDate(0, 0, 2).Format("2006-01-02")
+	if _, err := uc.Agendar(a.Ctx, o2.ID, ordem_servico_uc.AgendaDTO{Quando: amanha + "T14:00", TecnicoCode: &tecnico}); err != nil {
+		t.Fatal(err)
+	}
+	var utc string
+	if err := pool.QueryRow(bg, `SELECT to_char(agendada_para AT TIME ZONE 'UTC', 'HH24:MI') FROM ordens_servico WHERE id=$1`, o2.ID).Scan(&utc); err != nil || utc != "17:00" {
+		t.Fatalf("agendamento das 14:00 gravado como %s UTC (%v)", utc, err)
 	}
 	if o2.EmGarantia {
 		t.Fatal("peça sem perfil nem NF: fora da garantia")

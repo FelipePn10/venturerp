@@ -1,0 +1,16 @@
+DROP TRIGGER IF EXISTS zz_conferir_empresa_filha ON accounting_account_refs;
+DROP TRIGGER IF EXISTS zz_conferir_empresa_filha ON accounting_journal_entries;
+DROP TRIGGER IF EXISTS zz_conferir_empresa_filha ON technical_assistance_rma_items;
+DROP TRIGGER IF EXISTS zz_conferir_empresa_filha ON technical_assistance_call_items;
+DROP TRIGGER IF EXISTS zz_conferir_empresa_filha ON sales_goal_items;
+DROP TRIGGER IF EXISTS zz_conferir_empresa_filha ON shipment_load_fiscal_notes;
+DROP TRIGGER IF EXISTS zz_conferir_empresa_filha ON shipment_items;
+DROP FUNCTION IF EXISTS erp_confere_empresa_account_refs();
+DROP FUNCTION IF EXISTS erp_confere_empresa_journal_entries();
+DROP FUNCTION IF EXISTS erp_confere_empresa_ta_rma_items();
+DROP FUNCTION IF EXISTS erp_confere_empresa_ta_call_items();
+DROP FUNCTION IF EXISTS erp_confere_empresa_sales_goal_items();
+DROP FUNCTION IF EXISTS erp_confere_empresa_shipment_load_fiscal_notes();
+DROP FUNCTION IF EXISTS erp_confere_empresa_shipment_items();
+DROP FUNCTION IF EXISTS erp_item_de_outra_empresa(bigint, bigint);
+DROP FUNCTION IF EXISTS erp_recusa_empresa(text, text, text);

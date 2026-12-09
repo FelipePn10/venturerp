@@ -28,6 +28,12 @@ type UseCase struct {
 	SalesOrders     SalesOrderCreator
 	SalesOrderItems SalesOrderItemCreator
 	Representatives representativerepo.RepresentativeRepository
+	// PedidosGerados cancela o pedido criado quando a geração falha no meio
+	// (itens ou marcação): sem isso o pedido ficava órfão e a nova tentativa
+	// gerava outro. Opcional.
+	PedidosGerados interface {
+		Cancel(ctx context.Context, code int64, reason string, complement *string) error
+	}
 }
 
 func (uc *UseCase) ensureAllowed(ctx context.Context) error {
@@ -370,6 +376,9 @@ func (uc *UseCase) CalculateAdjustment(ctx context.Context, dto request.Calculat
 	if strings.TrimSpace(dto.Reason) == "" {
 		return nil, errorsuc.NewValidationError("o motivo é obrigatório")
 	}
+	if err := percentualDeReajusteValido(dto.AdjustmentPercent); err != nil {
+		return nil, err
+	}
 	var operationRepo rsrepo.OperationRepository
 	if dto.Confirm {
 		dto.IdempotencyKey = strings.TrimSpace(dto.IdempotencyKey)
@@ -503,8 +512,11 @@ func (uc *UseCase) RecalculateAdjustment(ctx context.Context, code int64, dto re
 	if current.MovementType != entity.MovementAdjustment {
 		return nil, errorsuc.NewValidationError("somente movimentos de reajuste podem ser recalculados")
 	}
+	if err := percentualDeReajusteValido(dto.AdjustmentPercent); err != nil {
+		return nil, err
+	}
 	base := current.UnitValue
-	if current.AdjustmentPercent != nil {
+	if current.AdjustmentPercent != nil && fator(*current.AdjustmentPercent).IsPositive() {
 		base = current.UnitValue.Div(fator(*current.AdjustmentPercent))
 	}
 	current.UnitValue = base.Mul(fator(dto.AdjustmentPercent)).Round(4)
@@ -603,8 +615,22 @@ func (uc *UseCase) dtoToRecurringSale(dto request.CreateRecurringSaleDTO) (*enti
 		AdjustmentCapPct: dto.AdjustmentCapPct, BillingPolicy: dto.BillingPolicy, DeliveryPolicy: dto.DeliveryPolicy,
 		TaxPolicy: dto.TaxPolicy, CostCenterCode: dto.CostCenterCode, RenewalPolicy: strings.ToUpper(strings.TrimSpace(dto.RenewalPolicy)),
 	}
+	completarPadroes(rec)
+	if rec.Quantity.IsZero() {
+		rec.Quantity = decimal.NewFromInt(1)
+	}
+	return rec, validateRecurringSale(rec)
+}
+
+// completarPadroes preenche o que o banco exige (NOT NULL/CHECK da 000323):
+// o INSERT passa todas as colunas, então o DEFAULT do banco não entra.
+func completarPadroes(rec *entity.RecurringSale) {
+	if rec.LifecycleStatus == "" {
+		rec.LifecycleStatus = entity.LifecycleActive
+	}
 	if rec.EffectiveFrom == nil {
-		rec.EffectiveFrom = &rec.SaleDate
+		d := rec.SaleDate
+		rec.EffectiveFrom = &d
 	}
 	if rec.Frequency == "" {
 		rec.Frequency = "MENSAL"
@@ -624,10 +650,6 @@ func (uc *UseCase) dtoToRecurringSale(dto request.CreateRecurringSaleDTO) (*enti
 	if len(rec.TaxPolicy) == 0 {
 		rec.TaxPolicy = json.RawMessage(`{}`)
 	}
-	if rec.Quantity.IsZero() {
-		rec.Quantity = decimal.NewFromInt(1)
-	}
-	return rec, validateRecurringSale(rec)
 }
 
 func validateRecurringSale(v *entity.RecurringSale) error {
@@ -718,6 +740,15 @@ func validDay(v int) bool { return v >= 1 && v <= 31 }
 
 var cem = decimal.NewFromInt(100)
 
+// percentualDeReajusteValido: -100% zera o preço (e o recálculo dividiria
+// por zero); abaixo disso o preço ficaria negativo.
+func percentualDeReajusteValido(pct decimal.Decimal) error {
+	if pct.LessThanOrEqual(cem.Neg()) {
+		return errorsuc.NewValidationError("o percentual de reajuste precisa ser maior que -100%")
+	}
+	return nil
+}
+
 // fator de reajuste: 1 + pct/100.
 func fator(pct decimal.Decimal) decimal.Decimal { return decimal.NewFromInt(1).Add(pct.Div(cem)) }
 
@@ -745,13 +776,22 @@ func buildAdjustment(rows []*entity.RecurringSale, date time.Time, pct decimal.D
 	if createdUUID == uuid.Nil {
 		createdUUID = first.CreatedBy
 	}
-	return &entity.RecurringSale{
+	// O reajuste herda as condições do contrato reajustado (frequência,
+	// moeda, políticas, tabela, centro de custo) e nasce ativo na data dele.
+	adj := &entity.RecurringSale{
 		EnterpriseCode: first.EnterpriseCode, CustomerCode: first.CustomerCode, EstablishmentCode: first.EstablishmentCode,
 		ItemCode: first.ItemCode, ItemMask: first.ItemMask, SalesPlanCode: first.SalesPlanCode, MovementType: entity.MovementAdjustment,
 		TermType: entity.TermIndefinite, SaleDate: date, NextAdjustmentDate: timePtr(date.AddDate(1, 0, 0)),
 		Quantity: totalQty, UnitValue: adjusted, Reason: &reason, AdjustmentPercent: &pct, IsActive: true, CreatedBy: createdUUID,
 		Representatives: cloneRepresentatives(first.Representatives),
+		LifecycleStatus: entity.LifecycleActive, EffectiveFrom: timePtr(date),
+		Frequency: first.Frequency, CurrencyCode: first.CurrencyCode, RenewalPolicy: first.RenewalPolicy,
+		BillingPolicy: first.BillingPolicy, DeliveryPolicy: first.DeliveryPolicy, TaxPolicy: first.TaxPolicy,
+		PriceTableCode: first.PriceTableCode, CostCenterCode: first.CostCenterCode, AdjustmentIndex: first.AdjustmentIndex,
+		AdjustmentPeriodMonths: first.AdjustmentPeriodMonths, AdjustmentFloorPct: first.AdjustmentFloorPct, AdjustmentCapPct: first.AdjustmentCapPct,
 	}
+	completarPadroes(adj)
+	return adj
 }
 
 func cloneRepresentatives(rows []*entity.Representative) []*entity.Representative {

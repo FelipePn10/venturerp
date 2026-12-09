@@ -24,6 +24,32 @@ func New(pool *pgxpool.Pool) *RepositoryPGX {
 	return &RepositoryPGX{pool: pool}
 }
 
+// TravarChamado serializa a geração de pedido/OF do chamado: o segundo
+// clique (ou outro usuário) recebe conflito em vez de gerar em dobro.
+func (r *RepositoryPGX) TravarChamado(ctx context.Context, enterpriseID, callCode int64) (func(), error) {
+	conn, err := r.pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reservando conexão para o chamado: %w", err)
+	}
+	chave := fmt.Sprintf("chamado-assistencia:%d:%d", enterpriseID, callCode)
+	var obtido bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, chave).Scan(&obtido); err != nil {
+		conn.Release()
+		return nil, fmt.Errorf("travando o chamado %d: %w", callCode, err)
+	}
+	if !obtido {
+		conn.Release()
+		return nil, errorsuc.NewConflictError(fmt.Sprintf("o chamado %d já está gerando pedido/ordens; aguarde e atualize a tela", callCode))
+	}
+	return func() {
+		fim := context.WithoutCancel(ctx)
+		if _, err := conn.Exec(fim, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, chave); err != nil {
+			_ = conn.Conn().Close(fim)
+		}
+		conn.Release()
+	}, nil
+}
+
 func (r *RepositoryPGX) NextCallNumber(ctx context.Context, enterpriseID int64) (int64, error) {
 	var n int64
 	err := r.pool.QueryRow(ctx, `SELECT COALESCE(MAX(call_number), 0) + 1 FROM technical_assistance_calls
@@ -325,12 +351,19 @@ func (r *RepositoryPGX) AddCallItem(ctx context.Context, enterpriseID int64, it 
 		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$19,$20,$21,$22,$23,$24
 		WHERE EXISTS (SELECT 1 FROM technical_assistance_calls c JOIN enterprise e ON e.code=c.enterprise_code WHERE c.code=$1 AND e.id=$18)
 		  AND ($19::bigint IS NULL OR EXISTS (SELECT 1 FROM numeros_serie s WHERE s.id=$19 AND s.enterprise_id=$18))
+		  -- A linha não tem empresa própria: item e motivo são conferidos aqui.
+		  AND EXISTS (SELECT 1 FROM items i WHERE i.code=$3 AND i.enterprise_id=$18)
+		  AND ($7::bigint IS NULL OR EXISTS (SELECT 1 FROM technical_assistance_defect_reasons d WHERE d.code=$7 AND d.enterprise_id=$18))
 		RETURNING `+itemColunas,
 		it.CallCode, it.Sequence, it.ItemCode, it.Mask, it.SerialNumber, it.Quantity, it.DefectReasonCode,
 		it.DefectComplement, it.PurchaseInvoiceNumber, datePtr(it.PurchaseInvoiceDate), it.WarrantyDays,
 		datePtr(it.WarrantyUntil), it.InWarranty, it.GeneratesRevenue, it.RequestedAction, it.Status, it.Notes, enterpriseID,
 		it.SerieID, it.GarantiaOrigem, datePtr(it.GarantiaInicio), it.CobrePecas, it.CobreMaoObra, it.CobreDeslocamento)
-	return scanCallItem(row)
+	v, err := scanCallItem(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errorsuc.NewNotFoundError("chamado, item, série ou motivo de defeito não encontrado na empresa autenticada")
+	}
+	return v, err
 }
 
 func (r *RepositoryPGX) ListCallItems(ctx context.Context, enterpriseID, callCode int64) ([]*entity.CallItem, error) {

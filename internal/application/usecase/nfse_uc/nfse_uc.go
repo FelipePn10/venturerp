@@ -4,8 +4,10 @@ package nfse_uc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
@@ -168,7 +170,8 @@ func (uc *AuthorizeNFSeUseCase) Execute(ctx context.Context, id int64) (*respons
 	if err != nil {
 		return nil, err
 	}
-	if n.Status != entity.NFSeStatusRascunho && n.Status != entity.NFSeStatusRejeitada {
+	emProcessamento := n.Status == entity.NFSeStatusProcessando && n.FocusRef != nil && *n.FocusRef != ""
+	if n.Status != entity.NFSeStatusRascunho && n.Status != entity.NFSeStatusRejeitada && !emProcessamento {
 		return nil, errorsuc.NewValidationError("só NFS-e em rascunho ou rejeitada pode ser autorizada")
 	}
 
@@ -180,8 +183,6 @@ func (uc *AuthorizeNFSeUseCase) Execute(ctx context.Context, id int64) (*respons
 		return nil, errorsuc.NewValidationError("o token da Focus NF-e não está configurado: informe-o nos Parâmetros Fiscais (VFIS0100)")
 	}
 
-	payload := payloadDaNFSe(n, cfg)
-
 	cli := focusnfe.NewClient(*cfg.FocusNfeToken, cfg.FocusNfeAmbiente)
 	cli.WithLogger(func(endpoint, method, reqBody, respBody string, statusCode, durationMs int) {
 		if errLog := uc.Repo.SaveFocusLog(ctx, endpoint, method, reqBody, respBody, statusCode, durationMs); errLog != nil {
@@ -190,18 +191,78 @@ func (uc *AuthorizeNFSeUseCase) Execute(ctx context.Context, id int64) (*respons
 			slog.Error("falha ao gravar o registro da comunicação com a Focus", "endpoint", endpoint, "erro", errLog)
 		}
 	})
+
+	// Transmissão anterior sem resposta final: CONSULTA pela mesma referência
+	// antes de mandar de novo — reenviar com outra referência emitiria uma
+	// segunda NFS-e na prefeitura.
+	var refAnterior *string
+	if emProcessamento {
+		resp, err := cli.ConsultarNFSe(ctx, *n.FocusRef)
+		var he *focusnfe.HTTPError
+		switch {
+		case err == nil && resp.Status == "autorizado":
+			return uc.concluir(ctx, cli, id, *n.FocusRef, resp)
+		case err == nil && resp.Status == "erro_autorizacao":
+			if _, errSit := uc.Repo.UpdateStatus(ctx, id, entity.NFSeStatusRejeitada); errSit != nil {
+				return nil, errSit
+			}
+			return nil, fiscal_uc.ErroDaEmissora(ctx, "a prefeitura", "a NFS-e", id, &focusnfe.RejeicaoError{Status: resp.Status, Motivo: motivoDaNFSe(resp)})
+		case errors.As(err, &he) && he.StatusCode == http.StatusNotFound:
+			// A Focus não recebeu a transmissão anterior: pode transmitir de novo.
+			refAnterior = n.FocusRef
+		case err != nil:
+			return nil, errorsuc.NewConflictError(fmt.Sprintf("não foi possível consultar a NFS-e na prefeitura antes de transmitir de novo: %v", err))
+		default:
+			return nil, errorsuc.NewConflictError("a prefeitura ainda está processando esta NFS-e; consulte de novo em instantes")
+		}
+	}
+
 	ref := fmt.Sprintf("nfse%d%d", id, time.Now().UnixNano()%1000000)
 	if len(ref) > 50 {
 		ref = ref[:50]
 	}
+	// A referência fica gravada ANTES de chamar a Focus: com ela a próxima
+	// tentativa consulta em vez de emitir outra nota.
+	if n, err = uc.Repo.ReservarTransmissao(ctx, id, ref, refAnterior); err != nil {
+		return nil, err
+	}
 
-	resp, err := cli.EmitirNFSe(ctx, ref, payload)
+	resp, err := cli.EmitirNFSe(ctx, ref, payloadDaNFSe(n, cfg))
 	if err != nil {
+		if !recusaDefinitiva(err) {
+			// Sem resposta final (prefeitura lenta, rede): a nota fica em
+			// PROCESSANDO com a referência; a próxima tentativa consulta.
+			slog.Warn("NFS-e transmitida sem resposta final", "documento", id, "ref", ref, "erro", err)
+			return nil, errorsuc.NewConflictError("a prefeitura ainda não respondeu sobre esta NFS-e; clique em autorizar de novo em instantes para consultar (a nota não será transmitida duas vezes)")
+		}
 		if _, errSit := uc.Repo.UpdateStatus(ctx, id, entity.NFSeStatusRejeitada); errSit != nil {
 			slog.Error("NFS-e recusada não pôde ser marcada como rejeitada", "documento", id, "erro", errSit)
 		}
 		return nil, fiscal_uc.ErroDaEmissora(ctx, "a prefeitura", "a NFS-e", id, err)
 	}
+	return uc.concluir(ctx, cli, id, ref, resp)
+}
+
+// recusaDefinitiva: a prefeitura rejeitou, ou a Focus recusou o envio (4xx).
+// Erro de rede, 5xx ou "processando" não dizem se a nota foi emitida.
+func recusaDefinitiva(err error) bool {
+	var rej *focusnfe.RejeicaoError
+	if errors.As(err, &rej) {
+		return rej.Status == "erro_autorizacao"
+	}
+	var he *focusnfe.HTTPError
+	return errors.As(err, &he) && he.StatusCode >= 400 && he.StatusCode < 500
+}
+
+func motivoDaNFSe(resp *focusnfe.NFSeResponse) string {
+	if resp.MensagemSEFAZ == "" && len(resp.Erros) > 0 {
+		return resp.Erros[0].Message
+	}
+	return resp.MensagemSEFAZ
+}
+
+// concluir grava a autorização, o XML e o título a receber.
+func (uc *AuthorizeNFSeUseCase) concluir(ctx context.Context, cli *focusnfe.Client, id int64, ref string, resp *focusnfe.NFSeResponse) (*response.NFSeResponse, error) {
 	authorized, err := uc.Repo.UpdateAuthorization(ctx, id, resp.NumeroNFSe, resp.CodigoVerificacao, resp.URL, ref)
 	if err != nil {
 		return nil, err

@@ -45,6 +45,10 @@ func (uc *UseCase) GenerateSalesOrder(ctx context.Context, code int64, dto reque
 	if err != nil {
 		return nil, err
 	}
+	// Contrato cancelado, suspenso ou encerrado não gera pedido.
+	if !rec.IsActive || (rec.LifecycleStatus != "" && rec.LifecycleStatus != entity.LifecycleActive) {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("a venda recorrente %d não está ativa (%s) e não gera pedido", rec.Code, rec.LifecycleStatus))
+	}
 	if rec.MovementType != entity.MovementSale && rec.MovementType != entity.MovementUpgrade && rec.MovementType != entity.MovementAdjustment {
 		return nil, errorsuc.NewValidationError("somente venda, upgrade e reajuste podem gerar pedidos")
 	}
@@ -147,6 +151,17 @@ func (uc *UseCase) GenerateSalesOrder(ctx context.Context, code int64, dto reque
 	if err != nil {
 		return nil, err
 	}
+	// Daqui em diante o pedido existe: falhou, ele é cancelado.
+	desfazer := func(causa error) error {
+		if uc.PedidosGerados == nil {
+			return causa
+		}
+		motivo := fmt.Sprintf("geração pela venda recorrente %d não concluída", rec.Code)
+		if errCanc := uc.PedidosGerados.Cancel(context.WithoutCancel(ctx), order.Code, motivo, nil); errCanc != nil {
+			return fmt.Errorf("%w; o pedido %d criado pela geração não pôde ser cancelado: %v", causa, order.Code, errCanc)
+		}
+		return causa
+	}
 	// A recorrência guarda a CHAVE INTERNA do item. Repassada como texto sem
 	// registro, o item do pedido a relia como código comercial — na Tecnofer, a
 	// chave 5 (RN-01001) virava o comercial "5" (CHAPA AÇO CARBONO 3MM) e o
@@ -161,12 +176,12 @@ func (uc *UseCase) GenerateSalesOrder(ctx context.Context, code int64, dto reque
 			DeliveryDate: &line.deliveryDate, DeliveryDateFirm: true, Notes: &line.notes,
 		})
 		if err != nil {
-			return nil, err
+			return nil, desfazer(err)
 		}
 	}
 	row, err := uc.Repo.MarkOrderGenerated(ctx, rec.Code, order.Code)
 	if err != nil {
-		return nil, err
+		return nil, desfazer(err)
 	}
 	if err = operationRepo.CompleteOperation(ctx, operation, order.Code); err != nil {
 		return nil, err

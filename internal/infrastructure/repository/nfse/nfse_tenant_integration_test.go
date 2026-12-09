@@ -57,3 +57,36 @@ func TestNFSeIsIsolatedByTenant(t *testing.T) {
 		t.Fatalf("a NFS-e da A mudou: %+v %v", got, err)
 	}
 }
+
+// TestReservaDaTransmissaoSoPassaUmaVez: a referência é gravada antes de
+// chamar a Focus e só uma tentativa reserva; a outra empresa não reserva.
+func TestReservaDaTransmissaoSoPassaUmaVez(t *testing.T) {
+	pool := testutil.Pool(t)
+	a, b := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM nfse WHERE enterprise_id = ANY($1)`, []int64{a.ID, b.ID})
+	})
+	repo := nfse.NewNFSeRepositoryPG(pool)
+	nota, err := repo.Create(a.Ctx, &entity.NFSe{TipoRPS: 1, NaturezaOperacao: 1, DataEmissao: time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC),
+		Status: "RASCUNHO", ItemListaServico: "14.01", Discriminacao: "SERVICO", CodigoMunicipio: "4106902", ValorServicos: decimal.NewFromFloat(100)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ReservarTransmissao(b.Ctx, nota.ID, "refB", nil); err == nil {
+		t.Fatal("empresa B reservou a NFS-e da A")
+	}
+	n, err := repo.ReservarTransmissao(a.Ctx, nota.ID, "ref1", nil)
+	if err != nil || n.Status != "PROCESSANDO" || n.FocusRef == nil || *n.FocusRef != "ref1" {
+		t.Fatalf("primeira reserva: %+v %v", n, err)
+	}
+	if _, err := repo.ReservarTransmissao(a.Ctx, nota.ID, "ref2", nil); err == nil {
+		t.Fatal("segunda reserva passou: a prefeitura receberia a nota duas vezes")
+	}
+	outra := "outra"
+	if _, err := repo.ReservarTransmissao(a.Ctx, nota.ID, "ref2", &outra); err == nil {
+		t.Fatal("reservou com referência anterior errada")
+	}
+	ref1 := "ref1"
+	if n, err := repo.ReservarTransmissao(a.Ctx, nota.ID, "ref2", &ref1); err != nil || *n.FocusRef != "ref2" {
+		t.Fatalf("a Focus não recebeu ref1: devia reservar ref2 (%v)", err)
+	}
+}

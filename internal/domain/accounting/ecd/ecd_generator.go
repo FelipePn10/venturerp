@@ -2,6 +2,7 @@ package ecd
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -25,7 +26,6 @@ func Generate(p ECDParams) string {
 	line("0000",
 		"S-001",                   // LEIAUTE (versão)
 		p.Empresa.IndSitEsp,       // IND_SIT_ESP
-		p.Empresa.IndSitEsp,       // NUM_ORD (reused field placeholder)
 		p.Empresa.NumOrd,          // NUM_ORD
 		p.Empresa.NomeAudi,        // NOME_AUDI
 		dtIni,                     // DT_INI
@@ -212,12 +212,30 @@ func Generate(p ECDParams) string {
 	// ── Bloco 9 ──────────────────────────────────────────────────────────────
 	line("9001", "0")
 
-	for reg, cnt := range counts {
-		line("9900", reg, fmt.Sprint(cnt))
+	// 9900 lista TODOS os registros do arquivo, inclusive os do bloco 9 que
+	// ainda vão ser escritos; a ordem é fixa para o arquivo ser reprodutível.
+	regs := make([]string, 0, len(counts)+3)
+	for reg := range counts {
+		regs = append(regs, reg)
+	}
+	regs = append(regs, "9900", "9990", "9999")
+	sort.Strings(regs)
+	fixos := map[string]int{"9900": len(regs), "9990": 1, "9999": 1}
+	for _, reg := range regs {
+		n, ok := fixos[reg]
+		if !ok {
+			n = counts[reg]
+		}
+		line("9900", reg, fmt.Sprint(n))
 	}
 
-	line("9990", fmt.Sprint(counts["9900"]+4))
-	line("9999", fmt.Sprint(b.Len()))
+	// Bloco 9: 9001 + 9900s + 9990 + 9999.
+	line("9990", fmt.Sprint(counts["9001"]+counts["9900"]+2))
+	total := 0
+	for _, n := range counts {
+		total += n
+	}
+	line("9999", fmt.Sprint(total+1)) // quantidade de LINHAS, contando o próprio 9999
 
 	return b.String()
 }

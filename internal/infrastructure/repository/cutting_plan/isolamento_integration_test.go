@@ -3,6 +3,7 @@
 package cutting_plan
 
 import (
+	"context"
 	"testing"
 
 	"github.com/FelipePn10/panossoerp/internal/domain/cutting_plan/entity"
@@ -62,6 +63,14 @@ func TestPlanoDeCorteIsolaEmpresas(t *testing.T) {
 	}
 	if _, err := repo.AddPart(b.Ctx, &entity.CuttingPlanPart{PlanID: plano.ID, Label: "Intrusa", LengthMM: 50, Quantity: 1}); err == nil {
 		t.Fatal("B pendurou peça no plano da A")
+	}
+	if _, err := repo.AddStockPiece(b.Ctx, &entity.CuttingStockPiece{PlanID: plano.ID, LengthMM: 3000, Quantity: 1}); err == nil {
+		t.Fatal("B pendurou barra no plano da A")
+	}
+	var intrusas int
+	if err := pool.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM cutting_plan_parts WHERE plan_id=$1 AND enterprise_id=$2)
+		+ (SELECT count(*) FROM cutting_stock_pieces WHERE plan_id=$1 AND enterprise_id=$2)`, plano.ID, b.ID).Scan(&intrusas); err != nil || intrusas != 0 {
+		t.Fatalf("ficaram %d linha(s) da B no plano da A (%v)", intrusas, err)
 	}
 	if err := repo.ReplaceOrderCosts(b.Ctx, plano.ID, []*entity.CuttingPlanOrderCost{{OrderRef: "OF-B", DemandMeasure: 1, AllocatedCost: 1}}); err == nil {
 		t.Fatal("B gravou rateio no plano da A")

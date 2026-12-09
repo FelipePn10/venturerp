@@ -344,7 +344,7 @@ func (r *AccountingRepositorySQLC) CreateJournalEntry(ctx context.Context, e *ac
 		EntryType:       e.EntryType,
 	})
 	if err != nil {
-		return nil, naoAchou(fmt.Errorf("creating journal entry: %w", err), "plano ou conta do lançamento não encontrados nesta empresa")
+		return nil, naoAchou(fmt.Errorf("creating journal entry: %w", err), "plano, conta ou centro de custo do lançamento não encontrados nesta empresa")
 	}
 	return journalEntryRowToEntity(row), nil
 }

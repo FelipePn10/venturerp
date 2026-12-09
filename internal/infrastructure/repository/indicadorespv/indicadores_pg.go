@@ -88,7 +88,8 @@ func (r *PG) ChamadosComSLA(ctx context.Context, p dom.Periodo) ([]sla.Chamado, 
 		return nil, err
 	}
 	rows, err := r.pool.Query(ctx, `SELECT c.code, c.call_number, c.customer_code, c.subject, c.priority, c.status, c.opened_at,
-			c.sla_resposta_ate, c.respondido_em, c.sla_solucao_ate, COALESCE(c.attended_at, c.closed_at), COALESCE(c.sla_alerta_pct, 80), c.status = 'CANCELLED'
+			c.sla_resposta_ate, c.respondido_em, c.sla_solucao_ate, COALESCE(c.attended_at, c.closed_at), COALESCE(c.sla_alerta_pct, 80), c.status = 'CANCELLED',
+			c.sla_resposta_risco_em, c.sla_solucao_risco_em, c.sla_horas_uteis, c.sla_pausado_desde, c.sla_horas_pausadas
 		  FROM technical_assistance_calls c
 		 WHERE c.enterprise_code = (SELECT code FROM enterprise WHERE id = $1) AND c.is_active AND c.sla_solucao_ate IS NOT NULL
 		   AND c.opened_at >= $2 AND c.opened_at < $3`, empresa, p.De, p.Ate)
@@ -100,7 +101,8 @@ func (r *PG) ChamadosComSLA(ctx context.Context, p dom.Periodo) ([]sla.Chamado, 
 	for rows.Next() {
 		var c sla.Chamado
 		if err := rows.Scan(&c.CallCode, &c.CallNumber, &c.CustomerCode, &c.Assunto, &c.Prioridade, &c.Status, &c.AbertoEm,
-			&c.RespostaAte, &c.RespondidoEm, &c.SolucaoAte, &c.SolucionadoEm, &c.AlertaPct, &c.Cancelado); err != nil {
+			&c.RespostaAte, &c.RespondidoEm, &c.SolucaoAte, &c.SolucionadoEm, &c.AlertaPct, &c.Cancelado,
+			&c.RespostaRisco, &c.SolucaoRisco, &c.HorasUteis, &c.PausadoDesde, &c.HorasPausadas); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
