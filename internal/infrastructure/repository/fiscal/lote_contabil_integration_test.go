@@ -44,7 +44,8 @@ func TestLoteContabilDaNotaNaoDuplicaComCliquesSimultaneos(t *testing.T) {
 	// termina antes de as outras conseguirem conexão e a corrida some.
 	const n = 12
 	var conns []interface{ Release() }
-	for i := 0; i < n; i++ {
+	// Até o limite do pool: pedir mais trava (no CI o limite é 4).
+	for i := 0; i < min(n, int(pool.Config().MaxConns)); i++ {
 		c, err := pool.Acquire(bg)
 		if err != nil {
 			t.Fatal(err)
