@@ -111,17 +111,20 @@ type PedidoVenda struct {
 type ItemNotaEntrada struct {
 	Seq                              int
 	Codigo, Descricao, NCM, CFOP, UM string
-	CST                              string
-	Quantidade, Unitario, Total      decimal.Decimal
-	BaseICMS, AliqICMS, ICMS         decimal.Decimal
-	AliqIPI, IPI, PIS, COFINS        decimal.Decimal
-	CreditaICMS, CreditaIPI          bool
-	CreditaPIS, CreditaCOFINS        bool
-	PlanoContas, Deposito            string
-	Pedido, LinhaPedido              int64
-	QtdPedido, PrecoPedido           decimal.Decimal
-	QtdEstoque                       decimal.Decimal
-	CustoAquisicao                   decimal.Decimal
+	// CFOPNota é o do fornecedor (5101, a saída dele); CFOP é o de entrada
+	// escriturado (1101). O espelho mostra os dois para bater com o DANFE.
+	CFOPNota                    string
+	CST                         string
+	Quantidade, Unitario, Total decimal.Decimal
+	BaseICMS, AliqICMS, ICMS    decimal.Decimal
+	AliqIPI, IPI, PIS, COFINS   decimal.Decimal
+	CreditaICMS, CreditaIPI     bool
+	CreditaPIS, CreditaCOFINS   bool
+	PlanoContas, Deposito       string
+	Pedido, LinhaPedido         int64
+	QtdPedido, PrecoPedido      decimal.Decimal
+	QtdEstoque                  decimal.Decimal
+	CustoAquisicao              decimal.Decimal
 }
 
 type ParcelaNota struct {

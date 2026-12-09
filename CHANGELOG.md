@@ -6,6 +6,9 @@ pipeline de release.
 
 ## Unreleased
 
+### Correções
+- fix(fiscal): o **espelho da nota de entrada** mostra o CFOP da nota (o do fornecedor, igual ao DANFE, ex.: 5101) ao lado do CFOP de entrada escriturado (ex.: 1101). A escrituração continua com o CFOP de entrada, como exige a EFD.
+
 ## [v1.19.30] — 2026-12-08
 
 - fix: revisão do PR — plano do corte conferido no INSERT e máscara vencida (`f1a75eeb`)
