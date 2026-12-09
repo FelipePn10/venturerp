@@ -6,6 +6,10 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.31] — 2026-12-09
+
+- fix(fiscal): espelho da entrada mostra o CFOP da nota e o de entrada (`70cbff42`)
+
 ### Correções
 - fix(fiscal): o **espelho da nota de entrada** mostra o CFOP da nota (o do fornecedor, igual ao DANFE, ex.: 5101) ao lado do CFOP de entrada escriturado (ex.: 1101). A escrituração continua com o CFOP de entrada, como exige a EFD.
 
