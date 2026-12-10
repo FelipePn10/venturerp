@@ -6,6 +6,10 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.34] — 2026-12-10
+
+- feat(fiscal): reforma tributária de 2027 em NF-e, CT-e e NFS-e (`c28e88b5`)
+
 ## [v1.19.32] — 2026-12-09
 
 - test: aquecimento do pool limitado ao máximo de conexões (`717ccc9d`)
