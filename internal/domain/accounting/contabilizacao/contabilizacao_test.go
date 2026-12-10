@@ -241,3 +241,22 @@ func mustAdiant(t *testing.T) []Lancamento {
 	}
 	return ls
 }
+
+// Venda de 2027 com o IBS/CBS no total cobrado (vNFTot): o cliente paga o
+// tributo e a empresa repassa, como o IPI — Clientes × a recolher, e a
+// receita fica sem eles.
+func TestNotaSaidaComIBSCBSPorFora(t *testing.T) {
+	ls, falta := NotaSaida(Saida{
+		Total: d("1089"), ICMS: d("120"), IBS: d("1"), CBS: d("88"), CMV: d("600"), GeraReceita: true, IBSCBSPorFora: true,
+	}, contasSaida())
+	if len(falta) > 0 {
+		t.Fatal(falta)
+	}
+	s := fecha(t, ls)
+	casos := map[int64]string{clientes: "1089", receita: "-1000", ibsVend: "0", ibsRec: "-1", cbsVend: "0", cbsRec: "-88"}
+	for conta, v := range casos {
+		if !s[conta].Equal(d(v)) {
+			t.Fatalf("conta %d: %s, esperado %s", conta, s[conta], v)
+		}
+	}
+}

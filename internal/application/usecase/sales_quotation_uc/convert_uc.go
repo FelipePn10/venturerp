@@ -121,7 +121,8 @@ func (uc *ConvertUseCase) Execute(ctx context.Context, dto request.ConvertSalesQ
 			}
 			liquido := qi.UnitPrice.Mul(cem.Sub(qi.DiscountPct)).Div(cem)
 			sug, err := uc.Quotes.Tributos.SugerirTributos(ctx, ports.ConsultaTributosVenda{
-				CustomerCode: q.CustomerCode, ItemCode: qi.ItemCode, Quantidade: saldo, ValorUnitario: liquido})
+				CustomerCode: q.CustomerCode, ItemCode: qi.ItemCode, Quantidade: saldo, ValorUnitario: liquido,
+				DataPrevista: primeiraData(qi.DeliveryDate, q.DeliveryDate)})
 			if err != nil {
 				return nil, err
 			}

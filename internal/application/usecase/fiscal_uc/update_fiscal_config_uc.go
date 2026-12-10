@@ -97,6 +97,17 @@ func (uc *UpdateFiscalConfigUseCase) Execute(ctx context.Context, dto request.Up
 		v := strings.TrimSpace(*dto.ObsRetornoIndustrializacao)
 		cfg.ObsRetornoIndustrializacao = &v
 	}
+	if atual != nil {
+		cfg.NFSePadrao = atual.NFSePadrao
+	}
+	if dto.NFSePadrao != nil && strings.TrimSpace(*dto.NFSePadrao) != "" {
+		switch v := strings.ToUpper(strings.TrimSpace(*dto.NFSePadrao)); v {
+		case "NACIONAL", "MUNICIPAL":
+			cfg.NFSePadrao = v
+		default:
+			return nil, errorsuc.NewValidationError("padrão de NFS-e inválido: use NACIONAL ou MUNICIPAL")
+		}
+	}
 	if atual != nil && dto.ObsRetornoSemServico == nil {
 		cfg.ObsRetornoSemServico = atual.ObsRetornoSemServico
 	}

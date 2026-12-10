@@ -1215,6 +1215,24 @@ func (r *FinancialRepositoryPG) GetFiscalDebits(ctx context.Context, competencia
 		Scan(&icms, &ipi, &pis, &cofins, &ibs, &cbs); err != nil {
 		return nil, fmt.Errorf("getting fiscal debits: %w", err)
 	}
+	// IBS/CBS das prestações de serviço emitidas: CT-e (só os transmitidos
+	// pela empresa — os recebidos de transportadoras não têm focus_ref) e
+	// NFS-e autorizados no mês, pelo valor gravado na transmissão.
+	var ibsServ, cbsServ decimal.Decimal
+	if err := r.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(ibs),0), COALESCE(SUM(cbs),0) FROM (
+		    SELECT valor_ibs AS ibs, valor_cbs AS cbs FROM public.fiscal_cte
+		     WHERE enterprise_id = $2 AND status = 'AUTORIZADO' AND focus_ref IS NOT NULL
+		       AND to_char(data_emissao, 'MM/YYYY') = $1
+		    UNION ALL
+		    SELECT valor_ibs, valor_cbs FROM public.nfse
+		     WHERE enterprise_id = $2 AND status = 'AUTORIZADA'
+		       AND to_char(data_emissao, 'MM/YYYY') = $1
+		 ) x`, competencia, empresa).
+		Scan(&ibsServ, &cbsServ); err != nil {
+		return nil, fmt.Errorf("getting IBS/CBS of CT-e and NFS-e: %w", err)
+	}
+	ibs, cbs = ibs.Add(ibsServ), cbs.Add(cbsServ)
 	return map[string]decimal.Decimal{"ICMS": icms, "IPI": ipi, "PIS": pis, "COFINS": cofins, "IBS": ibs, "CBS": cbs}, nil
 }
 

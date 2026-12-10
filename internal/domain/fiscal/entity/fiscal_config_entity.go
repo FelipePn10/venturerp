@@ -18,7 +18,9 @@ type FiscalConfig struct {
 	IEEmpresa    *string
 	// InscricaoMunicipal: do prestador na NFS-e. Mantida na identificação da
 	// empresa (VEMP0100); a gravação da configuração fiscal não mexe nela.
-	InscricaoMunicipal        *string
+	InscricaoMunicipal *string
+	// NFSePadrao: NACIONAL (DPS, com IBS/CBS) ou MUNICIPAL (ABRASF).
+	NFSePadrao                string
 	RegimeTributario          string
 	UFEmpresa                 string
 	IcmsInternoAliquota       decimal.Decimal

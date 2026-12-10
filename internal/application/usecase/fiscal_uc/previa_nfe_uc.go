@@ -146,6 +146,13 @@ func (uc *PreviaNFeUseCase) montar(ctx context.Context, id int64) (*montagemDaPr
 		return nil, err
 	}
 
+	rt, errReforma := resolverReformaDaNota(ctx, uc.Reforma, exit, items, cfg)
+	if errReforma != nil {
+		if _, ok := errorsuc.AsValidation(errReforma); !ok {
+			return nil, errReforma
+		}
+	}
+	exit.ValorIBS, exit.ValorCBS = tributosPorForaDaNota(rt, exit, items, cfg)
 	plano, err := resolverPlanoDaNota(ctx, exit, items, uc.Customers, uc.Orders)
 	if err != nil {
 		return nil, err
@@ -155,12 +162,6 @@ func (uc *PreviaNFeUseCase) montar(ctx context.Context, id int64) (*montagemDaPr
 		return nil, err
 	}
 	plano = planoDoTipoNota(plano, efeitosTipo)
-	rt, errReforma := resolverReformaDaNota(ctx, uc.Reforma, exit, items, cfg)
-	if errReforma != nil {
-		if _, ok := errorsuc.AsValidation(errReforma); !ok {
-			return nil, errReforma
-		}
-	}
 	payload, retrato := montarPayloadNFe(exit, items, cfg, plano, rt)
 	if fonte, ok := uc.Series.(SeriesPorLinha); ok && uc.Series != nil {
 		if err := anexarSeries(ctx, fonte, exit.ID, items, &payload); err != nil {
@@ -328,6 +329,7 @@ func (uc *PreviaNFeUseCase) Execute(ctx context.Context, id int64) (*response.Pr
 		})
 	}
 	out.Pendencias = append(out.Pendencias, avisoPISCOFINSExtintos(exit, items)...)
+	out.Pendencias = append(out.Pendencias, avisoSimples2027(exit, cfg)...)
 	// SUFRAMA vencida ou com dígito errado: não vai para a nota (a SEFAZ recusaria).
 	if exit.CustomerCode != nil && uc.Customers != nil && (exit.SuframaDestinatario == nil || *exit.SuframaDestinatario == "") {
 		if c, err := uc.Customers.GetCustomerByCode(ctx, *exit.CustomerCode); err == nil && c != nil && c.SuframaCode != nil &&

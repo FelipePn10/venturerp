@@ -120,16 +120,20 @@ type FiscalExit struct {
 	ValorProdutos    decimal.Decimal
 	ValorFrete       decimal.Decimal
 	ValorSeguro      decimal.Decimal
-	ValorDesconto    decimal.Decimal
-	ValorIPI         decimal.Decimal
-	ValorICMS        decimal.Decimal
-	ValorPIS         decimal.Decimal
-	ValorCOFINS      decimal.Decimal
-	BaseICMSST       decimal.Decimal
-	ValorICMSST      decimal.Decimal
-	ValorTotal       decimal.Decimal
-	SalesOrderCode   *int64
-	SourceType       *string
+	// ValorIBS e ValorCBS destacados (o retrato gravado na transmissão). A
+	// partir de 2027 são cobrados POR FORA do vNF; em 2026 são informativos
+	// e não mudam o total. Ver ValorCobrado.
+	ValorIBS, ValorCBS decimal.Decimal
+	ValorDesconto      decimal.Decimal
+	ValorIPI           decimal.Decimal
+	ValorICMS          decimal.Decimal
+	ValorPIS           decimal.Decimal
+	ValorCOFINS        decimal.Decimal
+	BaseICMSST         decimal.Decimal
+	ValorICMSST        decimal.Decimal
+	ValorTotal         decimal.Decimal
+	SalesOrderCode     *int64
+	SourceType         *string
 	// CustomerMaterialRemittanceID liga a nota à remessa de beneficiamento que a
 	// originou (migração 000374). É o que permite RETOMAR um rascunho quando o
 	// faturamento falha no meio, em vez de criar outra nota ao repetir.

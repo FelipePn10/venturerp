@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
@@ -18,6 +20,8 @@ import (
 	customerentity "github.com/FelipePn10/panossoerp/internal/domain/customer/entity"
 	financialentity "github.com/FelipePn10/panossoerp/internal/domain/financial/entity"
 	fiscalentity "github.com/FelipePn10/panossoerp/internal/domain/fiscal/entity"
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
+	fiscalrepo "github.com/FelipePn10/panossoerp/internal/domain/fiscal/repository"
 	"github.com/FelipePn10/panossoerp/internal/domain/nfse/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/nfse/repository"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/focusnfe"
@@ -77,6 +81,20 @@ func (uc *CreateNFSeUseCase) Execute(ctx context.Context, dto request.CreateNFSe
 	if err := conferirAliquotaEDeducoes(dto.AliquotaISS, dto.ValorServicos, dto.ValorDeducoes); err != nil {
 		return nil, err
 	}
+	codigos := []struct {
+		campo   string
+		valor   **string
+		digitos int
+	}{
+		{"código de tributação nacional", &dto.CodigoTributacaoNacional, 6}, {"código NBS", &dto.CodigoNBS, 9},
+		{"CST do IBS/CBS", &dto.IBSCBSCST, 3}, {"cClassTrib do IBS/CBS", &dto.IBSCBSClassTrib, 6},
+		{"indicador da operação (cIndOp)", &dto.IBSCBSIndicadorOperacao, 6},
+	}
+	for _, c := range codigos {
+		if err := soDigitosObrigatorios(c.campo, c.valor, c.digitos); err != nil {
+			return nil, err
+		}
+	}
 
 	dataEmissao, err := time.Parse("2006-01-02", dto.DataEmissao)
 	if err != nil {
@@ -132,6 +150,12 @@ func (uc *CreateNFSeUseCase) Execute(ctx context.Context, dto request.CreateNFSe
 		TomadorCEP:                dto.TomadorCEP,
 		ItemListaServico:          dto.ItemListaServico,
 		CodigoTributarioMunicipio: dto.CodigoTributarioMunicipio,
+		CodigoTributacaoNacional:  dto.CodigoTributacaoNacional,
+		CodigoNBS:                 dto.CodigoNBS,
+		IBSCBSCST:                 dto.IBSCBSCST,
+		IBSCBSClassTrib:           dto.IBSCBSClassTrib,
+		IBSCBSIndicadorOperacao:   dto.IBSCBSIndicadorOperacao,
+		ConsumidorFinal:           dto.ConsumidorFinal,
 		Discriminacao:             dto.Discriminacao,
 		CodigoMunicipio:           dto.CodigoMunicipio,
 		ValorServicos:             dto.ValorServicos,
@@ -160,6 +184,49 @@ type AuthorizeNFSeUseCase struct {
 	Auth   ports.AuthService
 	// Titulos gera o título a receber da nota com cliente. Opcional.
 	Titulos TitulosDaNFSe
+	// Reforma: alíquotas, modo e cobrança do IBS/CBS da empresa. Sem ele vale
+	// a lei com tributação integral e cobrança por fora.
+	Reforma fiscalrepo.ReformaTributariaRepository
+	// IBPT: alíquotas aproximadas de tributos do serviço (Lei 12.741/2012),
+	// pela NBS ou pelo item da lista. Sem ele (ou sem a linha), vai o ISS.
+	IBPT fiscal_uc.LeitorIBPT
+}
+
+// gravadorIBSCBS: o repositório que guarda o IBS/CBS calculado da NFS-e.
+type gravadorIBSCBS interface {
+	GravarIBSCBS(ctx context.Context, id int64, ibs, cbs decimal.Decimal) error
+}
+
+// gravarIBSCBS calcula e grava, antes da transmissão, o IBS/CBS da prestação
+// (base = serviço − ISS, art. 12): é o débito da apuração de 2027 em diante e
+// o que o título cobra por fora.
+func (uc *AuthorizeNFSeUseCase) gravarIBSCBS(ctx context.Context, n *entity.NFSe, cfg *fiscalentity.FiscalConfig) error {
+	g, ok := uc.Repo.(gravadorIBSCBS)
+	if !ok {
+		return nil
+	}
+	est, err := fiscal_uc.EstimarIBSCBSDoServico(ctx, uc.Reforma, simplesNaNFSe(n, cfg), n.DataEmissao,
+		reforma.ComposicaoBase{Produto: n.ValorServicos, ISS: n.ValorISS}, deref(n.IBSCBSClassTrib))
+	if err != nil {
+		return err
+	}
+	return g.GravarIBSCBS(ctx, n.ID, est.IBS, est.CBS)
+}
+
+// somaIBSCBSNoTitulo: de 2027 em diante, na cobrança por fora (padrão), o
+// tomador paga o serviço mais o IBS/CBS.
+func (uc *AuthorizeNFSeUseCase) somaIBSCBSNoTitulo(ctx context.Context, n *entity.NFSe) (bool, error) {
+	if !reforma.SomaNoTotalDoItem(n.DataEmissao) {
+		return false, nil
+	}
+	if uc.Reforma == nil {
+		return true, nil
+	}
+	p, err := uc.Reforma.Parametros(ctx)
+	if err != nil {
+		return false, err
+	}
+	return p.Cobranca != reforma.CobrancaEmbutida, nil
 }
 
 func (uc *AuthorizeNFSeUseCase) Execute(ctx context.Context, id int64) (*response.NFSeResponse, error) {
@@ -217,9 +284,28 @@ func (uc *AuthorizeNFSeUseCase) Execute(ctx context.Context, id int64) (*respons
 		}
 	}
 
-	ref := fmt.Sprintf("nfse%d%d", id, time.Now().UnixNano()%1000000)
+	nacional := cfg.NFSePadrao != "MUNICIPAL"
+	var dps focusnfe.NFSeNacional
+	if nacional {
+		if dps, err = dpsDaNFSe(n, cfg); err != nil {
+			return nil, err
+		}
+		if dps.TributosAproximados != nil {
+			if dps.TributosAproximados, err = uc.tributosAproximados(ctx, n, cfg); err != nil {
+				return nil, err
+			}
+		}
+	}
+	prefixo := "nfse"
+	if nacional {
+		prefixo = focusnfe.PrefixoRefNFSeNacional
+	}
+	ref := fmt.Sprintf("%s%d%d", prefixo, id, time.Now().UnixNano()%1000000)
 	if len(ref) > 50 {
 		ref = ref[:50]
+	}
+	if err := uc.gravarIBSCBS(ctx, n, cfg); err != nil {
+		return nil, err
 	}
 	// A referência fica gravada ANTES de chamar a Focus: com ela a próxima
 	// tentativa consulta em vez de emitir outra nota.
@@ -227,7 +313,12 @@ func (uc *AuthorizeNFSeUseCase) Execute(ctx context.Context, id int64) (*respons
 		return nil, err
 	}
 
-	resp, err := cli.EmitirNFSe(ctx, ref, payloadDaNFSe(n, cfg))
+	var resp *focusnfe.NFSeResponse
+	if nacional {
+		resp, err = cli.EmitirNFSeNacional(ctx, ref, dps)
+	} else {
+		resp, err = cli.EmitirNFSe(ctx, ref, payloadDaNFSe(n, cfg))
+	}
 	if err != nil {
 		if !recusaDefinitiva(err) {
 			// Sem resposta final (prefeitura lenta, rede): a nota fica em
@@ -272,7 +363,15 @@ func (uc *AuthorizeNFSeUseCase) concluir(ctx context.Context, cli *focusnfe.Clie
 	// está autorizada na prefeitura e não pode ser transmitida de novo.
 	if uc.Titulos != nil && authorized.CustomerCode != nil {
 		userID, _ := uc.Auth.UserID(ctx)
-		if _, err := uc.Titulos.GerarTituloDaNFSe(ctx, id, tituloDaNFSe(authorized, userID, time.Now())); err != nil {
+		somar, err := uc.somaIBSCBSNoTitulo(ctx, authorized)
+		// Só a DPS nacional leva o grupo IBS/CBS: no padrão municipal (ABRASF)
+		// o documento não o mostra e o cliente não é cobrado dele — o valor
+		// fica gravado para a apuração, porque o tributo é devido.
+		somar = somar && focusnfe.RefNFSeNacional(ref)
+		if err == nil {
+			_, err = uc.Titulos.GerarTituloDaNFSe(ctx, id, tituloDaNFSe(authorized, userID, time.Now(), somar))
+		}
+		if err != nil {
 			slog.Error("NFS-e autorizada sem título a receber", "documento", id, "erro", err)
 			return nil, errorsuc.NewValidationError(fmt.Sprintf(
 				"a NFS-e %s foi autorizada, mas o título a receber não foi gerado: lance-o no contas a receber (%v)",
@@ -555,4 +654,149 @@ func payloadDaNFSe(n *entity.NFSe, cfg *fiscalentity.FiscalConfig) focusnfe.NFSe
 		}
 	}
 	return payload
+}
+
+// soDigitosObrigatorios limpa o código (pontos, traços) e confere o tamanho;
+// vazio vira nil.
+func soDigitosObrigatorios(campo string, v **string, digitos int) error {
+	if *v == nil {
+		return nil
+	}
+	limpo := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, **v)
+	if limpo == "" {
+		*v = nil
+		return nil
+	}
+	if len(limpo) != digitos {
+		return errorsuc.NewValidationError(fmt.Sprintf("%s deve ter %d dígitos", campo, digitos))
+	}
+	*v = &limpo
+	return nil
+}
+
+// Padrões do grupo IBS/CBS da DPS quando a nota não traz os seus: tributação
+// integral (CST 000, cClassTrib 000001) e "demais serviços, em operações
+// onerosas" (cIndOp 100301, Anexo VII da NT 004 SE/CGNFS-e).
+const (
+	cstIBSCBSPadrao         = "000"
+	classTribIBSCBSPadrao   = "000001"
+	indicadorOperacaoPadrao = "100301"
+)
+
+// codigoTributacaoNacional: o informado, senão o item da LC 116 com o
+// desdobramento 01 ("14.01" → "140101").
+func codigoTributacaoNacional(n *entity.NFSe) (string, error) {
+	if n.CodigoTributacaoNacional != nil && *n.CodigoTributacaoNacional != "" {
+		return *n.CodigoTributacaoNacional, nil
+	}
+	partes := strings.Split(strings.TrimSpace(n.ItemListaServico), ".")
+	if len(partes) == 2 {
+		item, e1 := strconv.Atoi(partes[0])
+		sub, e2 := strconv.Atoi(partes[1])
+		if e1 == nil && e2 == nil && item > 0 && item < 100 && sub > 0 && sub < 100 {
+			return fmt.Sprintf("%02d%02d01", item, sub), nil
+		}
+	}
+	return "", errorsuc.NewValidationError(fmt.Sprintf("informe o código de tributação nacional (6 dígitos) da NFS-e: o item %q da lista de serviços não permite deduzi-lo", n.ItemListaServico))
+}
+
+// dpsDaNFSe monta a DPS da NFS-e Nacional. O Simples Nacional não leva o
+// grupo IBS/CBS do regime regular.
+func dpsDaNFSe(n *entity.NFSe, cfg *fiscalentity.FiscalConfig) (focusnfe.NFSeNacional, error) {
+	cTrib, err := codigoTributacaoNacional(n)
+	if err != nil {
+		return focusnfe.NFSeNacional{}, err
+	}
+	serie := "1"
+	if n.SerieRPS != nil && strings.TrimSpace(*n.SerieRPS) != "" {
+		serie = strings.TrimSpace(*n.SerieRPS)
+	}
+	// O número da DPS é único por prestador e série: sem o RPS digitado, o id.
+	numero := n.ID
+	if n.NumeroRPS != nil && *n.NumeroRPS > 0 {
+		numero = *n.NumeroRPS
+	}
+	simples := simplesNaNFSe(n, cfg)
+	d := focusnfe.NFSeNacional{
+		DataEmissao: dataHoraBrasilia(n.DataEmissao), DataCompetencia: n.DataEmissao.Format("2006-01-02"),
+		Serie: serie, Numero: numero, MunicipioEmissora: cfg.CodigoMunicipio,
+		PrestadorCNPJ: cfg.CnpjEmpresa, PrestadorIM: deref(cfg.InscricaoMunicipal), OpcaoSimples: 1,
+		TomadorNome: deref(n.TomadorRazaoSocial), TomadorEmail: deref(n.TomadorEmail),
+		TomadorLogradouro: deref(n.TomadorLogradouro), TomadorNumero: deref(n.TomadorNumero),
+		TomadorComplemento: deref(n.TomadorComplemento), TomadorBairro: deref(n.TomadorBairro),
+		TomadorCodigoMunicipio: deref(n.TomadorCodigoMunicipio), TomadorCEP: deref(n.TomadorCEP),
+		MunicipioPrestacao: n.CodigoMunicipio, CodigoTributacao: cTrib, CodigoNBS: deref(n.CodigoNBS),
+		Descricao: n.Discriminacao, ValorServico: n.ValorServicos.InexactFloat64(), ValorDeducao: n.ValorDeducoes.InexactFloat64(),
+		ISSRetido: n.IssRetido, AliquotaISS: n.AliquotaISS.Mul(decimal.NewFromInt(100)).Round(2).InexactFloat64(),
+	}
+	if doc := deref(n.TomadorCnpjCpf); len(doc) > 11 {
+		d.TomadorCNPJ = doc
+	} else {
+		d.TomadorCPF = doc
+	}
+	if simples {
+		d.OpcaoSimples = 3
+		return d, nil
+	}
+	// Valor aproximado dos tributos: o ISS da própria nota no municipal. Sem
+	// tabela IBPT de serviços (NBS) o federal e o estadual vão zerados — o
+	// ambiente nacional recusa o "não informar" para quem não é do Simples.
+	d.TributosAproximados = &focusnfe.NFSeTributosAproximados{Municipal: n.ValorISS.Round(2).InexactFloat64()}
+	// O ambiente nacional recusa a DPS com IBS/CBS sem o item da NBS
+	// (visto na homologação de 10/12/2026).
+	if deref(n.CodigoNBS) == "" {
+		return focusnfe.NFSeNacional{}, errorsuc.NewValidationError("informe o código NBS do serviço (9 dígitos): a NFS-e Nacional com IBS/CBS exige o item da NBS correlacionado ao item da lista de serviços (Anexo VIII da NFS-e Nacional)")
+	}
+	ou := func(p *string, padrao string) string {
+		if p != nil && *p != "" {
+			return *p
+		}
+		return padrao
+	}
+	d.IBSCBS = &focusnfe.NFSeNacionalIBSCBS{
+		CST: ou(n.IBSCBSCST, cstIBSCBSPadrao), ClassTrib: ou(n.IBSCBSClassTrib, classTribIBSCBSPadrao),
+		IndicadorOperacao: ou(n.IBSCBSIndicadorOperacao, indicadorOperacaoPadrao), ConsumidorFinal: n.ConsumidorFinal,
+	}
+	return d, nil
+}
+
+// simplesNaNFSe: prestador do Simples Nacional (sem IBS/CBS do regime regular).
+func simplesNaNFSe(n *entity.NFSe, cfg *fiscalentity.FiscalConfig) bool {
+	return n.OptanteSimples || strings.Contains(strings.ToLower(cfg.RegimeTributario), "simples") || strings.TrimSpace(cfg.RegimeTributario) == "1"
+}
+
+// tributosAproximados (totTrib da DPS, Lei 12.741/2012): pela IBPT do serviço
+// — linha da NBS, senão do item da lista (14.05 → 1405) — na UF da empresa.
+// Sem a tabela, o ISS da própria nota no municipal.
+func (uc *AuthorizeNFSeUseCase) tributosAproximados(ctx context.Context, n *entity.NFSe, cfg *fiscalentity.FiscalConfig) (*focusnfe.NFSeTributosAproximados, error) {
+	padrao := &focusnfe.NFSeTributosAproximados{Municipal: n.ValorISS.Round(2).InexactFloat64()}
+	if uc.IBPT == nil {
+		return padrao, nil
+	}
+	hoje := time.Now()
+	for _, codigo := range []string{deref(n.CodigoNBS), strings.ReplaceAll(n.ItemListaServico, ".", "")} {
+		if codigo == "" {
+			continue
+		}
+		r, err := uc.IBPT.GetByNCM(ctx, codigo, strings.ToUpper(strings.TrimSpace(cfg.UFEmpresa)))
+		if err != nil {
+			if errorsuc.EhNaoEncontrado(err) {
+				continue
+			}
+			return nil, fmt.Errorf("lendo a IBPT do serviço %s: %w", codigo, err)
+		}
+		if r == nil || (r.VigenciaFim != nil && r.VigenciaFim.Before(time.Date(hoje.Year(), hoje.Month(), hoje.Day(), 0, 0, 0, 0, r.VigenciaFim.Location()))) {
+			continue
+		}
+		pct := func(p float64) float64 {
+			return n.ValorServicos.Mul(decimal.NewFromFloat(p)).Div(decimal.NewFromInt(100)).Round(2).InexactFloat64()
+		}
+		return &focusnfe.NFSeTributosAproximados{Federal: pct(r.NacionalFederal), Estadual: pct(r.Estadual), Municipal: pct(r.Municipal)}, nil
+	}
+	return padrao, nil
 }

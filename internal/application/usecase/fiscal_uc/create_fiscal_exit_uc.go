@@ -17,6 +17,7 @@ import (
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/engine"
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/entity"
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/repository"
 
 	customerrepo "github.com/FelipePn10/panossoerp/internal/domain/customer/repository"
@@ -48,6 +49,9 @@ type CreateFiscalExitUseCase struct {
 	// Transportadoras monta o grupo transporta da NF-e com os dados da
 	// transportadora escolhida (ou a preferencial do cliente). Opcional.
 	Transportadoras ResolvedorTransportador
+	// Reforma: com a cobrança EMBUTIDO (2027 em diante), a nota do pedido
+	// tira o IBS/CBS do preço negociado. Opcional: sem ele o preço fica.
+	Reforma repository.ReformaTributariaRepository
 }
 
 // ResolvedorTransportador lê os dados fiscais de uma transportadora da empresa.
@@ -159,14 +163,23 @@ func (uc *CreateFiscalExitUseCase) Execute(ctx context.Context, dto request.Crea
 	if dto.FinalidadeCompra != nil {
 		op.Finalidade = *dto.FinalidadeCompra
 	}
+	// A data decide a lei aplicável (PIS/COFINS e IPI só até 31/12/2026). A
+	// validação com mensagem fica mais abaixo, onde a data é gravada.
+	if d, msg := datetime.Obrigatoria("data de emissão", dto.DataEmissao); msg == "" {
+		op.DataFatoGerador = d
+	}
 	for _, it := range dto.Itens {
 		op.Itens = append(op.Itens, LinhaTributavel{
 			ItemCode: it.ItemCode, Ncm: it.Ncm, Quantidade: it.Quantity, ValorUnitario: it.UnitPrice,
 			Origem: it.OrigemMercadoria, MvaPct: it.MvaPct, AliqInternaDestinoST: it.AliqInternaDestinoST, RedBaseSTPct: it.RedBaseSTPct,
 		})
 	}
-	trib, err := (&Tributador{Repo: uc.Repo, Parametros: uc.Parametros, Cadastro: uc.Cadastro}).Calcular(ctx, op)
+	tributador := &Tributador{Repo: uc.Repo, Parametros: uc.Parametros, Cadastro: uc.Cadastro}
+	trib, err := tributador.Calcular(ctx, op)
 	if err != nil {
+		return nil, err
+	}
+	if trib, err = uc.tirarIBSCBSDoPreco(ctx, &dto, &op, trib, tributador); err != nil {
 		return nil, err
 	}
 	destTipo, regras, taxResult := trib.DestinoTipo, trib.Regras, trib.Resultado
@@ -447,4 +460,71 @@ func carrierDaFoto(id *int64, t *entity.Transportador) *int64 {
 		return nil
 	}
 	return id
+}
+
+// tirarIBSCBSDoPreco: cobrança EMBUTIDO, linha vinda de pedido de venda
+// (faturamento do pedido, da carga — inclusive com vários pedidos — ou do
+// romaneio), 2027 em diante — o
+// preço negociado já contém o IBS/CBS. Como a NF-e soma o tributo ao valor do
+// produto (vItem = vProd + IBS + CBS), o valor do produto passa a ser o preço
+// menos o tributo, e o cliente paga o negociado (diferença de centavos de
+// arredondamento). Fora desse caso nada muda.
+func (uc *CreateFiscalExitUseCase) tirarIBSCBSDoPreco(ctx context.Context, dto *request.CreateFiscalExitDTO, op *OperacaoTributavel,
+	trib *TributacaoCalculada, tributador *Tributador) (*TributacaoCalculada, error) {
+	doPedido := func(i int) bool { return dto.SalesOrderCode != nil || dto.Itens[i].SalesOrderItemCode != nil }
+	algum := false
+	for i := range dto.Itens {
+		algum = algum || doPedido(i)
+	}
+	if uc.Reforma == nil || !algum || !reforma.SomaNoTotalDoItem(op.DataFatoGerador) {
+		return trib, nil
+	}
+	produtos := decimal.Zero
+	for _, it := range dto.Itens {
+		produtos = produtos.Add(it.Quantity.Mul(it.UnitPrice).Round(2))
+	}
+	linhas := make([]linhaEstimativa, len(dto.Itens))
+	for i, it := range dto.Itens {
+		prod := it.Quantity.Mul(it.UnitPrice).Round(2)
+		base := composicaoDoResultado(prod, rateio(prod, produtos, dto.ValorFrete), rateio(prod, produtos, dto.ValorDesconto), trib.Resultado.Itens[i])
+		// O seguro também é base (art. 12), como na transmissão.
+		base.Seguro = rateio(prod, produtos, dto.ValorSeguro)
+		linhas[i] = linhaEstimativa{ItemCode: it.ItemCode, NCM: engine.NormalizarNCM(derefStr(it.Ncm)), CFOP: it.Cfop, Base: base}
+	}
+	est, err := estimarReforma(ctx, uc.Reforma, trib.Regime == engine.RegimeSimples, op.DataFatoGerador, linhas)
+	if err != nil || !est.Embutida() {
+		// Erro de classificação aparece na prévia e na transmissão, com a
+		// linha; aqui o preço só não é ajustado.
+		if _, ok := errorsuc.AsValidation(err); ok {
+			return trib, nil
+		}
+		return trib, err
+	}
+	total := ajustarPrecosEmbutidos(dto.Itens, est.Grupos, doPedido)
+	for i := range dto.Itens {
+		op.Itens[i].ValorUnitario = dto.Itens[i].UnitPrice
+	}
+	dto.ValorProdutos = total
+	return tributador.Calcular(ctx, *op)
+}
+
+// ajustarPrecosEmbutidos tira o IBS/CBS do preço das linhas vindas de pedido
+// (vProd = P × P / (P + T)) e devolve o total dos produtos. Linha avulsa fica
+// com o preço digitado.
+func ajustarPrecosEmbutidos(itens []request.CreateFiscalExitItemDTO, grupos []reforma.Grupo, doPedido func(int) bool) decimal.Decimal {
+	total := decimal.Zero
+	for i := range itens {
+		it := &itens[i]
+		preco := it.Quantity.Mul(it.UnitPrice).Round(2)
+		if !doPedido(i) || i >= len(grupos) || !it.Quantity.IsPositive() {
+			total = total.Add(preco)
+			continue
+		}
+		g := grupos[i]
+		vProd := reforma.ValorSemTributoEmbutido(preco, g.IBS.Add(g.CBS.Valor)).Round(2)
+		it.UnitPrice = vProd.Div(it.Quantity).Round(6)
+		it.TotalPrice = vProd
+		total = total.Add(vProd)
+	}
+	return total
 }

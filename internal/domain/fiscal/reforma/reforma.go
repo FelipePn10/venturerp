@@ -3,9 +3,10 @@
 //
 // As alíquotas vêm do cadastro da empresa (por ano) e, na falta dele, da lei:
 // 2026 tem CBS 0,9% e IBS estadual 0,1% (arts. 343 e 346); 2027 e 2028 têm IBS
-// estadual 0,05% e municipal 0,05% (art. 344). A CBS de 2027 em diante é a
-// alíquota de referência fixada pela União menos 0,1 ponto (art. 347) — não é
-// número da lei, então só existe se a empresa cadastrar.
+// estadual 0,05% e municipal 0,05% (art. 344). A CBS de 2027 e 2028 é a
+// alíquota de referência fixada pelo Senado menos 0,1 ponto (art. 347): a de
+// 2027 foi fixada em 10,5% (aprovada em 09/12/2026), então vale 10,4%. A de
+// 2028 ainda não existe — só se a empresa cadastrar.
 //
 // O tratamento do item (CST, cClassTrib, redução) vem da tabela oficial de
 // classificação tributária: CST sem exigência de tributo (isenção, imunidade,
@@ -33,15 +34,36 @@ const (
 	FonteEmpresa = "EMPRESA"
 )
 
-// AliquotasDaLei devolve o que a LC 214/2025 fixa para o ano. A CBS volta nil
-// quando a lei não traz o número (2027 em diante), e ok é falso fora da
-// transição coberta (2026 a 2028).
+// CBSReferencia2027 é a alíquota de referência da CBS de 2027 fixada pelo
+// Senado (art. 353; aprovada em 09/12/2026). A cobrada é ela menos 0,1 ponto.
+var CBSReferencia2027 = decimal.RequireFromString("10.5")
+
+// FundamentoLei descreve de onde vêm as alíquotas que o sistema assume sem
+// cadastro da empresa.
+func FundamentoLei(ano int) string {
+	switch ano {
+	case 2026:
+		return "LC 214/2025, arts. 343 e 346"
+	case 2027:
+		return "LC 214/2025, arts. 344 e 347; CBS de referência de 10,5% fixada pelo Senado (09/12/2026) menos 0,1 ponto"
+	case 2028:
+		return "LC 214/2025, art. 344"
+	}
+	return ""
+}
+
+// AliquotasDaLei devolve o que a LC 214/2025 (e a resolução do Senado de 2027)
+// fixa para o ano. A CBS volta nil quando ainda não há número publicado
+// (2028), e ok é falso fora da transição coberta (2026 a 2028).
 func AliquotasDaLei(ano int) (ibsUF, ibsMun decimal.Decimal, cbs *decimal.Decimal, ok bool) {
 	switch {
 	case ano == 2026:
 		c := decimal.RequireFromString("0.9")
 		return decimal.RequireFromString("0.1"), decimal.Zero, &c, true
-	case ano == 2027 || ano == 2028:
+	case ano == 2027:
+		c := CBSReferencia2027.Sub(decimal.RequireFromString("0.1"))
+		return decimal.RequireFromString("0.05"), decimal.RequireFromString("0.05"), &c, true
+	case ano == 2028:
 		return decimal.RequireFromString("0.05"), decimal.RequireFromString("0.05"), nil, true
 	}
 	return decimal.Zero, decimal.Zero, nil, false
@@ -130,21 +152,44 @@ type Grupo struct {
 	FonteAliquotas     string
 }
 
-// Calcular monta o grupo do item. A base é o valor da operação (item + frete +
-// seguro + outras − desconto incondicional) sem o ICMS, o PIS e a COFINS, que
-// não a integram de 2026 a 2032 (art. 12, § 2º, V); o IPI já fica de fora do
-// valor do item.
-func Calcular(a Aliquotas, c Classificacao, valorOperacao, icms, pis, cofins decimal.Decimal) Grupo {
+// ComposicaoBase são os valores do item que formam a base do IBS/CBS.
+//
+// A base é o valor da operação (LC 214/2025, art. 12): produto, frete,
+// seguro, outras despesas e imposto de importação, menos o desconto
+// incondicional (§ 2º, III). De 2026 a 2032 o ICMS, o ISS, o PIS e a COFINS
+// incidentes na operação não a integram (§ 2º, V) — inclusive o ICMS da
+// partilha (DIFAL) e o FCP. O IPI fica de fora (§ 2º, II), e o ICMS-ST também,
+// porque não compõe o valor do produto. É a composição da antiga regra de
+// validação UB16-10 da NT 2025.002 (vProd + vServ + vFrete + vSeg + vOutro +
+// vII − vDesc − vPIS − vCOFINS − vICMS − vICMSUFDest − vFCP − vFCPUFDest −
+// vICMSMono − vISSQN).
+//
+// ICMS é o DESTACADO (vICMS da nota): no CST 51 é o da operação menos o
+// diferido.
+type ComposicaoBase struct {
+	Produto, Frete, Seguro, Outras, ImpostoImportacao, Desconto decimal.Decimal
+	ICMS, ICMSUFDest, FCP, FCPUFDest, ISS                       decimal.Decimal
+	PIS, COFINS                                                 decimal.Decimal
+}
+
+// Base devolve a base do IBS/CBS, nunca negativa, em centavos.
+func (c ComposicaoBase) Base() decimal.Decimal {
+	b := c.Produto.Add(c.Frete).Add(c.Seguro).Add(c.Outras).Add(c.ImpostoImportacao).Sub(c.Desconto).
+		Sub(c.ICMS).Sub(c.ICMSUFDest).Sub(c.FCP).Sub(c.FCPUFDest).Sub(c.ISS).Sub(c.PIS).Sub(c.COFINS)
+	if b.IsNegative() {
+		return decimal.Zero
+	}
+	return b.Round(2)
+}
+
+// Calcular monta o grupo do item sobre a composição da base.
+func Calcular(a Aliquotas, c Classificacao, comp ComposicaoBase) Grupo {
 	g := Grupo{CST: c.CST, ClassTrib: c.ClassTrib, FonteAliquotas: a.Fonte}
 	if !c.ExigeTributacao {
 		return g
 	}
-	base := valorOperacao.Sub(icms).Sub(pis).Sub(cofins)
-	if base.IsNegative() {
-		base = decimal.Zero
-	}
 	g.ComValores = true
-	g.Base = base.Round(2)
+	g.Base = comp.Base()
 	g.ComReducao = c.PercReducaoIBS.IsPositive() || c.PercReducaoCBS.IsPositive()
 	g.IBSUF = tributo(g.Base, a.IBSUF, c.PercReducaoIBS)
 	g.IBSMun = tributo(g.Base, a.IBSMun, c.PercReducaoIBS)

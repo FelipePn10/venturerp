@@ -272,6 +272,7 @@ func toFiscalConfigResponse(c *entity.FiscalConfig) *response.FiscalConfigRespon
 		CBenefDiferimento:          c.CBenefDiferimento,
 		ObsRetornoIndustrializacao: c.ObsRetornoIndustrializacao,
 		ObsRetornoSemServico:       c.ObsRetornoSemServico,
+		NFSePadrao:                 c.NFSePadrao,
 		CBenefSuspensao:            c.CBenefSuspensao,
 		FocusNfeConfigured:         c.FocusNfeToken != nil && strings.TrimSpace(*c.FocusNfeToken) != "",
 		FocusNfeAmbiente:           c.FocusNfeAmbiente,
@@ -369,17 +370,18 @@ func toNcmTaxTableResponse(n *entity.NcmTaxTable) *response.NcmTaxTableResponse 
 		return nil
 	}
 	return &response.NcmTaxTableResponse{
-		ID:          n.ID,
-		Ncm:         n.Ncm,
-		AliqIPI:     n.AliqIPI.InexactFloat64(),
-		AliqPis:     n.AliqPis.InexactFloat64(),
-		AliqCofins:  n.AliqCofins.InexactFloat64(),
-		CstPis:      n.CstPis,
-		CstCofins:   n.CstCofins,
-		CstIPI:      n.CstIPI,
-		Description: n.Description,
-		IsActive:    n.IsActive,
-		CreatedAt:   n.CreatedAt,
+		ID:            n.ID,
+		Ncm:           n.Ncm,
+		AliqIPI:       n.AliqIPI.InexactFloat64(),
+		AliqPis:       n.AliqPis.InexactFloat64(),
+		AliqCofins:    n.AliqCofins.InexactFloat64(),
+		CstPis:        n.CstPis,
+		CstCofins:     n.CstCofins,
+		CstIPI:        n.CstIPI,
+		Description:   n.Description,
+		IPIMantidoZFM: n.IPIMantidoZFM,
+		IsActive:      n.IsActive,
+		CreatedAt:     n.CreatedAt,
 	}
 }
 

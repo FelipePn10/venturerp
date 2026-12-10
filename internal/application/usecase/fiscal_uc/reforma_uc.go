@@ -188,7 +188,7 @@ func (uc *ReformaTributariaUseCase) ListarAliquotas(ctx context.Context) ([]Aliq
 		ibsUF, ibsMun, cbs, ok := reforma.AliquotasDaLei(ano)
 		if ok {
 			linha.IBSUF, linha.IBSMun = f(ibsUF), f(ibsMun)
-			linha.Fundamento = "LC 214/2025, arts. 343, 344 e 346"
+			linha.Fundamento = reforma.FundamentoLei(ano)
 			if cbs != nil {
 				linha.CBS, linha.Fonte = f(*cbs), reforma.FonteLei
 			} else {
@@ -299,14 +299,19 @@ func (uc *ReformaTributariaUseCase) DefinirClassTribDaLinha(ctx context.Context,
 // ─── modo de convivência ──────────────────────────────────────────────────────
 
 type ModoReformaResponse struct {
-	Modo      string  `json:"modo"`
+	Modo string `json:"modo"`
+	// Cobranca: POR_FORA (preço = valor do produto; o cliente paga + IBS/CBS)
+	// ou EMBUTIDO (preço já com IBS/CBS). Vale a partir de 2027.
+	Cobranca  string  `json:"cobranca"`
 	Motivo    *string `json:"motivo,omitempty"`
 	UpdatedAt *string `json:"updated_at,omitempty"`
 }
 
 type SalvarModoReformaDTO struct {
-	Modo   string  `json:"modo"`
-	Motivo *string `json:"motivo,omitempty"`
+	Modo string `json:"modo"`
+	// Cobranca: POR_FORA ou EMBUTIDO; vazio mantém a atual.
+	Cobranca string  `json:"cobranca,omitempty"`
+	Motivo   *string `json:"motivo,omitempty"`
 }
 
 func (uc *ReformaTributariaUseCase) Modo(ctx context.Context) (*ModoReformaResponse, error) {
@@ -317,7 +322,11 @@ func (uc *ReformaTributariaUseCase) Modo(ctx context.Context) (*ModoReformaRespo
 	if err != nil {
 		return nil, err
 	}
-	r := &ModoReformaResponse{Modo: string(p.Modo), Motivo: p.Motivo}
+	cob := p.Cobranca
+	if cob == "" {
+		cob = reforma.CobrancaPorFora
+	}
+	r := &ModoReformaResponse{Modo: string(p.Modo), Cobranca: string(cob), Motivo: p.Motivo}
 	if p.UpdatedAt != nil {
 		em := p.UpdatedAt.Format(time.RFC3339)
 		r.UpdatedAt = &em
@@ -343,9 +352,23 @@ func (uc *ReformaTributariaUseCase) SalvarModo(ctx context.Context, dto SalvarMo
 	if modo == reforma.ModoSomenteAtual && motivo == nil {
 		return errorsuc.NewValidationError("informe o motivo para emitir só com o modelo atual (ex.: rejeição da SEFAZ no grupo IBS/CBS)")
 	}
+	atual, err := uc.Repo.Parametros(ctx)
+	if err != nil {
+		return err
+	}
+	cobranca := atual.Cobranca
+	if c := strings.ToUpper(strings.TrimSpace(dto.Cobranca)); c != "" {
+		cobranca = reforma.Cobranca(c)
+	}
+	if cobranca == "" {
+		cobranca = reforma.CobrancaPorFora
+	}
+	if cobranca != reforma.CobrancaPorFora && cobranca != reforma.CobrancaEmbutida {
+		return errorsuc.NewValidationError("cobrança inválida: use POR_FORA ou EMBUTIDO")
+	}
 	actor, err := uc.Auth.UserID(ctx)
 	if err != nil {
 		return err
 	}
-	return uc.Repo.SalvarParametros(ctx, reforma.Parametros{Modo: modo, Motivo: motivo}, actor)
+	return uc.Repo.SalvarParametros(ctx, reforma.Parametros{Modo: modo, Cobranca: cobranca, Motivo: motivo}, actor)
 }

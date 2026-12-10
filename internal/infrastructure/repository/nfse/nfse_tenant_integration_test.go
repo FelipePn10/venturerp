@@ -52,9 +52,18 @@ func TestNFSeIsIsolatedByTenant(t *testing.T) {
 	if x, err := repo.XML(a.Ctx, nota.ID); err != nil || x != "<CompNfse>A</CompNfse>" {
 		t.Fatalf("XML da A: %q %v", x, err)
 	}
+	if err := repo.GravarIBSCBS(b.Ctx, nota.ID, decimal.NewFromInt(9), decimal.NewFromInt(99)); err == nil {
+		t.Fatal("empresa B gravou IBS/CBS na NFS-e da A")
+	}
+	if err := repo.GravarIBSCBS(a.Ctx, nota.ID, decimal.RequireFromString("0.10"), decimal.RequireFromString("10.09")); err != nil {
+		t.Fatal(err)
+	}
 	got, err := repo.GetByID(a.Ctx, nota.ID)
 	if err != nil || got.Status != "RASCUNHO" {
 		t.Fatalf("a NFS-e da A mudou: %+v %v", got, err)
+	}
+	if got.ValorIBS.String() != "0.1" || got.ValorCBS.String() != "10.09" {
+		t.Fatalf("IBS/CBS da A: %s / %s", got.ValorIBS, got.ValorCBS)
 	}
 }
 

@@ -6,9 +6,11 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
 	fiscalrepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/fiscal"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/testutil"
@@ -29,6 +31,7 @@ func TestReformaTributariaPorEmpresa(t *testing.T) {
 		pool.Exec(base, `DELETE FROM items WHERE enterprise_id = ANY($1)`, ids)
 		pool.Exec(base, `DELETE FROM ibscbs_cfop_classificacoes WHERE enterprise_id = ANY($1)`, ids)
 		pool.Exec(base, `DELETE FROM ibscbs_aliquotas WHERE enterprise_id = ANY($1)`, ids)
+		pool.Exec(base, `DELETE FROM ibscbs_parametros WHERE enterprise_id = ANY($1)`, ids)
 	})
 	repo := fiscalrepo.NewReformaPG(pool)
 	d := decimal.RequireFromString
@@ -113,7 +116,7 @@ func TestReformaTributariaPorEmpresa(t *testing.T) {
 	}
 
 	// Retrato gravado na linha e no total; nota transmitida não muda mais.
-	g := reforma.Calcular(reforma.Aliquotas{IBSUF: d("0.1"), CBS: d("0.9")}, tab["200030"].Classificacao, d("100"), d("0"), d("0"), d("0"))
+	g := reforma.Calcular(reforma.Aliquotas{IBSUF: d("0.1"), CBS: d("0.9")}, tab["200030"].Classificacao, reforma.ComposicaoBase{Produto: d("100")})
 	if err := repo.GravarRetrato(a.Ctx, notaID, []reforma.RetratoItem{{ItemID: venda, Origem: reforma.OrigemClassificacao, Grupo: g}}, g.IBS, g.CBS.Valor); err != nil {
 		t.Fatal(err)
 	}
@@ -128,10 +131,100 @@ func TestReformaTributariaPorEmpresa(t *testing.T) {
 	if err := repo.GravarRetrato(b.Ctx, notaID, nil, d("0"), d("0")); err == nil {
 		t.Fatal("B gravou o retrato da nota da A")
 	}
-	if _, err := pool.Exec(base, `UPDATE fiscal_exits SET status = 'AUTHORIZED' WHERE id = $1`, notaID); err != nil {
+	// A nota devolvida pela autorização (a que vai para o título e a
+	// contabilização) e a listagem trazem o IBS/CBS do retrato: sem eles a
+	// contabilização de 2027 tirava da receita um IBS/CBS que não somava.
+	notas := fiscalrepo.NewFiscalRepositoryPG(pool)
+	chave := fmt.Sprintf("%044d", notaID)
+	aut, err := notas.UpdateExitAuthorization(a.Ctx, notaID, chave, "P1", fmt.Sprintf("ref%d", notaID), "", "")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !aut.ValorIBS.Equal(g.IBS) || !aut.ValorCBS.Equal(g.CBS.Valor) {
+		t.Fatalf("autorização devolveu IBS %s CBS %s, esperado %s %s", aut.ValorIBS, aut.ValorCBS, g.IBS, g.CBS.Valor)
+	}
+	lista, err := notas.ListExits(a.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	achou := false
+	for _, n := range lista {
+		if n.ID == notaID {
+			achou = n.ValorCBS.Equal(g.CBS.Valor)
+		}
+	}
+	if !achou {
+		t.Fatal("a listagem não trouxe a CBS da nota")
 	}
 	if err := repo.DefinirClassTribDoItem(a.Ctx, notaID, propria, nil); err == nil {
 		t.Fatal("linha de nota autorizada não pode mudar de classificação")
+	}
+
+	// Linhas sem nota (pedido, orçamento, simulador): CFOP e classificação
+	// fiscal da empresa da sessão, na data. B não enxerga os cadastros da A.
+	linhas := []reforma.LinhaCandidata{{ItemCode: &item, NCM: "73269000", CFOP: "5101"}, {NCM: "73269000", CFOP: "5910"}, {CFOP: "5102"}}
+	dia := time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC)
+	ca, err := repo.CandidatosDasLinhas(a.Ctx, dia, linhas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ca) != 3 || ca[0].DaClassificacao != "200030" || ca[1].DoCFOP != "410001" || ca[1].DaClassificacao != "200030" || ca[2] != (reforma.Candidatos{}) {
+		t.Fatalf("linhas da A: %+v", ca)
+	}
+	if cb, err := repo.CandidatosDasLinhas(b.Ctx, dia, linhas); err != nil || cb[0] != (reforma.Candidatos{}) || cb[1] != (reforma.Candidatos{}) {
+		t.Fatalf("B usou o CFOP/classificação da A: %+v %v", cb, err)
+	}
+	// Classificação ainda não vigente na data não vale.
+	if antes, _ := repo.CandidatosDasLinhas(a.Ctx, time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), linhas[:1]); antes[0].DaClassificacao != "" {
+		t.Fatalf("classificação fora da vigência: %+v", antes)
+	}
+
+	// Cobrança do IBS/CBS (2027): por empresa; sem cadastro, POR_FORA.
+	if err := repo.SalvarParametros(a.Ctx, reforma.Parametros{Modo: reforma.ModoAutomatico, Cobranca: reforma.CobrancaEmbutida}, actor); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := repo.Parametros(a.Ctx); err != nil || p.Cobranca != reforma.CobrancaEmbutida {
+		t.Fatalf("A: %+v %v", p, err)
+	}
+	if p, err := repo.Parametros(b.Ctx); err != nil || p.Cobranca != reforma.CobrancaPorFora || p.Modo != reforma.ModoAutomatico {
+		t.Fatalf("B herdou a cobrança da A: %+v %v", p, err)
+	}
+
+	// A nota lida pela empresa traz o IBS/CBS do retrato (ValorCobrado de 2027).
+	fis := fiscalrepo.NewFiscalRepositoryPG(pool)
+	nota, err := fis.GetExitByID(a.Ctx, notaID)
+	if err != nil || !nota.ValorCBS.Equal(g.CBS.Valor) || !nota.ValorIBS.Equal(g.IBS) {
+		t.Fatalf("IBS/CBS da nota: %+v %v", nota, err)
+	}
+	if _, err := fis.GetExitByID(b.Ctx, notaID); err == nil {
+		t.Fatal("B leu a nota da A")
+	}
+}
+
+// A marca de IPI mantido (Zona Franca) é do NCM, que é nacional.
+func TestNCMComIPIMantidoNaZonaFranca(t *testing.T) {
+	pool := testutil.Pool(t)
+	base := context.Background()
+	a, _ := testutil.DuasEmpresas(t, pool, nil)
+	ncm := fmt.Sprintf("9%07d", testutil.UniqueCode()%10000000)
+	t.Cleanup(func() { pool.Exec(base, `DELETE FROM ncm_tax_table WHERE ncm = $1`, ncm) })
+	fis := fiscalrepo.NewFiscalRepositoryPG(pool)
+	d := decimal.RequireFromString
+	if _, err := fis.UpsertNcmTax(a.Ctx, &entity.NcmTaxTable{Ncm: ncm, AliqIPI: d("0.1"), AliqPis: d("0.0165"), AliqCofins: d("0.076"),
+		CstPis: "01", CstCofins: "01", CstIPI: "50", IPIMantidoZFM: true}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := fis.GetNcmTax(a.Ctx, ncm)
+	if err != nil || !n.IPIMantidoZFM {
+		t.Fatalf("NCM: %+v %v", n, err)
+	}
+	lista, err := fis.ListNcmTaxes(a.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range lista {
+		if x.Ncm == ncm && !x.IPIMantidoZFM {
+			t.Fatal("a lista perdeu a marca da Zona Franca")
+		}
 	}
 }

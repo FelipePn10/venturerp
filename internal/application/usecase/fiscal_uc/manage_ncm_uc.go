@@ -38,6 +38,14 @@ func (uc *UpsertNcmTaxUseCase) Execute(ctx context.Context, dto request.UpsertNc
 		Description: dto.Description,
 		IsActive:    true,
 	}
+	if dto.IPIMantidoZFM != nil {
+		n.IPIMantidoZFM = *dto.IPIMantidoZFM
+	} else if atual, err := uc.Repo.GetNcmTax(ctx, ncm); err == nil && atual != nil {
+		// Quem não manda o campo (desktop anterior) não desmarca a Zona Franca.
+		n.IPIMantidoZFM = atual.IPIMantidoZFM
+	} else if err != nil && !errorsuc.EhNaoEncontrado(err) {
+		return nil, err
+	}
 	saved, err := uc.Repo.UpsertNcmTax(ctx, n)
 	if err != nil {
 		return nil, err

@@ -3,8 +3,11 @@ package engine
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
+
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
 )
 
 // InvoiceTypeFlags carries the behavior flags from an InvoiceType record into the engine.
@@ -154,6 +157,11 @@ type TaxCalculationParams struct {
 	// SuframaDestino: o destinatário tem inscrição SUFRAMA válida na data da
 	// nota — condição do benefício da Zona Franca.
 	SuframaDestino bool
+	// DataFatoGerador é a data da emissão (ou a prevista, em pedido e
+	// orçamento). Decide os marcos da reforma: de 2027 em diante não há PIS
+	// nem COFINS e o IPI vai a zero. Zero = regras de 2026 (nada muda para
+	// quem não informa).
+	DataFatoGerador time.Time
 }
 
 // ConsumidorFinal: a mercadoria sai do ciclo comercial — destinatário não
@@ -381,6 +389,13 @@ func calculateItemTax(
 		}
 		aliqIPI = decimal.Zero
 		nota("IPI não destacado: optante do Simples Nacional recolhe no DAS")
+	}
+	if reforma.IPIReduzidoAZero(params.DataFatoGerador) && aliqIPI.IsPositive() && !(hasNcm && ncmCfg.IPIMantidoZFM) {
+		// ADCT, art. 126, III, "a" e LC 214/2025, art. 454: de 2027 em diante o
+		// IPI fica com alíquota zero, salvo produto com industrialização
+		// incentivada na Zona Franca (marcado no NCM).
+		aliqIPI, cstIPI = decimal.Zero, reforma.CSTIPIAliquotaZero
+		nota("IPI com alíquota zero desde 1º/01/2027 (ADCT, art. 126, III; LC 214/2025, art. 454): CST 51")
 	}
 	r.AliquotaIPI = aliqIPI
 	r.CSTIPI = cstIPI
@@ -717,6 +732,15 @@ func calculateItemTax(
 			Mul(flags.FomentarRetentionPct).Round(2)
 	}
 
+	if reforma.PISCOFINSExtintos(params.DataFatoGerador) {
+		// LC 214/2025, art. 542: PIS e COFINS revogados a partir de 1º/01/2027.
+		// CST vazio = a nota não leva os grupos (NT 2025.002, Q01-20/S01-20).
+		r.AliquotaPIS, r.AliquotaCOFINS, r.CSTPIS, r.CSTCOFINS = decimal.Zero, decimal.Zero, "", ""
+		r.BasePIS, r.BaseCOFINS, r.ValorPIS, r.ValorCOFINS = decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
+		nota("sem PIS/COFINS: extintos a partir de 1º/01/2027 (LC 214/2025, art. 542) — substituídos pela CBS")
+		roundResult(&r)
+		return r
+	}
 	aplicarPISCOFINS(&r, basePisCofins, nota)
 	roundResult(&r)
 	return r
@@ -833,6 +857,9 @@ type NcmTaxConfig struct {
 	CstPis     string
 	CstCofins  string
 	CstIPI     string
+	// IPIMantidoZFM: o produto está na lista da industrialização incentivada
+	// na Zona Franca e mantém o IPI de 2027 em diante.
+	IPIMantidoZFM bool
 }
 
 type ICMSInternalConfig struct {

@@ -94,10 +94,17 @@ func ehCampoReforma(k string) bool {
 	return strings.HasPrefix(k, "ibs_") || strings.HasPrefix(k, "cbs_")
 }
 
+// ehTotalReforma: vItem do item e totais do cabeçalho — a partir de 2027,
+// quando o IBS/CBS soma no total (NT 2026.008).
+func ehTotalReforma(k string) bool { return k == "valor_total_item" || ehCampoReforma(k) }
+
 // semReforma tira os campos do grupo IBS/CBS dos itens, deixando só o modelo atual.
 func semReforma(m map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range m {
+		if ehCampoReforma(k) {
+			continue
+		}
 		if k != "items" {
 			out[k] = v
 			continue
@@ -106,7 +113,7 @@ func semReforma(m map[string]any) map[string]any {
 		for _, it := range v.([]any) {
 			limpo := map[string]any{}
 			for ik, iv := range it.(map[string]any) {
-				if !ehCampoReforma(ik) {
+				if !ehTotalReforma(ik) {
 					limpo[ik] = iv
 				}
 			}
@@ -198,10 +205,29 @@ func TestConvivenciaDosDoisModelosNoPayloadFocus(t *testing.T) {
 			if !reflect.DeepEqual(semReforma(m), ref) {
 				t.Fatalf("a reforma alterou campos do modelo atual:\ncom:  %v\nsem:  %v", semReforma(m), ref)
 			}
-			// 2. Nenhum campo de reforma fora do item (totais a Focus calcula).
+			// 2. Em 2026 nenhum campo de reforma fora do item (a Focus
+			// totaliza). De 2027 em diante vão os totais e vNFTot = Σ vItem.
+			soma2027 := reforma.SomaNoTotalDoItem(c.emissao) && len(retrato) > 0
 			for k := range m {
-				if ehCampoReforma(k) {
-					t.Fatalf("campo de reforma no cabeçalho: %s", k)
+				if ehCampoReforma(k) && !soma2027 {
+					t.Fatalf("campo de reforma no cabeçalho em 2026: %s", k)
+				}
+			}
+			if soma2027 {
+				total := 0.0
+				for _, raw := range m["items"].([]any) {
+					vi, ok := raw.(map[string]any)["valor_total_item"].(float64)
+					if !ok {
+						t.Fatal("2027: item sem valor_total_item (vItem)")
+					}
+					total += vi
+				}
+				if math.Abs(total-m["ibs_cbs_is_valor_total"].(float64)) > 0.001 {
+					t.Fatalf("vNFTot %v ≠ Σ vItem %v", m["ibs_cbs_is_valor_total"], total)
+				}
+				ibsCBS := m["ibs_valor_total"].(float64) + m["cbs_valor_total"].(float64)
+				if math.Abs(m["ibs_cbs_is_valor_total"].(float64)-m["valor_total"].(float64)-ibsCBS) > 0.011 {
+					t.Fatalf("vNFTot %v ≠ vNF %v + IBS/CBS %v", m["ibs_cbs_is_valor_total"], m["valor_total"], ibsCBS)
 				}
 			}
 

@@ -43,16 +43,28 @@ type NFSe struct {
 	TomadorCEP             *string `json:"tomador_cep,omitempty"`
 
 	// Serviço
-	ItemListaServico          string          `json:"item_lista_servico"`
-	CodigoTributarioMunicipio *string         `json:"codigo_tributario_municipio,omitempty"`
-	Discriminacao             string          `json:"discriminacao"`
-	CodigoMunicipio           string          `json:"codigo_municipio"`
-	ValorServicos             decimal.Decimal `json:"valor_servicos"`
-	ValorDeducoes             decimal.Decimal `json:"valor_deducoes"`
-	AliquotaISS               decimal.Decimal `json:"aliquota_iss"`
-	IssRetido                 bool            `json:"iss_retido"`
-	ValorISS                  decimal.Decimal `json:"valor_iss"`
-	ValorLiquido              decimal.Decimal `json:"valor_liquido"`
+	ItemListaServico          string  `json:"item_lista_servico"`
+	CodigoTributarioMunicipio *string `json:"codigo_tributario_municipio,omitempty"`
+	// NFS-e Nacional: cTribNac (6 dígitos) e cNBS (9 dígitos).
+	CodigoTributacaoNacional *string `json:"codigo_tributacao_nacional,omitempty"`
+	CodigoNBS                *string `json:"codigo_nbs,omitempty"`
+	// IBS/CBS da NFS-e Nacional: só os códigos — o ambiente nacional calcula
+	// os valores (NT 004 SE/CGNFS-e). Vazios: 000 / 000001 / 100301.
+	IBSCBSCST               *string         `json:"ibscbs_cst,omitempty"`
+	IBSCBSClassTrib         *string         `json:"ibscbs_cclass_trib,omitempty"`
+	IBSCBSIndicadorOperacao *string         `json:"ibscbs_indicador_operacao,omitempty"`
+	ConsumidorFinal         bool            `json:"consumidor_final"`
+	Discriminacao           string          `json:"discriminacao"`
+	CodigoMunicipio         string          `json:"codigo_municipio"`
+	ValorServicos           decimal.Decimal `json:"valor_servicos"`
+	ValorDeducoes           decimal.Decimal `json:"valor_deducoes"`
+	AliquotaISS             decimal.Decimal `json:"aliquota_iss"`
+	IssRetido               bool            `json:"iss_retido"`
+	ValorISS                decimal.Decimal `json:"valor_iss"`
+	ValorLiquido            decimal.Decimal `json:"valor_liquido"`
+	// IBS/CBS da prestação (LC 214/2025), gravados na transmissão.
+	ValorIBS decimal.Decimal `json:"valor_ibs"`
+	ValorCBS decimal.Decimal `json:"valor_cbs"`
 
 	// Emissão / prefeitura
 	FocusRef          *string `json:"focus_ref,omitempty"`

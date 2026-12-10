@@ -248,6 +248,7 @@ func montarPayloadNFe(
 	}
 
 	itens := buildFocusItems(items, cfg)
+	semPISCOFINSPadrao(itens, items, exit.DataEmissao)
 	ratearAcessoriasNFe(itens, exit)
 	retrato := aplicarReforma(rt, items, itens)
 	modFrete := entity.ModalidadeFreteNFe(exit.TipoFrete, exit.ValorFrete)
@@ -311,6 +312,7 @@ func montarPayloadNFe(
 			payload.Items[i].PedidoCompra = po
 		}
 	}
+	fecharTotaisReforma(&payload, retrato, exit.DataEmissao)
 	return payload, retrato
 }
 

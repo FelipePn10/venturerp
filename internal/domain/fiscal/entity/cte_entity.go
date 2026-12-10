@@ -38,6 +38,9 @@ type FiscalCTe struct {
 	CreatedAt           time.Time       `json:"created_at"`
 	UpdatedAt           time.Time       `json:"updated_at"`
 	CreatedBy           interface{}     `json:"created_by"`
+	// IBS/CBS do CT-e emitido (LC 214/2025), calculados na transmissão.
+	ValorIBS decimal.Decimal `json:"valor_ibs"`
+	ValorCBS decimal.Decimal `json:"valor_cbs"`
 }
 
 type CartaCorrecao struct {

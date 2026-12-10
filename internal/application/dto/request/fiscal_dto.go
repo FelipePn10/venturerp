@@ -319,6 +319,8 @@ type UpdateFiscalConfigDTO struct {
 	// ObsRetornoSemServico: texto legal da nota de retorno sem serviço (só sobra e
 	// sucata). Ausente mantém; vazio limpa.
 	ObsRetornoSemServico *string `json:"obs_retorno_sem_servico,omitempty"`
+	// NFSePadrao: NACIONAL ou MUNICIPAL; vazio mantém o atual.
+	NFSePadrao *string `json:"nfse_padrao,omitempty"`
 	// CBenefSuspensao: cBenef do CST 50 na nota de retorno. Ausente mantém; vazio limpa.
 	CBenefSuspensao *string `json:"cbenef_suspensao,omitempty"`
 }
@@ -332,6 +334,9 @@ type UpsertNcmTaxDTO struct {
 	CstCofins   string          `json:"cst_cofins"`
 	CstIPI      string          `json:"cst_ipi"`
 	Description *string         `json:"description,omitempty"`
+	// IPIMantidoZFM: produto da lista da ZFM que mantém o IPI em 2027.
+	// Ausente (cliente antigo) mantém o valor gravado.
+	IPIMantidoZFM *bool `json:"ipi_mantido_zfm,omitempty"`
 }
 
 type UpsertICMSInterstateDTO struct {

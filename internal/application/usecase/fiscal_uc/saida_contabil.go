@@ -62,7 +62,7 @@ func contabilizarSaida(ctx context.Context, c SaidaContabil, exit *entity.Fiscal
 		// receber: a venda é só o que a nota cobra.
 		Total: entity.ValorCobrado(exit, items), IPI: moedaF(exit.ValorIPI), ICMSST: moedaF(exit.ValorICMSST),
 		ICMS: moedaF(exit.ValorICMS), PIS: moedaF(exit.ValorPIS), COFINS: moedaF(exit.ValorCOFINS), CMV: cmv.Round(2),
-		IBS: ibs.Round(2), CBS: cbs.Round(2),
+		IBS: ibs.Round(2), CBS: cbs.Round(2), IBSCBSPorFora: reforma.SomaNoTotalDoItem(exit.DataEmissao),
 		GeraReceita: geraReceita, Historico: fmt.Sprintf("NF-e %d/%s", exit.NumeroNF, exit.Serie),
 	}, contabilizacao.ContasSaida{
 		Clientes: p.ClientesAccountID, Receita: p.ReceitaVendasAccountID, IPIRecolher: p.IPIRecolherAccountID,

@@ -19,13 +19,21 @@ type reformaFake struct {
 	candidatos map[int64]reforma.Candidatos
 	tabela     map[string]reforma.ClassificacaoOficial
 	modo       reforma.Modo
+	cobranca   reforma.Cobranca
+	linhas     []reforma.Candidatos
 }
 
 func (f *reformaFake) Parametros(context.Context) (reforma.Parametros, error) {
 	if f.modo == "" {
-		return reforma.Parametros{Modo: reforma.ModoAutomatico}, nil
+		return reforma.Parametros{Modo: reforma.ModoAutomatico, Cobranca: f.cobranca}, nil
 	}
-	return reforma.Parametros{Modo: f.modo}, nil
+	return reforma.Parametros{Modo: f.modo, Cobranca: f.cobranca}, nil
+}
+
+func (f *reformaFake) CandidatosDasLinhas(_ context.Context, _ time.Time, l []reforma.LinhaCandidata) ([]reforma.Candidatos, error) {
+	out := make([]reforma.Candidatos, len(l))
+	copy(out, f.linhas)
+	return out, nil
 }
 
 func (f *reformaFake) AliquotasDoAno(_ context.Context, ano int) (*reforma.Aliquotas, error) {
@@ -111,11 +119,17 @@ func TestReformaDaNotaRecusaOQueASEFAZRejeitaria(t *testing.T) {
 		t.Fatalf("cClassTrib não admitido na NF-e deveria recusar: %v", err)
 	}
 
+	nota2028 := notaBase()
+	nota2028.DataEmissao = time.Date(2028, 1, 4, 0, 0, 0, 0, time.UTC)
+	repo = &reformaFake{tabela: tabelaTeste()}
+	if _, err := resolverReformaDaNota(context.Background(), repo, nota2028, itens, cfg); err == nil || !strings.Contains(err.Error(), "CBS de 2028") {
+		t.Fatalf("2028 sem CBS cadastrada deveria recusar: %v", err)
+	}
 	nota2027 := notaBase()
 	nota2027.DataEmissao = time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)
-	repo = &reformaFake{tabela: tabelaTeste()}
-	if _, err := resolverReformaDaNota(context.Background(), repo, nota2027, itens, cfg); err == nil || !strings.Contains(err.Error(), "CBS de 2027") {
-		t.Fatalf("2027 sem CBS cadastrada deveria recusar: %v", err)
+	if rt, err := resolverReformaDaNota(context.Background(), repo, nota2027, itens, cfg); err != nil || rt.Aliquotas.Fonte != reforma.FonteLei ||
+		!rt.Aliquotas.CBS.Equal(decimal.RequireFromString("10.4")) {
+		t.Fatalf("2027 sem cadastro usa a CBS de 10,4%% (referência do Senado − 0,1): %+v %v", rt.Aliquotas, err)
 	}
 	repo.aliquotas = map[int]*reforma.Aliquotas{2027: {IBSUF: decimal.RequireFromString("0.05"), IBSMun: decimal.RequireFromString("0.05"), CBS: decimal.RequireFromString("8.7")}}
 	rt, err := resolverReformaDaNota(context.Background(), repo, nota2027, itens, cfg)

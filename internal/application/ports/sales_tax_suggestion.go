@@ -1,6 +1,8 @@
 package ports
 
 import (
+	"time"
+
 	"context"
 
 	"github.com/shopspring/decimal"
@@ -23,6 +25,9 @@ type ConsultaTributosVenda struct {
 	ValorUnitario  decimal.Decimal
 	// Finalidade informada; nil = a do pedido, do cliente ou deduzida.
 	Finalidade *string
+	// DataPrevista do faturamento (a entrega da linha); nil = hoje. De 2027
+	// em diante não há PIS/COFINS e o IPI vai a zero.
+	DataPrevista *time.Time
 }
 
 // TributosSugeridos: percentuais (12 = 12%). STPct é o ICMS-ST efetivo sobre o

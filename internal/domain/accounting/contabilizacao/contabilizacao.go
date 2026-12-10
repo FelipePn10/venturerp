@@ -177,6 +177,11 @@ type Saida struct {
 	// IBS e CBS a recolher. Zero no ano de teste (2026), quando o destaque é
 	// informativo; quem chama decide pela data da nota.
 	IBS, CBS decimal.Decimal
+	// IBSCBSPorFora: o IBS e a CBS estão no Total (2027 em diante, vNFTot):
+	// o cliente os paga e a empresa repassa, como o IPI — saem da receita e
+	// vão de Clientes para "a recolher". Falso = o lançamento antigo (dedução
+	// da receita: D sobre vendas × C a recolher).
+	IBSCBSPorFora bool
 	// GeraReceita: venda (gera contas a receber). Remessa, bonificação e
 	// devolução não têm receita, só os impostos destacados e a baixa do custo.
 	GeraReceita bool
@@ -204,17 +209,27 @@ func NotaSaida(s Saida, c ContasSaida) ([]Lancamento, []string) {
 			out = append(out, Lancamento{DebitoID: *deb, CreditoID: *cred, Valor: valor.Round(2), Historico: s.Historico + " — " + hist})
 		}
 	}
+	porFora := s.IBSCBSPorFora && s.GeraReceita
 	if s.GeraReceita {
 		receita := s.Total.Sub(s.IPI).Sub(s.ICMSST)
+		if porFora {
+			receita = receita.Sub(s.IBS).Sub(s.CBS)
+		}
 		par(c.Clientes, c.Receita, receita, "receita de vendas", "clientes", "receita de vendas")
 		par(c.Clientes, c.IPIRecolher, s.IPI, "IPI destacado", "clientes", "IPI a recolher")
 		par(c.Clientes, c.ICMSSTRecolher, s.ICMSST, "ICMS-ST retido", "clientes", "ICMS-ST a recolher")
+		if porFora {
+			par(c.Clientes, c.IBSRecolher, s.IBS, "IBS destacado", "clientes", "IBS a recolher")
+			par(c.Clientes, c.CBSRecolher, s.CBS, "CBS destacada", "clientes", "CBS a recolher")
+		}
 	}
 	par(c.ICMSVendas, c.ICMSRecolher, s.ICMS, "ICMS sobre vendas", "ICMS sobre vendas", "ICMS a recolher")
 	par(c.PISVendas, c.PISRecolher, s.PIS, "PIS sobre vendas", "PIS sobre vendas", "PIS a recolher")
 	par(c.COFINSVendas, c.COFINSRec, s.COFINS, "COFINS sobre vendas", "COFINS sobre vendas", "COFINS a recolher")
-	par(c.IBSVendas, c.IBSRecolher, s.IBS, "IBS sobre vendas", "IBS sobre vendas", "IBS a recolher")
-	par(c.CBSVendas, c.CBSRecolher, s.CBS, "CBS sobre vendas", "CBS sobre vendas", "CBS a recolher")
+	if !porFora {
+		par(c.IBSVendas, c.IBSRecolher, s.IBS, "IBS sobre vendas", "IBS sobre vendas", "IBS a recolher")
+		par(c.CBSVendas, c.CBSRecolher, s.CBS, "CBS sobre vendas", "CBS sobre vendas", "CBS a recolher")
+	}
 	par(c.CMV, c.Estoque, s.CMV, "custo da mercadoria vendida", "CMV", "estoque")
 	return out, unicos(faltando)
 }
