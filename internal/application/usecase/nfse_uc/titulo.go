@@ -71,7 +71,9 @@ func soDigitos(s string) string {
 
 // tituloDaNFSe: uma parcela pelo valor líquido (serviço menos o ISS retido),
 // que é o que o tomador paga.
-func tituloDaNFSe(n *entity.NFSe, por uuid.UUID, agora time.Time) *financialentity.ContaReceber {
+// somarIBSCBS: 2027 em diante com cobrança por fora — o tomador paga o
+// líquido mais o IBS/CBS.
+func tituloDaNFSe(n *entity.NFSe, por uuid.UUID, agora time.Time, somarIBSCBS bool) *financialentity.ContaReceber {
 	doc := fmt.Sprintf("NFS-e %s", deref(n.NumeroNFSe))
 	if deref(n.NumeroNFSe) == "" {
 		doc = fmt.Sprintf("NFS-e #%d", n.ID)
@@ -87,7 +89,7 @@ func tituloDaNFSe(n *entity.NFSe, por uuid.UUID, agora time.Time) *financialenti
 		DataLancamento:  agora,
 		DataEmissao:     n.DataEmissao,
 		DataVencimento:  venc,
-		ValorBruto:      n.ValorLiquido,
+		ValorBruto:      valorDoTitulo(n, somarIBSCBS),
 		Desconto:        decimal.Zero,
 		Juros:           decimal.Zero,
 		Multa:           decimal.Zero,
@@ -111,4 +113,11 @@ func recusarComTituloRecebido(titulos []*financialentity.ContaReceber) error {
 		}
 	}
 	return nil
+}
+
+func valorDoTitulo(n *entity.NFSe, somarIBSCBS bool) decimal.Decimal {
+	if !somarIBSCBS {
+		return n.ValorLiquido
+	}
+	return n.ValorLiquido.Add(n.ValorIBS).Add(n.ValorCBS).Round(2)
 }

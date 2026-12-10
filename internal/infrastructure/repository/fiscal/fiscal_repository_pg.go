@@ -375,7 +375,8 @@ func (r *FiscalRepositoryPG) GetExitByID(ctx context.Context, id int64) (*entity
 		        dest_logradouro, dest_numero, dest_complemento, dest_bairro, dest_municipio,
 		        dest_codigo_municipio, dest_cep, dest_email, dest_telefone, customer_code,
 		        finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id,
-		        tipo_frete, shipping_carrier_id, transportador, local_entrega, suframa_destinatario
+		        tipo_frete, shipping_carrier_id, transportador, local_entrega, suframa_destinatario,
+		        COALESCE(valor_ibs, 0), COALESCE(valor_cbs, 0)
 		 FROM public.fiscal_exits WHERE id = $1 AND enterprise_id=$2`, id, enterpriseID,
 	).Scan(&e.ID, &e.ChaveAcesso, &e.NumeroNF, &e.Serie, &e.DataEmissao, &e.DataSaida,
 		&e.CnpjDestinatario, &e.RazaoSocialDestinatario, &e.IEDestinatario, &e.UFDestinatario,
@@ -388,7 +389,8 @@ func (r *FiscalRepositoryPG) GetExitByID(ctx context.Context, id int64) (*entity
 		&e.DestLogradouro, &e.DestNumero, &e.DestComplemento, &e.DestBairro, &e.DestMunicipio,
 		&e.DestCodigoMunicipio, &e.DestCEP, &e.DestEmail, &e.DestTelefone, &e.CustomerCode,
 		&e.Finalidade, &e.NFeReferenciada, &e.FiscalEntryID, &e.SupplierCode, &e.FinalidadeCompra, &e.InvoiceTypeID, &e.InformacoesComplementares, &e.TipoDocumento, &e.DevolucaoVendaID,
-		&e.TipoFrete, &e.ShippingCarrierID, &transportador, &localEntrega, &e.SuframaDestinatario)
+		&e.TipoFrete, &e.ShippingCarrierID, &transportador, &localEntrega, &e.SuframaDestinatario,
+		&e.ValorIBS, &e.ValorCBS)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("nota fiscal de saída %d não encontrada", id))
@@ -448,7 +450,8 @@ func (r *FiscalRepositoryPG) ListExits(ctx context.Context) ([]*entity.FiscalExi
 		        fiscal_coupon_date, fiscal_coupon_ecf_serial,
 		        dest_logradouro, dest_numero, dest_complemento, dest_bairro, dest_municipio,
 		        dest_codigo_municipio, dest_cep, dest_email, dest_telefone, customer_code,
-		        finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id
+		        finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id,
+		        COALESCE(valor_ibs, 0), COALESCE(valor_cbs, 0)
 		 FROM public.fiscal_exits WHERE enterprise_id=$1 ORDER BY created_at DESC`, enterpriseID)
 	if err != nil {
 		return nil, fmt.Errorf("listing fiscal exits: %w", err)
@@ -473,7 +476,8 @@ func (r *FiscalRepositoryPG) ListExitsByStatus(ctx context.Context, status entit
 		        fiscal_coupon_date, fiscal_coupon_ecf_serial,
 		        dest_logradouro, dest_numero, dest_complemento, dest_bairro, dest_municipio,
 		        dest_codigo_municipio, dest_cep, dest_email, dest_telefone, customer_code,
-		        finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id
+		        finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id,
+		        COALESCE(valor_ibs, 0), COALESCE(valor_cbs, 0)
 		 FROM public.fiscal_exits WHERE status = $1 AND enterprise_id=$2 ORDER BY created_at DESC`, status, enterpriseID)
 	if err != nil {
 		return nil, fmt.Errorf("listing fiscal exits by status: %w", err)
@@ -500,7 +504,8 @@ func (r *FiscalRepositoryPG) UpdateExitStatus(ctx context.Context, id int64, sta
 		           fiscal_coupon_date, fiscal_coupon_ecf_serial,
 		           dest_logradouro, dest_numero, dest_complemento, dest_bairro, dest_municipio,
 		           dest_codigo_municipio, dest_cep, dest_email, dest_telefone, customer_code,
-		           finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id`,
+		           finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id,
+		        COALESCE(valor_ibs, 0), COALESCE(valor_cbs, 0)`,
 		status, id, enterpriseID,
 	).Scan(&e.ID, &e.ChaveAcesso, &e.NumeroNF, &e.Serie, &e.DataEmissao, &e.DataSaida,
 		&e.CnpjDestinatario, &e.RazaoSocialDestinatario, &e.IEDestinatario, &e.UFDestinatario,
@@ -512,7 +517,7 @@ func (r *FiscalRepositoryPG) UpdateExitStatus(ctx context.Context, id int64, sta
 		&e.FiscalCouponDate, &e.FiscalCouponECFSerial,
 		&e.DestLogradouro, &e.DestNumero, &e.DestComplemento, &e.DestBairro, &e.DestMunicipio,
 		&e.DestCodigoMunicipio, &e.DestCEP, &e.DestEmail, &e.DestTelefone, &e.CustomerCode,
-		&e.Finalidade, &e.NFeReferenciada, &e.FiscalEntryID, &e.SupplierCode, &e.FinalidadeCompra, &e.InvoiceTypeID, &e.InformacoesComplementares, &e.TipoDocumento, &e.DevolucaoVendaID)
+		&e.Finalidade, &e.NFeReferenciada, &e.FiscalEntryID, &e.SupplierCode, &e.FinalidadeCompra, &e.InvoiceTypeID, &e.InformacoesComplementares, &e.TipoDocumento, &e.DevolucaoVendaID, &e.ValorIBS, &e.ValorCBS)
 	if err != nil {
 		return nil, fmt.Errorf("updating fiscal exit status: %w", err)
 	}
@@ -556,7 +561,8 @@ func (r *FiscalRepositoryPG) UpdateExitAuthorization(ctx context.Context, id int
 		           fiscal_coupon_date, fiscal_coupon_ecf_serial,
 		           dest_logradouro, dest_numero, dest_complemento, dest_bairro, dest_municipio,
 		           dest_codigo_municipio, dest_cep, dest_email, dest_telefone, customer_code,
-		           finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id`,
+		           finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id,
+		        COALESCE(valor_ibs, 0), COALESCE(valor_cbs, 0)`,
 		chaveAcesso, protocolo, focusRef, id, xmlPath, danfePath, enterpriseID,
 	).Scan(&e.ID, &e.ChaveAcesso, &e.NumeroNF, &e.Serie, &e.DataEmissao, &e.DataSaida,
 		&e.CnpjDestinatario, &e.RazaoSocialDestinatario, &e.IEDestinatario, &e.UFDestinatario,
@@ -568,7 +574,7 @@ func (r *FiscalRepositoryPG) UpdateExitAuthorization(ctx context.Context, id int
 		&e.FiscalCouponDate, &e.FiscalCouponECFSerial,
 		&e.DestLogradouro, &e.DestNumero, &e.DestComplemento, &e.DestBairro, &e.DestMunicipio,
 		&e.DestCodigoMunicipio, &e.DestCEP, &e.DestEmail, &e.DestTelefone, &e.CustomerCode,
-		&e.Finalidade, &e.NFeReferenciada, &e.FiscalEntryID, &e.SupplierCode, &e.FinalidadeCompra, &e.InvoiceTypeID, &e.InformacoesComplementares, &e.TipoDocumento, &e.DevolucaoVendaID)
+		&e.Finalidade, &e.NFeReferenciada, &e.FiscalEntryID, &e.SupplierCode, &e.FinalidadeCompra, &e.InvoiceTypeID, &e.InformacoesComplementares, &e.TipoDocumento, &e.DevolucaoVendaID, &e.ValorIBS, &e.ValorCBS)
 	if err != nil {
 		return nil, fmt.Errorf("updating fiscal exit authorization: %w", err)
 	}
@@ -599,7 +605,7 @@ func scanExits(rows pgx.Rows) ([]*entity.FiscalExit, error) {
 			&e.DestLogradouro, &e.DestNumero, &e.DestComplemento, &e.DestBairro, &e.DestMunicipio,
 			&e.DestCodigoMunicipio, &e.DestCEP, &e.DestEmail, &e.DestTelefone, &e.CustomerCode,
 			&e.Finalidade, &e.NFeReferenciada, &e.FiscalEntryID, &e.SupplierCode, &e.FinalidadeCompra, &e.InvoiceTypeID, &e.InformacoesComplementares,
-			&e.TipoDocumento, &e.DevolucaoVendaID,
+			&e.TipoDocumento, &e.DevolucaoVendaID, &e.ValorIBS, &e.ValorCBS,
 		); err != nil {
 			return nil, fmt.Errorf("scanning fiscal exit: %w", err)
 		}
@@ -665,7 +671,7 @@ func (r *FiscalRepositoryPG) GetFiscalConfig(ctx context.Context) (*entity.Fisca
 		        logo, logo_mime, brand_color,
 		        created_at, updated_at, updated_by,
 		        exigir_regra_icms_ipi, aliquota_credito_simples, cbenef_diferimento, obs_retorno_industrializacao, cbenef_suspensao,
-		        inscricao_municipal, obs_retorno_sem_servico
+		        inscricao_municipal, obs_retorno_sem_servico, nfse_padrao
 		 FROM public.fiscal_configs WHERE enterprise_id=$1`, enterpriseID,
 	).Scan(&cfg.ID, &cfg.EnterpriseID, &cfg.CnpjEmpresa, &cfg.RazaoSocial, &cfg.TradeName, &cfg.Email, &cfg.IEEmpresa, &cfg.RegimeTributario, &cfg.UFEmpresa,
 		&cfg.IcmsInternoAliquota, &cfg.IcmsDiferimentoPercentual,
@@ -677,7 +683,7 @@ func (r *FiscalRepositoryPG) GetFiscalConfig(ctx context.Context) (*entity.Fisca
 		&cfg.Logo, &cfg.LogoMime, &cfg.BrandColor,
 		&cfg.CreatedAt, &cfg.UpdatedAt, &cfg.UpdatedBy,
 		&cfg.ExigirRegraICMSIPI, &cfg.AliquotaCreditoSimples, &cfg.CBenefDiferimento, &cfg.ObsRetornoIndustrializacao, &cfg.CBenefSuspensao,
-		&cfg.InscricaoMunicipal, &cfg.ObsRetornoSemServico)
+		&cfg.InscricaoMunicipal, &cfg.ObsRetornoSemServico, &cfg.NFSePadrao)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, errorsuc.NewNotFoundError("parametrização fiscal não encontrada")
@@ -700,8 +706,8 @@ func (r *FiscalRepositoryPG) UpdateFiscalConfig(ctx context.Context, cfg *entity
 		      focus_nfe_token, focus_nfe_ambiente, juros_mes, multa_atraso,
 		      vencimento_icms_dia, vencimento_ipi_dia, vencimento_pis_cofins_dia,
 		      logradouro, numero, complemento, bairro, municipio, codigo_municipio, cep, telefone,
-		      updated_at, updated_by, exigir_regra_icms_ipi, aliquota_credito_simples, cbenef_diferimento, obs_retorno_industrializacao, cbenef_suspensao, obs_retorno_sem_servico)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF(BTRIM($11),''),$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,NOW(),$26,$27,$28,NULLIF(UPPER(BTRIM($29)),''),NULLIF(BTRIM($30),''),NULLIF(UPPER(BTRIM($31)),''),NULLIF(BTRIM($32),''))
+		      updated_at, updated_by, exigir_regra_icms_ipi, aliquota_credito_simples, cbenef_diferimento, obs_retorno_industrializacao, cbenef_suspensao, obs_retorno_sem_servico, nfse_padrao)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF(BTRIM($11),''),$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,NOW(),$26,$27,$28,NULLIF(UPPER(BTRIM($29)),''),NULLIF(BTRIM($30),''),NULLIF(UPPER(BTRIM($31)),''),NULLIF(BTRIM($32),''),COALESCE(NULLIF($33,''),'NACIONAL'))
 		 ON CONFLICT (enterprise_id) DO UPDATE SET
 		     cnpj_empresa = EXCLUDED.cnpj_empresa, razao_social = EXCLUDED.razao_social,
 		     trade_name = EXCLUDED.trade_name, email = EXCLUDED.email,
@@ -725,6 +731,7 @@ func (r *FiscalRepositoryPG) UpdateFiscalConfig(ctx context.Context, cfg *entity
 		     obs_retorno_industrializacao = EXCLUDED.obs_retorno_industrializacao,
 		     cbenef_suspensao = EXCLUDED.cbenef_suspensao,
 		     obs_retorno_sem_servico = EXCLUDED.obs_retorno_sem_servico,
+		     nfse_padrao = EXCLUDED.nfse_padrao,
 		     updated_at = NOW(), updated_by = EXCLUDED.updated_by
 		 RETURNING id, enterprise_id, cnpj_empresa, razao_social, COALESCE(trade_name,''), COALESCE(email,''), ie_empresa, regime_tributario, uf_empresa,
 		           icms_interno_aliquota, icms_diferimento_percentual,
@@ -734,14 +741,14 @@ func (r *FiscalRepositoryPG) UpdateFiscalConfig(ctx context.Context, cfg *entity
 		           COALESCE(bairro,''), COALESCE(municipio,''), COALESCE(codigo_municipio,''),
 		           COALESCE(cep,''), telefone,
 		           created_at, updated_at, updated_by,
-		           exigir_regra_icms_ipi, aliquota_credito_simples, cbenef_diferimento, obs_retorno_industrializacao, cbenef_suspensao, obs_retorno_sem_servico`,
+		           exigir_regra_icms_ipi, aliquota_credito_simples, cbenef_diferimento, obs_retorno_industrializacao, cbenef_suspensao, obs_retorno_sem_servico, nfse_padrao`,
 		cfg.EnterpriseID, cfg.CnpjEmpresa, cfg.RazaoSocial, cfg.TradeName, cfg.Email, cfg.IEEmpresa, cfg.RegimeTributario, cfg.UFEmpresa,
 		cfg.IcmsInternoAliquota, cfg.IcmsDiferimentoPercentual,
 		cfg.FocusNfeToken, cfg.FocusNfeAmbiente, cfg.JurosMes, cfg.MultaAtraso,
 		cfg.VencimentoIcmsDia, cfg.VencimentoIPIDia, cfg.VencimentoPisCofinsDia,
 		cfg.Logradouro, cfg.Numero, cfg.Complemento, cfg.Bairro,
 		cfg.Municipio, cfg.CodigoMunicipio, cfg.CEP, cfg.Telefone,
-		cfg.UpdatedBy, cfg.ExigirRegraICMSIPI, cfg.AliquotaCreditoSimples, cfg.CBenefDiferimento, cfg.ObsRetornoIndustrializacao, cfg.CBenefSuspensao, cfg.ObsRetornoSemServico,
+		cfg.UpdatedBy, cfg.ExigirRegraICMSIPI, cfg.AliquotaCreditoSimples, cfg.CBenefDiferimento, cfg.ObsRetornoIndustrializacao, cfg.CBenefSuspensao, cfg.ObsRetornoSemServico, cfg.NFSePadrao,
 	).Scan(&cfg.ID, &cfg.EnterpriseID, &cfg.CnpjEmpresa, &cfg.RazaoSocial, &cfg.TradeName, &cfg.Email, &cfg.IEEmpresa, &cfg.RegimeTributario, &cfg.UFEmpresa,
 		&cfg.IcmsInternoAliquota, &cfg.IcmsDiferimentoPercentual,
 		&cfg.FocusNfeToken, &cfg.FocusNfeAmbiente, &cfg.JurosMes, &cfg.MultaAtraso,
@@ -749,7 +756,7 @@ func (r *FiscalRepositoryPG) UpdateFiscalConfig(ctx context.Context, cfg *entity
 		&cfg.Logradouro, &cfg.Numero, &cfg.Complemento, &cfg.Bairro,
 		&cfg.Municipio, &cfg.CodigoMunicipio, &cfg.CEP, &cfg.Telefone,
 		&cfg.CreatedAt, &cfg.UpdatedAt, &cfg.UpdatedBy,
-		&cfg.ExigirRegraICMSIPI, &cfg.AliquotaCreditoSimples, &cfg.CBenefDiferimento, &cfg.ObsRetornoIndustrializacao, &cfg.CBenefSuspensao, &cfg.ObsRetornoSemServico)
+		&cfg.ExigirRegraICMSIPI, &cfg.AliquotaCreditoSimples, &cfg.CBenefDiferimento, &cfg.ObsRetornoIndustrializacao, &cfg.CBenefSuspensao, &cfg.ObsRetornoSemServico, &cfg.NFSePadrao)
 	if err != nil {
 		return nil, fmt.Errorf("upserting fiscal config: %w", err)
 	}
@@ -806,9 +813,9 @@ func nullStr(s string) *string {
 func (r *FiscalRepositoryPG) GetNcmTax(ctx context.Context, ncm string) (*entity.NcmTaxTable, error) {
 	var n entity.NcmTaxTable
 	err := r.db.QueryRow(ctx,
-		`SELECT id, ncm, aliq_ipi, aliq_pis, aliq_cofins, cst_pis, cst_cofins, cst_ipi, description, is_active, created_at
+		`SELECT id, ncm, aliq_ipi, aliq_pis, aliq_cofins, cst_pis, cst_cofins, cst_ipi, description, ipi_mantido_zfm, is_active, created_at
 		 FROM public.ncm_tax_table WHERE ncm = $1`, ncm,
-	).Scan(&n.ID, &n.Ncm, &n.AliqIPI, &n.AliqPis, &n.AliqCofins, &n.CstPis, &n.CstCofins, &n.CstIPI, &n.Description, &n.IsActive, &n.CreatedAt)
+	).Scan(&n.ID, &n.Ncm, &n.AliqIPI, &n.AliqPis, &n.AliqCofins, &n.CstPis, &n.CstCofins, &n.CstIPI, &n.Description, &n.IPIMantidoZFM, &n.IsActive, &n.CreatedAt)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("tributação do NCM %s não cadastrada", ncm))
@@ -820,7 +827,7 @@ func (r *FiscalRepositoryPG) GetNcmTax(ctx context.Context, ncm string) (*entity
 
 func (r *FiscalRepositoryPG) ListNcmTaxes(ctx context.Context) ([]*entity.NcmTaxTable, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT id, ncm, aliq_ipi, aliq_pis, aliq_cofins, cst_pis, cst_cofins, cst_ipi, description, is_active, created_at
+		`SELECT id, ncm, aliq_ipi, aliq_pis, aliq_cofins, cst_pis, cst_cofins, cst_ipi, description, ipi_mantido_zfm, is_active, created_at
 		 FROM public.ncm_tax_table ORDER BY ncm`)
 	if err != nil {
 		return nil, fmt.Errorf("listing NCM taxes: %w", err)
@@ -830,7 +837,7 @@ func (r *FiscalRepositoryPG) ListNcmTaxes(ctx context.Context) ([]*entity.NcmTax
 	var result []*entity.NcmTaxTable
 	for rows.Next() {
 		var n entity.NcmTaxTable
-		if err := rows.Scan(&n.ID, &n.Ncm, &n.AliqIPI, &n.AliqPis, &n.AliqCofins, &n.CstPis, &n.CstCofins, &n.CstIPI, &n.Description, &n.IsActive, &n.CreatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.Ncm, &n.AliqIPI, &n.AliqPis, &n.AliqCofins, &n.CstPis, &n.CstCofins, &n.CstIPI, &n.Description, &n.IPIMantidoZFM, &n.IsActive, &n.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scanning NCM tax: %w", err)
 		}
 		result = append(result, &n)
@@ -964,7 +971,8 @@ func (r *FiscalRepositoryPG) CancelExitWithMotivo(ctx context.Context, id int64,
 		           fiscal_coupon_date, fiscal_coupon_ecf_serial,
 		           dest_logradouro, dest_numero, dest_complemento, dest_bairro, dest_municipio,
 		           dest_codigo_municipio, dest_cep, dest_email, dest_telefone, customer_code,
-		           finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id`,
+		           finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id,
+		        COALESCE(valor_ibs, 0), COALESCE(valor_cbs, 0)`,
 		motivo, userID, id, enterpriseID,
 	).Scan(&e.ID, &e.ChaveAcesso, &e.NumeroNF, &e.Serie, &e.DataEmissao, &e.DataSaida,
 		&e.CnpjDestinatario, &e.RazaoSocialDestinatario, &e.IEDestinatario, &e.UFDestinatario,
@@ -976,7 +984,7 @@ func (r *FiscalRepositoryPG) CancelExitWithMotivo(ctx context.Context, id int64,
 		&e.FiscalCouponDate, &e.FiscalCouponECFSerial,
 		&e.DestLogradouro, &e.DestNumero, &e.DestComplemento, &e.DestBairro, &e.DestMunicipio,
 		&e.DestCodigoMunicipio, &e.DestCEP, &e.DestEmail, &e.DestTelefone, &e.CustomerCode,
-		&e.Finalidade, &e.NFeReferenciada, &e.FiscalEntryID, &e.SupplierCode, &e.FinalidadeCompra, &e.InvoiceTypeID, &e.InformacoesComplementares, &e.TipoDocumento, &e.DevolucaoVendaID)
+		&e.Finalidade, &e.NFeReferenciada, &e.FiscalEntryID, &e.SupplierCode, &e.FinalidadeCompra, &e.InvoiceTypeID, &e.InformacoesComplementares, &e.TipoDocumento, &e.DevolucaoVendaID, &e.ValorIBS, &e.ValorCBS)
 	if err != nil {
 		return nil, fmt.Errorf("cancelling fiscal exit with motivo: %w", err)
 	}
@@ -1082,14 +1090,14 @@ func (r *FiscalRepositoryPG) GetCTeByID(ctx context.Context, id int64) (*entity.
 		        cfop, valor_frete, valor_seguro, valor_outros, valor_total,
 		        valor_icms, base_icms, aliq_icms, cst_icms, tipo_rateio,
 		        fiscal_entry_id, status, xml_path, notes, is_active, created_at, updated_at, created_by,
-		        focus_ref, protocolo, emission_data
+		        focus_ref, protocolo, emission_data, valor_ibs, valor_cbs
 		 FROM public.fiscal_cte WHERE id = $1 AND enterprise_id = $2`, id, empresa,
 	).Scan(&c.ID, &c.ChaveAcesso, &c.NumeroCTe, &c.Serie, &c.DataEmissao, &c.DataEntrada,
 		&c.CnpjEmitente, &c.RazaoSocialEmitente, &c.IEEmitente, &c.UFEmitente,
 		&c.Cfop, &c.ValorFrete, &c.ValorSeguro, &c.ValorOutros, &c.ValorTotal,
 		&c.ValorICMS, &c.BaseICMS, &c.AliqICMS, &c.CstICMS, &c.TipoRateio,
 		&c.FiscalEntryID, &c.Status, &c.XmlPath, &c.Notes, &c.IsActive, &c.CreatedAt, &c.UpdatedAt, &c.CreatedBy,
-		&c.FocusRef, &c.Protocolo, &c.EmissionData)
+		&c.FocusRef, &c.Protocolo, &c.EmissionData, &c.ValorIBS, &c.ValorCBS)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("CT-e %d não encontrado", id))
@@ -1145,6 +1153,25 @@ func (r *FiscalRepositoryPG) UpdateCTeStatus(ctx context.Context, id int64, stat
 	return r.GetCTeByID(ctx, id)
 }
 
+// GravarIBSCBSDoCTe grava o IBS/CBS calculado antes da transmissão (débito da
+// apuração de 2027 em diante).
+func (r *FiscalRepositoryPG) GravarIBSCBSDoCTe(ctx context.Context, id int64, ibs, cbs decimal.Decimal) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	tag, err := r.db.Exec(ctx,
+		`UPDATE public.fiscal_cte SET valor_ibs = $1, valor_cbs = $2, updated_at = NOW() WHERE id = $3 AND enterprise_id = $4`,
+		ibs.Round(2), cbs.Round(2), id, empresa)
+	if err != nil {
+		return fmt.Errorf("gravando o IBS/CBS do CT-e: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errorsuc.NewNotFoundError(fmt.Sprintf("CT-e %d não encontrado", id))
+	}
+	return nil
+}
+
 func (r *FiscalRepositoryPG) UpdateCTeAuthorization(ctx context.Context, id int64, chaveAcesso, protocolo, focusRef string) (*entity.FiscalCTe, error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
@@ -1164,8 +1191,8 @@ func (r *FiscalRepositoryPG) UpdateCTeAuthorization(ctx context.Context, id int6
 
 func (r *FiscalRepositoryPG) UpsertNcmTax(ctx context.Context, n *entity.NcmTaxTable) (*entity.NcmTaxTable, error) {
 	err := r.db.QueryRow(ctx,
-		`INSERT INTO public.ncm_tax_table (ncm, aliq_ipi, aliq_pis, aliq_cofins, cst_pis, cst_cofins, cst_ipi, description, is_active)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)
+		`INSERT INTO public.ncm_tax_table (ncm, aliq_ipi, aliq_pis, aliq_cofins, cst_pis, cst_cofins, cst_ipi, description, ipi_mantido_zfm, is_active)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true)
 		 ON CONFLICT (ncm) DO UPDATE SET
 		     aliq_ipi    = EXCLUDED.aliq_ipi,
 		     aliq_pis    = EXCLUDED.aliq_pis,
@@ -1174,10 +1201,11 @@ func (r *FiscalRepositoryPG) UpsertNcmTax(ctx context.Context, n *entity.NcmTaxT
 		     cst_cofins  = EXCLUDED.cst_cofins,
 		     cst_ipi     = EXCLUDED.cst_ipi,
 		     description = EXCLUDED.description,
+		     ipi_mantido_zfm = EXCLUDED.ipi_mantido_zfm,
 		     is_active   = true
-		 RETURNING id, ncm, aliq_ipi, aliq_pis, aliq_cofins, cst_pis, cst_cofins, cst_ipi, description, is_active, created_at`,
-		n.Ncm, n.AliqIPI, n.AliqPis, n.AliqCofins, n.CstPis, n.CstCofins, n.CstIPI, n.Description,
-	).Scan(&n.ID, &n.Ncm, &n.AliqIPI, &n.AliqPis, &n.AliqCofins, &n.CstPis, &n.CstCofins, &n.CstIPI, &n.Description, &n.IsActive, &n.CreatedAt)
+		 RETURNING id, ncm, aliq_ipi, aliq_pis, aliq_cofins, cst_pis, cst_cofins, cst_ipi, description, ipi_mantido_zfm, is_active, created_at`,
+		n.Ncm, n.AliqIPI, n.AliqPis, n.AliqCofins, n.CstPis, n.CstCofins, n.CstIPI, n.Description, n.IPIMantidoZFM,
+	).Scan(&n.ID, &n.Ncm, &n.AliqIPI, &n.AliqPis, &n.AliqCofins, &n.CstPis, &n.CstCofins, &n.CstIPI, &n.Description, &n.IPIMantidoZFM, &n.IsActive, &n.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("upserting NCM tax: %w", err)
 	}

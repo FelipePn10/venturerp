@@ -1,6 +1,8 @@
 package fiscal
 
 import (
+	"time"
+
 	"context"
 	"errors"
 	"fmt"
@@ -271,6 +273,59 @@ func (r *ReformaPG) CandidatosDaNota(ctx context.Context, exitID int64) (map[int
 	return out, rows.Err()
 }
 
+func (r *ReformaPG) CandidatosDasLinhas(ctx context.Context, data time.Time, linhas []reforma.LinhaCandidata) ([]reforma.Candidatos, error) {
+	out := make([]reforma.Candidatos, len(linhas))
+	if len(linhas) == 0 {
+		return out, nil
+	}
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	itens, ncms, cfops := make([]int64, len(linhas)), make([]string, len(linhas)), make([]string, len(linhas))
+	for i, l := range linhas {
+		if l.ItemCode != nil {
+			itens[i] = *l.ItemCode
+		}
+		ncms[i], cfops[i] = l.NCM, l.CFOP
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT l.ord,
+		       COALESCE(btrim(m.cclass_trib), ''),
+		       COALESCE((
+		           SELECT NULLIF(btrim(f.cod_clas_trib), '')
+		             FROM fiscal_classifications f
+		             LEFT JOIN items i ON i.code = NULLIF(l.item_code, 0) AND i.enterprise_id = $5
+		            WHERE f.enterprise_id = $5 AND f.is_active
+		              AND f.valid_from <= $4::date AND (f.valid_until IS NULL OR f.valid_until >= $4::date)
+		              AND ((NULLIF(i.accounting_sale_fiscal_classification_code, '') IS NOT NULL
+		                    AND (f.code::text = i.accounting_sale_fiscal_classification_code OR f.ncm = i.accounting_sale_fiscal_classification_code))
+		                   OR (COALESCE(l.ncm, '') <> ''
+		                    AND regexp_replace(COALESCE(f.ncm, ''), '[^0-9]', '', 'g') = regexp_replace(l.ncm, '[^0-9]', '', 'g')))
+		            ORDER BY (f.code::text = COALESCE(i.accounting_sale_fiscal_classification_code, '')) DESC,
+		                     (f.ncm = COALESCE(i.accounting_sale_fiscal_classification_code, '')) DESC,
+		                     f.valid_from DESC, f.id DESC
+		            LIMIT 1), '')
+		  FROM unnest($1::bigint[], $2::text[], $3::text[]) WITH ORDINALITY AS l(item_code, ncm, cfop, ord)
+		  LEFT JOIN ibscbs_cfop_classificacoes m ON m.enterprise_id = $5 AND m.cfop = l.cfop`,
+		itens, ncms, cfops, data, empresa)
+	if err != nil {
+		return nil, fmt.Errorf("resolvendo o cClassTrib das linhas: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ord int
+		var c reforma.Candidatos
+		if err := rows.Scan(&ord, &c.DoCFOP, &c.DaClassificacao); err != nil {
+			return nil, err
+		}
+		if ord >= 1 && ord <= len(out) {
+			out[ord-1] = c
+		}
+	}
+	return out, rows.Err()
+}
+
 func (r *ReformaPG) DefinirClassTribDoItem(ctx context.Context, exitID, itemID int64, classTrib *string) error {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
@@ -342,17 +397,17 @@ func (r *ReformaPG) Parametros(ctx context.Context) (reforma.Parametros, error) 
 	if err != nil {
 		return reforma.Parametros{}, err
 	}
-	p := reforma.Parametros{Modo: reforma.ModoAutomatico}
-	var modo string
-	err = r.pool.QueryRow(ctx, `SELECT modo, motivo, updated_at, updated_by FROM ibscbs_parametros WHERE enterprise_id = $1`, empresa).
-		Scan(&modo, &p.Motivo, &p.UpdatedAt, &p.UpdatedBy)
+	p := reforma.Parametros{Modo: reforma.ModoAutomatico, Cobranca: reforma.CobrancaPorFora}
+	var modo, cobranca string
+	err = r.pool.QueryRow(ctx, `SELECT modo, cobranca, motivo, updated_at, updated_by FROM ibscbs_parametros WHERE enterprise_id = $1`, empresa).
+		Scan(&modo, &cobranca, &p.Motivo, &p.UpdatedAt, &p.UpdatedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, nil
 	}
 	if err != nil {
 		return p, fmt.Errorf("lendo o modo da reforma tributária: %w", err)
 	}
-	p.Modo = reforma.Modo(modo)
+	p.Modo, p.Cobranca = reforma.Modo(modo), reforma.Cobranca(cobranca)
 	return p, nil
 }
 
@@ -362,11 +417,18 @@ func (r *ReformaPG) SalvarParametros(ctx context.Context, p reforma.Parametros, 
 		return err
 	}
 	_, err = r.pool.Exec(ctx, `
-		INSERT INTO ibscbs_parametros (enterprise_id, modo, motivo, updated_by) VALUES ($1, $2, $3, $4)
-		ON CONFLICT (enterprise_id) DO UPDATE SET modo = EXCLUDED.modo, motivo = EXCLUDED.motivo,
-		       updated_by = EXCLUDED.updated_by, updated_at = NOW()`, empresa, string(p.Modo), p.Motivo, actor)
+		INSERT INTO ibscbs_parametros (enterprise_id, modo, cobranca, motivo, updated_by) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (enterprise_id) DO UPDATE SET modo = EXCLUDED.modo, cobranca = EXCLUDED.cobranca, motivo = EXCLUDED.motivo,
+		       updated_by = EXCLUDED.updated_by, updated_at = NOW()`, empresa, string(p.Modo), string(cobrancaOuPadrao(p.Cobranca)), p.Motivo, actor)
 	if err != nil {
 		return fmt.Errorf("gravando o modo da reforma tributária: %w", err)
 	}
 	return nil
+}
+
+func cobrancaOuPadrao(c reforma.Cobranca) reforma.Cobranca {
+	if c == "" {
+		return reforma.CobrancaPorFora
+	}
+	return c
 }

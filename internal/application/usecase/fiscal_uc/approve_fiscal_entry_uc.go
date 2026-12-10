@@ -324,7 +324,7 @@ func (uc *ApproveFiscalEntryUseCase) montarMovimentos(ctx context.Context, doc *
 	var out []repository.MovimentoEntrada
 	ciapAtivo := uc.ciapAtivo(ctx)
 	for _, it := range doc.Itens {
-		custo := entrada.CustoAquisicao(it)
+		custo := entrada.CustoAquisicao(it, entrada.IBSCBSPorFora(doc))
 		if ciapAtivo {
 			// O ICMS do bem do ativo vai para o CIAP: não é custo.
 			custo = decimal.Max(custo.Sub(entrada.ICMSDoCIAP(it)), decimal.Zero)
@@ -433,8 +433,10 @@ func (uc *ApproveFiscalEntryUseCase) montarContabilizacao(ctx context.Context, d
 		recuperar(it.GeraCreditoIPI, it.ValorIPI, p.IPIRecuperarAccountID, "IPI")
 		recuperar(it.GeraCreditoPIS, it.ValorPIS, p.PISRecuperarAccountID, "PIS")
 		recuperar(it.GeraCreditoCOFINS, it.ValorCOFINS, p.COFINSRecuperarAccountID, "COFINS")
-		recuperar(it.GeraCreditoIBSCBS, it.ValorIBS, p.IBSRecuperarAccountID, "IBS")
-		recuperar(it.GeraCreditoIBSCBS, it.ValorCBS, p.CBSRecuperarAccountID, "CBS")
+		// IBS/CBS: crédito só do que foi pago ao fornecedor (2027 em diante).
+		creditaIBSCBS := it.GeraCreditoIBSCBS && entrada.IBSCBSPorFora(doc)
+		recuperar(creditaIBSCBS, it.ValorIBS, p.IBSRecuperarAccountID, "IBS")
+		recuperar(creditaIBSCBS, it.ValorCBS, p.CBSRecuperarAccountID, "CBS")
 		if ciapAtivo {
 			recuperar(true, entrada.ICMSDoCIAP(it), p.ICMSRecuperarAccountID, "ICMS do CIAP")
 		}

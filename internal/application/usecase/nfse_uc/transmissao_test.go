@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/domainerr"
 	fiscalentity "github.com/FelipePn10/panossoerp/internal/domain/fiscal/entity"
@@ -79,7 +81,7 @@ func novaTransmissao(t *testing.T, st nfseentity.NFSeStatus, ref *string, focus 
 	t.Cleanup(srv.Close)
 	t.Setenv("FOCUSNFE_BASE_URL", srv.URL)
 	repo := &repoTransmissao{}
-	repo.created = &nfseentity.NFSe{ID: 7, Status: st, FocusRef: ref, DataEmissao: time.Now()}
+	repo.created = &nfseentity.NFSe{ID: 7, Status: st, FocusRef: ref, DataEmissao: time.Now(), ItemListaServico: "14.01", CodigoNBS: func() *string { s := "118040000"; return &s }(), ValorServicos: decimal.NewFromInt(100)}
 	return &AuthorizeNFSeUseCase{Repo: repo, Config: cfgTeste{}, Auth: &authAutoriza{}}, repo
 }
 

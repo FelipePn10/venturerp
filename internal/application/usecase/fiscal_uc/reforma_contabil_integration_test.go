@@ -88,7 +88,8 @@ func TestIntegration_ReformaContabilizacaoEApuracao(t *testing.T) {
 			numero, emissao, actor, ibs, cbs, empresa).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		return &entity.FiscalExit{ID: id, NumeroNF: numero, Serie: "1", DataEmissao: emissao, ValorProdutos: decimal.NewFromFloat(1000), ValorTotal: decimal.NewFromFloat(1000)}
+		return &entity.FiscalExit{ID: id, NumeroNF: numero, Serie: "1", DataEmissao: emissao, ValorProdutos: decimal.NewFromFloat(1000), ValorTotal: decimal.NewFromFloat(1000),
+			ValorIBS: decimal.RequireFromString(ibs), ValorCBS: decimal.RequireFromString(cbs)}
 	}
 	saldo := func() map[int64]decimal.Decimal {
 		m := map[int64]decimal.Decimal{}
@@ -118,13 +119,15 @@ func TestIntegration_ReformaContabilizacaoEApuracao(t *testing.T) {
 		t.Fatalf("2026 não recolhe IBS/CBS: IBS %s CBS %s receita %s", m[cIBSr], m[cCBSr], m[cReceita])
 	}
 
-	// Janeiro/2027: IBS 0,1% (UF + Mun) e CBS 8,8% sobre 1.000.
+	// Janeiro/2027: IBS 0,1% (UF + Mun) e CBS 8,8% sobre 1.000, cobrados por
+	// fora do vNF (vNFTot = 1.089): o cliente deve 1.089, a receita é 1.000 e
+	// o IBS/CBS vai de Clientes para "a recolher", como o IPI.
 	jan := saida(9102, time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC), "1.00", "88.00")
 	if avisos := contabilizarSaida(ctx, pg, jan, nil, true); len(avisos) > 0 {
 		t.Fatalf("contabilização de 2027: %v", avisos)
 	}
 	m = saldo()
-	casos := map[int64]string{cClientes: "2000", cReceita: "-2000", cIBSv: "1", cIBSr: "-1", cCBSv: "88", cCBSr: "-88"}
+	casos := map[int64]string{cClientes: "2089", cReceita: "-2000", cIBSv: "0", cIBSr: "-1", cCBSv: "0", cCBSr: "-88"}
 	for c, v := range casos {
 		if !m[c].Equal(decimal.RequireFromString(v)) {
 			t.Fatalf("conta %d = %s, esperado %s", c, m[c], v)

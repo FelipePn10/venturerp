@@ -1,6 +1,8 @@
 package fiscal_uc
 
 import (
+	"time"
+
 	"context"
 	"fmt"
 	"strings"
@@ -64,6 +66,10 @@ type OperacaoTributavel struct {
 	// Frete e desconto da nota inteira; o motor rateia pelo valor das linhas.
 	ValorFrete, ValorDesconto decimal.Decimal
 	Itens                     []LinhaTributavel
+	// DataFatoGerador: emissão da nota (ou a prevista, no pedido e no
+	// orçamento). De 2027 em diante não há PIS/COFINS e o IPI vai a zero.
+	// Zero = regras de hoje.
+	DataFatoGerador time.Time
 }
 
 // LinhaTributavel é uma linha da operação.
@@ -197,7 +203,7 @@ func (t *Tributador) Calcular(ctx context.Context, op OperacaoTributavel) (*Trib
 	for _, n := range ncmTaxes {
 		ncmMap[n.Ncm] = &engine.NcmTaxConfig{
 			AliqIPI: n.AliqIPI, AliqPis: n.AliqPis, AliqCofins: n.AliqCofins,
-			CstPis: n.CstPis, CstCofins: n.CstCofins, CstIPI: n.CstIPI,
+			CstPis: n.CstPis, CstCofins: n.CstCofins, CstIPI: n.CstIPI, IPIMantidoZFM: n.IPIMantidoZFM,
 		}
 	}
 	internalEngineMap := make(map[string]engine.ICMSInternalConfig, len(internalTable))
@@ -251,6 +257,7 @@ func (t *Tributador) Calcular(ctx context.Context, op OperacaoTributavel) (*Trib
 	params := engine.TaxCalculationParams{
 		Itens: taxItems, EmitenteUF: config.UFEmpresa, DestinoUF: op.UFDestino, DestinoTipo: out.DestinoTipo,
 		Cfop: op.Cfop, Finalidade: out.Finalidade, Flags: flagsDoTipoNota(out.TipoNota), SuframaDestino: op.Suframa,
+		DataFatoGerador: op.DataFatoGerador,
 	}
 	out.ConsumidorFinal = params.ConsumidorFinal()
 	fiscalCfg := engine.FiscalConfig{

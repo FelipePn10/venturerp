@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -12,7 +13,9 @@ import (
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/itemresolution"
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/engine"
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/repository"
+	"github.com/FelipePn10/panossoerp/internal/pkg/datetime"
 
 	customerrepo "github.com/FelipePn10/panossoerp/internal/domain/customer/repository"
 	salesrepo "github.com/FelipePn10/panossoerp/internal/domain/sales_order/repository"
@@ -32,22 +35,29 @@ type SimularTributacaoUseCase struct {
 	// chave interna, como o pedido faz (itemresolution).
 	ItemsRepo any
 	Auth      ports.AuthService
+	// Reforma: alíquotas, cClassTrib e cobrança do IBS/CBS. Opcional: sem
+	// ele vale a lei e a tributação integral.
+	Reforma repository.ReformaTributariaRepository
 }
 
 // SimularTributacaoDTO: o cliente (ou UF/IE à mão), a finalidade, o tipo de
 // nota e as linhas. NCM e origem vêm do cadastro do item quando não informados.
 type SimularTributacaoDTO struct {
-	CustomerCode     *int64                     `json:"customer_code,omitempty"`
-	SalesOrderCode   *int64                     `json:"sales_order_code,omitempty"`
-	UFDestino        *string                    `json:"uf_destino,omitempty"`
-	IEDestinatario   *string                    `json:"ie_destinatario,omitempty"`
-	TipoPessoa       *string                    `json:"tipo_pessoa,omitempty"`
-	FinalidadeCompra *string                    `json:"finalidade_compra,omitempty"`
-	InvoiceTypeID    *int64                     `json:"invoice_type_id,omitempty"`
-	Cfop             string                     `json:"cfop,omitempty"`
-	ValorFrete       decimal.Decimal            `json:"valor_frete,omitempty"`
-	ValorDesconto    decimal.Decimal            `json:"valor_desconto,omitempty"`
-	Itens            []SimularTributacaoItemDTO `json:"itens"`
+	CustomerCode     *int64          `json:"customer_code,omitempty"`
+	SalesOrderCode   *int64          `json:"sales_order_code,omitempty"`
+	UFDestino        *string         `json:"uf_destino,omitempty"`
+	IEDestinatario   *string         `json:"ie_destinatario,omitempty"`
+	TipoPessoa       *string         `json:"tipo_pessoa,omitempty"`
+	FinalidadeCompra *string         `json:"finalidade_compra,omitempty"`
+	InvoiceTypeID    *int64          `json:"invoice_type_id,omitempty"`
+	Cfop             string          `json:"cfop,omitempty"`
+	ValorFrete       decimal.Decimal `json:"valor_frete,omitempty"`
+	ValorDesconto    decimal.Decimal `json:"valor_desconto,omitempty"`
+	// DataFatoGerador: a data prevista do faturamento (AAAA-MM-DD); vazia =
+	// hoje. Decide a lei: de 2027 em diante sem PIS/COFINS, IPI zero e o
+	// IBS/CBS somado ao total.
+	DataFatoGerador *string                    `json:"data_fato_gerador,omitempty"`
+	Itens           []SimularTributacaoItemDTO `json:"itens"`
 }
 
 type SimularTributacaoItemDTO struct {
@@ -63,19 +73,25 @@ type SimularTributacaoItemDTO struct {
 // SimulacaoTributacao é o resultado: o contexto que valeu, cada linha com a
 // regra e a explicação, os totais e as pendências que impediriam a nota.
 type SimulacaoTributacao struct {
-	Regime           string               `json:"regime"`
-	UFOrigem         string               `json:"uf_origem"`
-	UFDestino        string               `json:"uf_destino"`
-	TipoDestinatario string               `json:"tipo_destinatario"`
-	FinalidadeCompra string               `json:"finalidade_compra,omitempty"`
-	OrigemFinalidade string               `json:"origem_finalidade"`
-	ConsumidorFinal  bool                 `json:"consumidor_final"`
-	TipoNota         *string              `json:"tipo_nota,omitempty"`
-	ExigeRegra       bool                 `json:"exige_regra"`
-	Itens            []SimulacaoLinha     `json:"itens"`
-	Totais           SimulacaoTotais      `json:"totais"`
-	ValorTotalNota   float64              `json:"valor_total_nota"`
-	Pendencias       []SimulacaoPendencia `json:"pendencias"`
+	Regime           string           `json:"regime"`
+	UFOrigem         string           `json:"uf_origem"`
+	UFDestino        string           `json:"uf_destino"`
+	TipoDestinatario string           `json:"tipo_destinatario"`
+	FinalidadeCompra string           `json:"finalidade_compra,omitempty"`
+	OrigemFinalidade string           `json:"origem_finalidade"`
+	ConsumidorFinal  bool             `json:"consumidor_final"`
+	TipoNota         *string          `json:"tipo_nota,omitempty"`
+	ExigeRegra       bool             `json:"exige_regra"`
+	Itens            []SimulacaoLinha `json:"itens"`
+	Totais           SimulacaoTotais  `json:"totais"`
+	ValorTotalNota   float64          `json:"valor_total_nota"`
+	// DataFatoGerador usada e como o IBS/CBS entra no preço (POR_FORA ou
+	// EMBUTIDO). ValorTotalCobrado é o que o cliente paga: em 2027 em diante
+	// o total da nota + IBS + CBS (vNFTot); em 2026 igual ao total da nota.
+	DataFatoGerador   string               `json:"data_fato_gerador"`
+	CobrancaIBSCBS    string               `json:"cobranca_ibs_cbs,omitempty"`
+	ValorTotalCobrado float64              `json:"valor_total_cobrado"`
+	Pendencias        []SimulacaoPendencia `json:"pendencias"`
 }
 
 type SimulacaoLinha struct {
@@ -93,26 +109,38 @@ type SimulacaoLinha struct {
 	DiferidoPct   float64 `json:"icms_diferimento_pct"`
 	ValorDiferido float64 `json:"valor_icms_diferido"`
 	// Zona Franca: ICMS desonerado (abatido do total) e o motivo (7 = SUFRAMA).
-	ValorDesonerado   float64  `json:"icms_valor_desonerado,omitempty"`
-	MotivoDesoneracao string   `json:"icms_motivo_desoneracao,omitempty"`
-	MVAPct            float64  `json:"mva_pct"`
-	BaseICMSST        float64  `json:"base_icms_st"`
-	AliqICMSSTPct     float64  `json:"aliq_icms_st_pct"`
-	ValorICMSST       float64  `json:"valor_icms_st"`
-	CSTIPI            string   `json:"cst_ipi"`
-	AliqIPIPct        float64  `json:"aliq_ipi_pct"`
-	ValorIPI          float64  `json:"valor_ipi"`
-	CSTPIS            string   `json:"cst_pis"`
-	AliqPISPct        float64  `json:"aliq_pis_pct"`
-	ValorPIS          float64  `json:"valor_pis"`
-	CSTCOFINS         string   `json:"cst_cofins"`
-	AliqCOFINSPct     float64  `json:"aliq_cofins_pct"`
-	ValorCOFINS       float64  `json:"valor_cofins"`
-	ValorDIFAL        float64  `json:"valor_difal"`
-	ValorFCP          float64  `json:"valor_fcp_uf_dest"`
-	CreditoSNPct      float64  `json:"aliq_credito_simples_pct"`
-	CreditoSN         float64  `json:"valor_credito_simples"`
-	Notas             []string `json:"notas"`
+	ValorDesonerado   float64 `json:"icms_valor_desonerado,omitempty"`
+	MotivoDesoneracao string  `json:"icms_motivo_desoneracao,omitempty"`
+	MVAPct            float64 `json:"mva_pct"`
+	BaseICMSST        float64 `json:"base_icms_st"`
+	AliqICMSSTPct     float64 `json:"aliq_icms_st_pct"`
+	ValorICMSST       float64 `json:"valor_icms_st"`
+	CSTIPI            string  `json:"cst_ipi"`
+	AliqIPIPct        float64 `json:"aliq_ipi_pct"`
+	ValorIPI          float64 `json:"valor_ipi"`
+	CSTPIS            string  `json:"cst_pis"`
+	AliqPISPct        float64 `json:"aliq_pis_pct"`
+	ValorPIS          float64 `json:"valor_pis"`
+	CSTCOFINS         string  `json:"cst_cofins"`
+	AliqCOFINSPct     float64 `json:"aliq_cofins_pct"`
+	ValorCOFINS       float64 `json:"valor_cofins"`
+	ValorDIFAL        float64 `json:"valor_difal"`
+	ValorFCP          float64 `json:"valor_fcp_uf_dest"`
+	CreditoSNPct      float64 `json:"aliq_credito_simples_pct"`
+	CreditoSN         float64 `json:"valor_credito_simples"`
+	// IBS/CBS da linha (grupo da reforma).
+	CSTIBSCBS     string  `json:"cst_ibs_cbs,omitempty"`
+	ClassTrib     string  `json:"cclass_trib,omitempty"`
+	BaseIBSCBS    float64 `json:"base_ibs_cbs"`
+	AliqIBSUFPct  float64 `json:"aliq_ibs_uf_pct"`
+	AliqIBSMunPct float64 `json:"aliq_ibs_mun_pct"`
+	AliqCBSPct    float64 `json:"aliq_cbs_pct"`
+	ValorIBS      float64 `json:"valor_ibs"`
+	ValorCBS      float64 `json:"valor_cbs"`
+	// Cobrança EMBUTIDO (2027 em diante): o valor do produto que a nota terá,
+	// com o IBS/CBS tirado do preço negociado.
+	ValorProdutosSemIBSCBS *float64 `json:"valor_produtos_sem_ibs_cbs,omitempty"`
+	Notas                  []string `json:"notas"`
 }
 
 // SimulacaoTotais: os totais da operação simulada.
@@ -128,6 +156,9 @@ type SimulacaoTotais struct {
 	ValorCOFINS     float64 `json:"valor_cofins"`
 	ValorDIFAL      float64 `json:"valor_difal"`
 	ValorFCP        float64 `json:"valor_fcp_uf_dest"`
+	BaseIBSCBS      float64 `json:"base_ibs_cbs"`
+	ValorIBS        float64 `json:"valor_ibs"`
+	ValorCBS        float64 `json:"valor_cbs"`
 }
 
 type SimulacaoPendencia struct {
@@ -192,6 +223,14 @@ func (uc *SimularTributacaoUseCase) Execute(ctx context.Context, dto SimularTrib
 	}
 	if dto.FinalidadeCompra != nil {
 		op.Finalidade = *dto.FinalidadeCompra
+	}
+	op.DataFatoGerador = time.Now()
+	if dto.DataFatoGerador != nil && strings.TrimSpace(*dto.DataFatoGerador) != "" {
+		d, msg := datetime.Obrigatoria("data do faturamento", *dto.DataFatoGerador)
+		if msg != "" {
+			return nil, errorsuc.NewValidationError(msg)
+		}
+		op.DataFatoGerador = d
 	}
 	linhas := make([]SimulacaoLinha, len(dto.Itens))
 	var pend []SimulacaoPendencia
@@ -290,9 +329,71 @@ func (uc *SimularTributacaoUseCase) Execute(ctx context.Context, dto SimularTrib
 		BaseICMSST: tot.BaseICMSST.InexactFloat64(), ValorICMSST: tot.ValorICMSST.InexactFloat64(), ValorIPI: tot.ValorIPI.InexactFloat64(), ValorPIS: tot.ValorPIS.InexactFloat64(),
 		ValorCOFINS: tot.ValorCOFINS.InexactFloat64(), ValorDIFAL: tot.ValorDIFAL.InexactFloat64(), ValorFCP: tot.ValorFCP.InexactFloat64(),
 		ValorDesonerado: tot.ValorICMSDesonerado.InexactFloat64()}
-	out.ValorTotalNota = produtos.Add(tot.ValorIPI).Add(tot.ValorICMSST).
-		Add(dto.ValorFrete).Sub(dto.ValorDesconto).Sub(tot.ValorICMSDesonerado).Round(2).InexactFloat64()
+	totalNota := produtos.Add(tot.ValorIPI).Add(tot.ValorICMSST).
+		Add(dto.ValorFrete).Sub(dto.ValorDesconto).Sub(tot.ValorICMSDesonerado).Round(2)
+	out.ValorTotalNota = totalNota.InexactFloat64()
+	out.DataFatoGerador = op.DataFatoGerador.Format("2006-01-02")
+	out.ValorTotalCobrado = out.ValorTotalNota
+
+	// IBS/CBS: a mesma regra da transmissão.
+	estLinhas := make([]linhaEstimativa, len(op.Itens))
+	for i, it := range op.Itens {
+		prod := it.Quantidade.Mul(it.ValorUnitario).Round(2)
+		estLinhas[i] = linhaEstimativa{ItemCode: it.ItemCode, NCM: engine.NormalizarNCM(derefStr(it.Ncm)), CFOP: dto.Cfop,
+			Base: composicaoDoResultado(prod, rateio(prod, produtos, dto.ValorFrete), rateio(prod, produtos, dto.ValorDesconto), t.Resultado.Itens[i])}
+	}
+	est, err := estimarReforma(ctx, uc.Reforma, t.Regime == engine.RegimeSimples, op.DataFatoGerador, estLinhas)
+	if err != nil {
+		if _, ok := errorsuc.AsValidation(err); !ok {
+			return nil, err
+		}
+		out.Pendencias = append(out.Pendencias, SimulacaoPendencia{Nivel: NivelImpede, Mensagem: "IBS/CBS: " + err.Error()})
+		return out, nil
+	}
+	if !est.Aplica {
+		return out, nil
+	}
+	out.CobrancaIBSCBS = string(est.Cobranca)
+	var base decimal.Decimal
+	for i, g := range est.Grupos {
+		l := &linhas[i]
+		l.CSTIBSCBS, l.ClassTrib, l.BaseIBSCBS = g.CST, g.ClassTrib, g.Base.InexactFloat64()
+		l.AliqIBSUFPct, l.AliqIBSMunPct, l.AliqCBSPct = g.IBSUF.AliquotaEfetiva.InexactFloat64(), g.IBSMun.AliquotaEfetiva.InexactFloat64(), g.CBS.AliquotaEfetiva.InexactFloat64()
+		l.ValorIBS, l.ValorCBS = g.IBS.InexactFloat64(), g.CBS.Valor.InexactFloat64()
+		base = base.Add(g.Base)
+		if est.Embutida() {
+			preco := decimal.NewFromFloat(l.ValorProdutos)
+			v := reforma.ValorSemTributoEmbutido(preco, g.IBS.Add(g.CBS.Valor)).Round(2).InexactFloat64()
+			l.ValorProdutosSemIBSCBS = &v
+		}
+	}
+	out.Totais.BaseIBSCBS, out.Totais.ValorIBS, out.Totais.ValorCBS = base.InexactFloat64(), est.IBS.InexactFloat64(), est.CBS.InexactFloat64()
+	if est.Embutida() {
+		// O preço negociado já contém o tributo: o cliente paga o total da nota.
+		return out, nil
+	}
+	out.ValorTotalCobrado = totalNota.Add(est.Cobrado()).Round(2).InexactFloat64()
 	return out, nil
+}
+
+// rateio: a parte do valor da nota (frete, desconto) que cabe à linha, pelo
+// valor dos produtos, como o motor e a NF-e fazem.
+func rateio(linha, total, valor decimal.Decimal) decimal.Decimal {
+	if !total.IsPositive() || valor.IsZero() {
+		return decimal.Zero
+	}
+	return valor.Mul(linha).Div(total).Round(2)
+}
+
+// composicaoDoResultado: a base do IBS/CBS a partir do que o motor calculou
+// para a linha (ICMS destacado, DIFAL, FCP, PIS e COFINS).
+func composicaoDoResultado(produto, frete, desconto decimal.Decimal, r engine.TaxItemResult) reforma.ComposicaoBase {
+	c := reforma.ComposicaoBase{Produto: produto, Frete: frete, Desconto: desconto,
+		ICMSUFDest: r.ValorDIFAL, FCPUFDest: r.ValorFCP, PIS: r.ValorPIS, COFINS: r.ValorCOFINS}
+	if cstComICMSDestacado[r.CSTICMS] {
+		c.ICMS = r.ValorICMS.Sub(r.ValorICMSDiferido)
+	}
+	return c
 }
 
 // linhasPorExtenso: "a linha 2" ou "as linhas 1, 2 e 3".

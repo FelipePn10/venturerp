@@ -101,6 +101,14 @@ type Candidatos struct {
 	DoItem, DoCFOP, DaClassificacao string
 }
 
+// LinhaCandidata é uma linha de operação ainda sem nota (pedido, orçamento,
+// simulação, nota em criação): o cClassTrib vem do CFOP e da classificação
+// fiscal do item vigente na data.
+type LinhaCandidata struct {
+	ItemCode  *int64
+	NCM, CFOP string
+}
+
 // RetratoItem é o grupo IBS/CBS transmitido em uma linha da nota.
 type RetratoItem struct {
 	ItemID int64
@@ -118,8 +126,25 @@ const (
 	ModoSomenteAtual Modo = "SOMENTE_ATUAL"
 )
 
+// Cobranca diz como o preço de venda trata o IBS/CBS a partir de 2027. Na
+// NF-e ele é sempre "por fora" (vItem e vNFTot somam IBS e CBS — NT
+// 2026.008); a escolha é da formação do preço:
+//   - CobrancaPorFora: o preço negociado é o valor do produto (vProd) e o
+//     cliente paga preço + IBS + CBS.
+//   - CobrancaEmbutida: o preço negociado já contém o IBS/CBS; a nota tira o
+//     tributo do preço (vProd = preço − IBS − CBS) e o cliente paga o
+//     negociado.
+type Cobranca string
+
+const (
+	CobrancaPorFora  Cobranca = "POR_FORA"
+	CobrancaEmbutida Cobranca = "EMBUTIDO"
+)
+
 // Parametros é o modo da empresa e quem o definiu.
 type Parametros struct {
+	// Cobranca: vazio = POR_FORA.
+	Cobranca  Cobranca
 	Modo      Modo
 	Motivo    *string
 	UpdatedAt *time.Time

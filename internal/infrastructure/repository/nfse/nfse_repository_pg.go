@@ -11,6 +11,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 )
 
 type NFSeRepositoryPG struct {
@@ -31,7 +32,9 @@ const nfseColumns = `id, numero_rps, serie_rps, tipo_rps, data_emissao, status, 
 	valor_servicos, valor_deducoes, aliquota_iss, iss_retido, valor_iss, valor_liquido,
 	focus_ref, numero_nfse, codigo_verificacao, url, xml_path,
 	sales_order_code, notes, is_active, created_by, created_at, updated_at,
-	customer_code, data_vencimento`
+	customer_code, data_vencimento,
+	codigo_tributacao_nacional, codigo_nbs, ibscbs_cst, ibscbs_cclass_trib, ibscbs_indicador_operacao, consumidor_final,
+	valor_ibs, valor_cbs`
 
 func scanNFSe(s interface{ Scan(...interface{}) error }) (*entity.NFSe, error) {
 	var n entity.NFSe
@@ -45,6 +48,8 @@ func scanNFSe(s interface{ Scan(...interface{}) error }) (*entity.NFSe, error) {
 		&n.FocusRef, &n.NumeroNFSe, &n.CodigoVerificacao, &n.URL, &n.XMLPath,
 		&n.SalesOrderCode, &n.Notes, &n.IsActive, &n.CreatedBy, &n.CreatedAt, &n.UpdatedAt,
 		&n.CustomerCode, &n.DataVencimento,
+		&n.CodigoTributacaoNacional, &n.CodigoNBS, &n.IBSCBSCST, &n.IBSCBSClassTrib, &n.IBSCBSIndicadorOperacao, &n.ConsumidorFinal,
+		&n.ValorIBS, &n.ValorCBS,
 	)
 	if err != nil {
 		return nil, err
@@ -73,8 +78,10 @@ func (r *NFSeRepositoryPG) Create(ctx context.Context, n *entity.NFSe) (*entity.
 		     tomador_complemento, tomador_bairro, tomador_codigo_municipio, tomador_uf, tomador_cep,
 		     item_lista_servico, codigo_tributario_municipio, discriminacao, codigo_municipio,
 		     valor_servicos, valor_deducoes, aliquota_iss, iss_retido, valor_iss, valor_liquido,
-		     sales_order_code, notes, created_by, enterprise_id, customer_code, data_vencimento)
-		 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$34,$35
+		     sales_order_code, notes, created_by, enterprise_id, customer_code, data_vencimento,
+		     codigo_tributacao_nacional, codigo_nbs, ibscbs_cst, ibscbs_cclass_trib, ibscbs_indicador_operacao, consumidor_final)
+		 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$34,$35,
+		        $36,$37,$38,$39,$40,$41
 		  WHERE $29::bigint IS NULL OR EXISTS (SELECT 1 FROM sales_orders so WHERE so.code = $29 AND so.enterprise_code = $33)
 		 RETURNING id, is_active, created_at, updated_at`,
 		n.NumeroRPS, n.SerieRPS, n.TipoRPS, n.DataEmissao, n.Status, n.NaturezaOperacao,
@@ -84,6 +91,7 @@ func (r *NFSeRepositoryPG) Create(ctx context.Context, n *entity.NFSe) (*entity.
 		n.ItemListaServico, n.CodigoTributarioMunicipio, n.Discriminacao, n.CodigoMunicipio,
 		n.ValorServicos, n.ValorDeducoes, n.AliquotaISS, n.IssRetido, n.ValorISS, n.ValorLiquido,
 		n.SalesOrderCode, n.Notes, n.CreatedBy, empresa, codigoEmpresa, n.CustomerCode, n.DataVencimento,
+		n.CodigoTributacaoNacional, n.CodigoNBS, n.IBSCBSCST, n.IBSCBSClassTrib, n.IBSCBSIndicadorOperacao, n.ConsumidorFinal,
 	).Scan(&n.ID, &n.IsActive, &n.CreatedAt, &n.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errorsuc.NewNotFoundError("pedido de venda da NFS-e não encontrado nesta empresa")
@@ -221,6 +229,24 @@ func (r *NFSeRepositoryPG) SaveXML(ctx context.Context, id int64, xml string) er
 		xml, id, empresa)
 	if err != nil {
 		return fmt.Errorf("gravando o XML da NFS-e %d: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errorsuc.NewNotFoundError(fmt.Sprintf("NFS-e %d não encontrada", id))
+	}
+	return nil
+}
+
+// GravarIBSCBS grava o IBS/CBS calculado antes da transmissão (base do débito
+// na apuração de 2027 em diante).
+func (r *NFSeRepositoryPG) GravarIBSCBS(ctx context.Context, id int64, ibs, cbs decimal.Decimal) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE public.nfse SET valor_ibs = $1, valor_cbs = $2, updated_at = NOW()
+		WHERE id = $3 AND enterprise_id = $4`, ibs.Round(2), cbs.Round(2), id, empresa)
+	if err != nil {
+		return fmt.Errorf("gravando o IBS/CBS da NFS-e: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return errorsuc.NewNotFoundError(fmt.Sprintf("NFS-e %d não encontrada", id))

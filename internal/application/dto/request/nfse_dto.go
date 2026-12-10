@@ -28,6 +28,12 @@ type CreateNFSeDTO struct {
 	// Serviço
 	ItemListaServico          string          `json:"item_lista_servico"`
 	CodigoTributarioMunicipio *string         `json:"codigo_tributario_municipio,omitempty"`
+	CodigoTributacaoNacional  *string         `json:"codigo_tributacao_nacional,omitempty"`
+	CodigoNBS                 *string         `json:"codigo_nbs,omitempty"`
+	IBSCBSCST                 *string         `json:"ibscbs_cst,omitempty"`
+	IBSCBSClassTrib           *string         `json:"ibscbs_cclass_trib,omitempty"`
+	IBSCBSIndicadorOperacao   *string         `json:"ibscbs_indicador_operacao,omitempty"`
+	ConsumidorFinal           bool            `json:"consumidor_final"`
 	Discriminacao             string          `json:"discriminacao"`
 	CodigoMunicipio           string          `json:"codigo_municipio"`
 	ValorServicos             decimal.Decimal `json:"valor_servicos"`

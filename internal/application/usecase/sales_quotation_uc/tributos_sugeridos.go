@@ -2,6 +2,7 @@ package sales_quotation_uc
 
 import (
 	"context"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -20,10 +21,21 @@ func (uc *UseCase) preencherTributos(ctx context.Context, q *entity.SalesQuotati
 	liquido := item.UnitPrice.Mul(decimal.NewFromInt(1).Sub(item.DiscountPct.Div(decimal.NewFromInt(100))))
 	sug, err := uc.Tributos.SugerirTributos(ctx, ports.ConsultaTributosVenda{
 		CustomerCode: q.CustomerCode, ItemCode: itemCode, Quantidade: item.RequestedQty, ValorUnitario: liquido,
+		DataPrevista: primeiraData(item.DeliveryDate, q.DeliveryDate),
 	})
 	if err != nil || sug == nil {
 		return err
 	}
 	item.IPIPct, item.STPct = sug.IPIPct, sug.STPct
+	return nil
+}
+
+// primeiraData: a entrega da linha, senão a do orçamento (nil = hoje).
+func primeiraData(ds ...*time.Time) *time.Time {
+	for _, d := range ds {
+		if d != nil && !d.IsZero() {
+			return d
+		}
+	}
 	return nil
 }

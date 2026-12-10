@@ -193,6 +193,7 @@ Atualiza a configuração fiscal da empresa.
 | `icms_interno_aliquota` | Sim | Alíquota interna (decimal, ex: `0.12` = 12%) |
 | `icms_diferimento_percentual` | Sim | Percentual de diferimento CST 51 como ratio (ex: `0.3846` = 38,46%). Esse valor é lido dinamicamente ao autorizar a NF-e — alterar aqui reflete imediatamente no payload Focus NF-e. |
 | `exigir_regra_icms_ipi` | Não | Liga a regra obrigatória: linha de nota de venda sem regra de ICMS/IPI (VFIS0320) não é transmitida. Ausente no PUT mantém o valor gravado. |
+| `nfse_padrao` | Não | `NACIONAL` (padrão: NFS-e pelo emissor nacional, com IBS/CBS) ou `MUNICIPAL` (ABRASF da prefeitura). Vazio mantém o gravado. |
 | `aliquota_credito_simples` | Não | pCredSN (%) do optante do Simples, crédito de ICMS do comprador (CSOSN 101/201). Ausente no PUT mantém o valor gravado. |
 | `regime_tributario` | Sim | `"1"` Simples, `"2"` Lucro Presumido, `"3"` Lucro Real |
 
@@ -3664,9 +3665,11 @@ Tela **VFIS0670 — Reforma Tributária (IBS/CBS)**. Rotas em `/api/fiscal/refor
 
 **Alíquotas.** Sem cadastro vale a lei: 2026 CBS 0,9% e IBS UF 0,1% (arts. 343 e
 346); 2027–2028 IBS UF 0,05% e município 0,05% (art. 344). A CBS de 2027 em diante
-é a alíquota de referência fixada pela União menos 0,1 ponto (art. 347) — não é
-número da lei, então sem cadastro a nota de 2027 é recusada antes da SEFAZ (e a
-prévia mostra a pendência `itens.ibs_cbs`).
+é a alíquota de referência fixada pelo Senado menos 0,1 ponto (art. 347): para
+2027 a referência publicada é 10,5%, então a CBS de lei é **10,4%** (fonte `LEI`,
+no código em `reforma/tabela.go`); a empresa pode sobrescrever pelo cadastro. De
+2029 em diante, sem cadastro, a nota é recusada antes da SEFAZ (pendência
+`itens.ibs_cbs`).
 
 **cClassTrib por linha** (`reforma.EscolherClassTrib`): linha da nota › CFOP da
 empresa › classificação fiscal de venda do item vigente na emissão
@@ -3705,8 +3708,8 @@ CST/cClassTrib enviado, a origem, a base, a alíquota efetiva e os valores, e em
 2027). A resposta da nota traz `cclass_trib` e `ibs_cbs_enviado` por linha.
 
 **PIS/COFINS em 2027.** A LC 214 revoga PIS e COFINS a partir de 1º/01/2027
-(art. 542). A prévia avisa (ATENÇÃO) nota de 2027 com PIS/COFINS; o tratamento
-desses grupos no leiaute de 2027 depende de nota técnica e não foi alterado.
+(art. 542): nota com emissão ≥ 2027 sai sem PIS/COFINS (ver "2027 por data de
+emissão" abaixo). Nota de 2026 continua exatamente como antes.
 
 **Apuração e contabilização (migration 000416).** 2026 é o ano de teste: o
 destaque é obrigatório, mas quem cumpre as obrigações acessórias está dispensado
@@ -3722,10 +3725,69 @@ do recolhimento. Por isso `reforma.Recolhivel` (data ≥ 2027) decide:
 - **Contabilização da NF-e de saída:** D IBS/CBS sobre vendas × C IBS/CBS a
   recolher (contas `ibs_vendas_account_id`, `ibs_recolher_account_id`,
   `cbs_vendas_account_id`, `cbs_recolher_account_id` dos parâmetros, tela
-  VCTB0200). É o mesmo tratamento do ICMS, porque o total da nota e as
-  duplicatas não somam IBS/CBS por fora. Nota de 2026 não lança nada. Nota de
-  2027 com IBS/CBS e sem as contas cadastradas não é contabilizada e volta um
-  aviso dizendo qual conta falta.
+  VCTB0200). Em 2027 o IBS/CBS vai por fora (cobrança `POR_FORA`): Clientes
+  recebe produtos + IBS + CBS e o IBS/CBS vai direto a recolher. Nota de 2026
+  não lança nada. Nota de 2027 com IBS/CBS e sem as contas cadastradas não é
+  contabilizada e volta um aviso dizendo qual conta falta.
+
+### 2027 por data de emissão (migrations 000526–000529)
+
+Regra única: **só a data de emissão ≥ 01/01/2027 muda o cálculo**
+(`reforma.PISCOFINSExtintos`, `reforma.SomaNoTotalDoItem`,
+`reforma.IPIReduzidoAZero`). Nota de 2026 continua com PIS, COFINS, IPI e ICMS e
+com o grupo IBS/CBS só informativo (art. 348). Pedido e orçamento usam a data de
+entrega prevista do item (senão a do orçamento, senão hoje) para estimar.
+
+- **Base do IBS/CBS** (art. 12): valor da operação menos ICMS devido, PIS, COFINS
+  e ISS (com diferimento parcial do ICMS, desconta o ICMS devido).
+- **NF-e 2027:** sem PIS/COFINS (linha sem CST de PIS/COFINS gravado não leva
+  o grupo; CST explícito, como o da devolução de venda de 2026, é mantido); IPI CST 51 zerado, salvo NCM marcado
+  `ncm_tax_table.ipi_mantido_zfm` (Zona Franca; salvar o NCM sem o campo,
+  como faz o desktop anterior, mantém o valor gravado); CBS 10,4%, IBS UF 0,05%, IBS
+  município 0,05%; `vItem` = produto + IBS + CBS (NT 2026.008) e `vNFTot` no total
+  (W60a; obrigatórios só a partir de 29/03/2027 em homologação e 26/04/2027 em
+  produção). Pagamento e duplicatas cobrem o `vNFTot`.
+- **Cobrança por empresa** (`ibscbs_parametros.cobranca`, `GET|PUT /reforma/modo`,
+  campo `cobranca`): `POR_FORA` (padrão; cliente paga preço + IBS + CBS) ou
+  `EMBUTIDO` (preço negociado já contém o IBS/CBS: a linha vinda de pedido — faturamento
+  do pedido, da carga, inclusive com vários pedidos, ou do romaneio — faz
+  `vProd = ValorSemTributoEmbutido(preço)` e o total pago fica no negociado).
+- **NF-e de entrada 2027:** valor a pagar = `vNFTot` (sem ele no XML, vNF + IBS +
+  CBS + IS); o custo não desconta IBS/CBS que não foi pago; crédito de IBS/CBS
+  só a partir de 2027 (`entrada.GeraCreditoIBSCBS`); uso e consumo sem crédito
+  leva o IBS/CBS ao custo.
+- **CT-e:** payload no JSON plano da Focus (`POST /v2/cte`, `cte_focus.go`), com
+  grupo IBS/CBS sobre a prestação sem o ICMS; em 2027 `valor_total_dfe` e valor
+  a receber = prestação + IBS + CBS (salvo `EMBUTIDO`).
+- **NFS-e Nacional** (`fiscal_configs.nfse_padrao`, padrão `NACIONAL`;
+  `MUNICIPAL` mantém o ABRASF da prefeitura): `POST /v2/nfsen`, ref com prefixo
+  `nfsen`. A DPS leva só códigos (CST 000, cClassTrib 000001 e cIndOp 100301 por
+  padrão; colunas novas em `nfse`); o ambiente nacional calcula o IBS/CBS.
+  Regras vistas na homologação de 10/12/2026: NBS obrigatória quando há IBS/CBS;
+  alíquota do ISS só para o Simples ME/EPP (fora dele vem da parametrização do
+  município); fora do Simples, a DPS leva os valores aproximados de tributos
+  pela IBPT do serviço (linha da NBS, senão do item da lista sem ponto, na UF
+  da empresa); sem a tabela, só o ISS no municipal — o "não informar" é recusado.
+- **IBS/CBS de CT-e e NFS-e na apuração** (migration 000529, `valor_ibs` e
+  `valor_cbs` em `fiscal_cte` e `nfse`): o valor é gravado ANTES da transmissão
+  (estimativa do ERP, `EstimarIBSCBSDoServico`, base = serviço − ISS) e entra
+  no débito de IBS/CBS do mês (`GetFiscalDebits`) para CT-e `AUTORIZADO` com
+  `focus_ref` (só os emitidos; os recebidos de transportadora ficam fora) e
+  NFS-e `AUTORIZADA`. Simples Nacional não calcula. Em 2027 o título da NFS-e
+  Nacional soma IBS + CBS ao líquido (salvo `EMBUTIDO`); no padrão MUNICIPAL
+  (ABRASF, sem grupo IBS/CBS no RPS) o título fica no líquido e o valor só
+  vai para a apuração; em 2026 nada muda.
+- **Pedido de venda:** a sugestão de tributos usa a entrega da linha; na
+  alteração sem data, a entrega já gravada.
+- **Simples Nacional 2027:** XML sem mudança (campos da NT 2026.005 são
+  opcionais); a prévia avisa (`avisoSimples2027`).
+- **cClassTrib** republicados em 30/10/2026 (410003, 410026, 410999): migration 000528.
+
+Homologação de 10/12/2026 (cópias locais das bases, Focus em homologação):
+NF-e Tecnofer nº 76 (SEFAZ-PR) e Usimac nº 1 (SEFAZ-SP), cStat 100, iguais à
+prévia; NFS-e Nacional Tecnofer nº 1 autorizada; CT-e aceito pelo esquema e
+recusado pela SEFAZ por CNAE (203, emitente não é transportador); prévias de
+2027 da Tecnofer, Usimac e Líder Aço com `vItem`/`vNFTot` e sem PIS/COFINS.
 
 **Fora do escopo (não aplicável ao segmento):** o diferimento (CST 510/515)
 existe na tabela oficial só para energia elétrica (510001, art. 28) e insumos

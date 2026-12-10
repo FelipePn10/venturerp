@@ -3,6 +3,7 @@ package fiscal_uc
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -134,14 +135,86 @@ func aplicarReforma(rt TributacaoReforma, items []*entity.FiscalExitItem, itens 
 		if !ok {
 			linha = ClassificacaoDaLinha{Classificacao: reforma.ClassificacaoPadrao(), Origem: reforma.OrigemPadrao}
 		}
-		op := decimal.NewFromFloat(it.ValorBruto).Add(decimal.NewFromFloat(it.ValorFrete)).Add(decimal.NewFromFloat(it.ValorSeguro)).
-			Sub(decimal.NewFromFloat(it.ValorDesconto))
-		g := reforma.Calcular(rt.Aliquotas, linha.Classificacao, op,
-			decimal.NewFromFloat(it.ValorICMS), decimal.NewFromFloat(it.ValorPIS), decimal.NewFromFloat(it.ValorCOFINS))
+		g := reforma.Calcular(rt.Aliquotas, linha.Classificacao, composicaoDoItem(*it))
 		it.IBSCBS = grupoFocus(g)
 		retrato = append(retrato, reforma.RetratoItem{ItemID: items[i].ID, Origem: linha.Origem, Grupo: g})
 	}
 	return retrato
+}
+
+// composicaoDoItem: os valores da linha transmitida que formam a base do
+// IBS/CBS (LC 214/2025, art. 12). O ICMS é o destacado — no CST 51, o da
+// operação menos o diferido —, e o DIFAL e o FCP da partilha também saem.
+func composicaoDoItem(it focusnfe.NFEItem) reforma.ComposicaoBase {
+	f := decimal.NewFromFloat
+	c := reforma.ComposicaoBase{
+		Produto: f(it.ValorBruto), Frete: f(it.ValorFrete), Seguro: f(it.ValorSeguro), Desconto: f(it.ValorDesconto),
+		PIS: f(it.ValorPIS), COFINS: f(it.ValorCOFINS),
+	}
+	if cstComICMSDestacado[it.CodigoSituacaoTributariaICMS] {
+		c.ICMS = f(it.ValorICMS)
+		if it.CodigoSituacaoTributariaICMS == "51" && it.ValorICMSDiferido != nil {
+			c.ICMS = c.ICMS.Sub(f(*it.ValorICMSDiferido))
+		}
+	}
+	if u := it.UFDest; u != nil {
+		c.ICMSUFDest, c.FCPUFDest = f(u.ValorDestino), f(u.ValorFCP)
+	}
+	return c
+}
+
+// cstComICMSDestacado: CST/CSOSN cujo vICMS vai na nota (os mesmos que a
+// Focus recebe com base, alíquota e valor).
+var cstComICMSDestacado = map[string]bool{"00": true, "10": true, "20": true, "51": true, "70": true, "90": true, "900": true}
+
+// fecharTotaisReforma: a partir de 2027 o IBS e a CBS somam no total do item
+// (vItem) e da nota (vNFTot) — NT 2026.008, regra VB01-10 (exceção 1 só para
+// 2025 e 2026). Em 2026 nada vai: a Focus totaliza e o total não muda.
+//
+// vItem = vProd − vDesc − vICMSDeson (motivo com dedução) + vICMSST + vFrete +
+// vSeg + vIPI + vIBS + vCBS. vNFTot = Σ vItem; vNF (valor_total) segue sem o
+// IBS/CBS.
+func fecharTotaisReforma(payload *focusnfe.NFEPayload, retrato []reforma.RetratoItem, emissao time.Time) {
+	if len(retrato) == 0 || !reforma.SomaNoTotalDoItem(emissao) {
+		return
+	}
+	f := decimal.NewFromFloat
+	var base, ibsUF, ibsMun, ibs, cbs, total decimal.Decimal
+	for i := range payload.Items {
+		if i >= len(retrato) {
+			break
+		}
+		it := &payload.Items[i]
+		g := retrato[i].Grupo
+		v := f(it.ValorBruto).Sub(f(it.ValorDesconto)).Add(f(it.ValorFrete)).Add(f(it.ValorSeguro)).Add(f(it.ValorIPI))
+		if it.ValorICMSST != nil {
+			v = v.Add(f(*it.ValorICMSST))
+		}
+		if it.MotivoDesoneracao != "" && it.ValorICMSDesonerado > 0 {
+			v = v.Sub(f(it.ValorICMSDesonerado))
+		}
+		v = v.Add(g.IBS).Add(g.CBS.Valor).Round(2)
+		vi := v.InexactFloat64()
+		it.ValorTotalItem = &vi
+		base, ibsUF, ibsMun = base.Add(g.Base), ibsUF.Add(g.IBSUF.Valor), ibsMun.Add(g.IBSMun.Valor)
+		ibs, cbs, total = ibs.Add(g.IBS), cbs.Add(g.CBS.Valor), total.Add(v)
+	}
+	payload.TotaisIBSCBS = &focusnfe.NFETotaisIBSCBS{
+		Base: base.InexactFloat64(), IBSUF: ibsUF.InexactFloat64(), IBSMun: ibsMun.InexactFloat64(),
+		IBS: ibs.InexactFloat64(), CBS: cbs.InexactFloat64(), TotalNota: total.InexactFloat64(),
+	}
+}
+
+// tributosPorForaDaNota: o IBS e a CBS que a nota soma ao que o cliente paga
+// (2027 em diante). Calculado pela mesma montagem do payload, antes dele, para
+// a condição de pagamento parcelar o total certo.
+func tributosPorForaDaNota(rt TributacaoReforma, exit *entity.FiscalExit, items []*entity.FiscalExitItem, cfg *entity.FiscalConfig) (ibs, cbs decimal.Decimal) {
+	if !rt.Aplica || exit == nil || !reforma.SomaNoTotalDoItem(exit.DataEmissao) {
+		return decimal.Zero, decimal.Zero
+	}
+	itens := buildFocusItems(items, cfg)
+	ratearAcessoriasNFe(itens, exit)
+	return totaisDoRetrato(aplicarReforma(rt, items, itens))
 }
 
 func grupoFocus(g reforma.Grupo) *focusnfe.NFEItemIBSCBS {
@@ -173,9 +246,9 @@ func totaisDoRetrato(retrato []reforma.RetratoItem) (ibs, cbs decimal.Decimal) {
 }
 
 // avisoPISCOFINSExtintos: a LC 214/2025 revoga o PIS e a COFINS a partir de
-// 1º/01/2027 (art. 542). Nota de 2027 em diante com valor desses tributos é
-// sinal de classificação fiscal desatualizada — avisa, não impede, porque o
-// tratamento desses grupos no leiaute de 2027 depende de nota técnica.
+// 1º/01/2027 (art. 542). O motor já não os calcula para essa data; nota de
+// 2027 com valor deles foi calculada antes da mudança de data — avisa para
+// recalcular.
 func avisoPISCOFINSExtintos(exit *entity.FiscalExit, items []*entity.FiscalExitItem) []response.PreviaPendenciaNFe {
 	if exit.DataEmissao.Year() < 2027 {
 		return nil
@@ -185,9 +258,46 @@ func avisoPISCOFINSExtintos(exit *entity.FiscalExit, items []*entity.FiscalExitI
 			return []response.PreviaPendenciaNFe{{
 				Nivel: NivelAtencao, Campo: "itens.pis_cofins",
 				Mensagem:     fmt.Sprintf("a linha %d tem PIS/COFINS, extintos a partir de 1º/01/2027 (LC 214/2025, art. 542)", it.Sequence),
-				ComoResolver: "revise as alíquotas de PIS e COFINS da classificação fiscal do item (VFIS0350) conforme a nota técnica vigente",
+				ComoResolver: "recalcule os impostos da nota (salve-a de novo com a data de emissão de 2027): o PIS e a COFINS saem e a CBS os substitui",
 			}}
 		}
 	}
 	return nil
+}
+
+// avisoSimples2027: a NT 2026.005 criou para o Simples Nacional o código de
+// atividade por item (cAtivSN) e a composição do IBS/CBS do DAS (gTribSN).
+// São opcionais no leiaute e a Focus ainda não os recebe; a nota sai sem eles
+// (e sem o grupo IBS/CBS do regime regular), como em 2026.
+func avisoSimples2027(exit *entity.FiscalExit, cfg *entity.FiscalConfig) []response.PreviaPendenciaNFe {
+	if cfg == nil || !regimeSimples(cfg) || !reforma.SomaNoTotalDoItem(exit.DataEmissao) {
+		return nil
+	}
+	return []response.PreviaPendenciaNFe{{
+		Nivel: NivelAtencao, Campo: "emitente.simples_nacional",
+		Mensagem:     "Simples Nacional em 2027: a nota sai sem o código de atividade (cAtivSN) e sem a composição do IBS/CBS do DAS (gTribSN) — opcionais na NT 2026.005 e ainda não aceitos pela emissora",
+		ComoResolver: "nenhuma ação na nota; se a empresa optar pelo regime regular do IBS/CBS, avise o suporte para ativar o grupo do regime regular",
+	}}
+}
+
+// semPISCOFINSPadrao: de 2027 em diante a linha SEM CST de PIS/COFINS gravado
+// não leva o grupo — o "01" que buildFocusItems assume é da época do PIS e
+// iria sem base nem valor (rejeição). O motor já grava o CST vazio em 2027;
+// isto cobre as linhas criadas por outros caminhos. CST explícito fica: a
+// devolução de uma venda de 2026 espelha a nota original.
+func semPISCOFINSPadrao(itens []focusnfe.NFEItem, items []*entity.FiscalExitItem, emissao time.Time) {
+	if !reforma.PISCOFINSExtintos(emissao) {
+		return
+	}
+	for i := range itens {
+		if i >= len(items) {
+			break
+		}
+		if items[i].CstPIS == nil {
+			itens[i].CodigoSituacaoTributariaPIS = ""
+		}
+		if items[i].CstCOFINS == nil {
+			itens[i].CodigoSituacaoTributariaCOFINS = ""
+		}
+	}
 }

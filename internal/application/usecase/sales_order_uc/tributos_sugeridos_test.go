@@ -1,6 +1,8 @@
 package sales_order_uc
 
 import (
+	"time"
+
 	"context"
 	"testing"
 
@@ -39,7 +41,7 @@ func TestPreencherTributos(t *testing.T) {
 	// Sem nada informado: calcula pela regra, sobre o preço com desconto.
 	s := &sugestorFixo{}
 	p, v := linha()
-	if err := preencherTributos(ctx, s, false, 10, 99, decimal.NewFromInt(2), decimal.NewFromInt(100), decimal.NewFromInt(10), p); err != nil {
+	if err := preencherTributos(ctx, s, false, 10, 99, decimal.NewFromInt(2), decimal.NewFromInt(100), decimal.NewFromInt(10), nil, p); err != nil {
 		t.Fatal(err)
 	}
 	if !iguais(v, 5, 19.5, 1.65, 7.6, 4.2) || !s.ultima.ValorUnitario.Equal(decimal.NewFromInt(90)) || *s.ultima.SalesOrderCode != 10 {
@@ -50,7 +52,7 @@ func TestPreencherTributos(t *testing.T) {
 	s = &sugestorFixo{}
 	p, v = linha()
 	v[0] = decimal.NewFromInt(3)
-	_ = preencherTributos(ctx, s, false, 10, 99, decimal.NewFromInt(1), decimal.NewFromInt(100), decimal.Zero, p)
+	_ = preencherTributos(ctx, s, false, 10, 99, decimal.NewFromInt(1), decimal.NewFromInt(100), decimal.Zero, nil, p)
 	if s.chamadas != 0 || !v[0].Equal(decimal.NewFromInt(3)) || !v[1].IsZero() {
 		t.Fatalf("digitado: %v, chamadas %d", *v, s.chamadas)
 	}
@@ -58,14 +60,14 @@ func TestPreencherTributos(t *testing.T) {
 	// Manual, mesmo zerado, fica zerado (venda sem imposto por decisão do vendedor).
 	s = &sugestorFixo{}
 	p, v = linha()
-	_ = preencherTributos(ctx, s, true, 10, 99, decimal.NewFromInt(1), decimal.NewFromInt(100), decimal.Zero, p)
+	_ = preencherTributos(ctx, s, true, 10, 99, decimal.NewFromInt(1), decimal.NewFromInt(100), decimal.Zero, nil, p)
 	if s.chamadas != 0 || !iguais(v, 0, 0, 0, 0, 0) {
 		t.Fatalf("manual: %v, chamadas %d", *v, s.chamadas)
 	}
 
 	// Sem sugestor configurado, nada muda.
 	p, v = linha()
-	if err := preencherTributos(ctx, nil, false, 10, 99, decimal.NewFromInt(1), decimal.NewFromInt(100), decimal.Zero, p); err != nil || !iguais(v, 0, 0, 0, 0, 0) {
+	if err := preencherTributos(ctx, nil, false, 10, 99, decimal.NewFromInt(1), decimal.NewFromInt(100), decimal.Zero, nil, p); err != nil || !iguais(v, 0, 0, 0, 0, 0) {
 		t.Fatalf("sem sugestor: %v %v", *v, err)
 	}
 }
@@ -86,3 +88,19 @@ func TestNormalizarFinalidade(t *testing.T) {
 }
 
 func strPtrTeste(s string) *string { return &s }
+
+// Alterar só o preço de uma linha com entrega em 2027 sugere os tributos de
+// 2027 (sem PIS/COFINS), não os de hoje.
+func TestEntregaDaLinhaNaAlteracao(t *testing.T) {
+	gravada := time.Date(2027, 3, 10, 0, 0, 0, 0, time.UTC)
+	if e := entregaDaLinha(nil, &gravada); e == nil || *e != "2027-03-10" {
+		t.Fatalf("sem data na alteração: %v", e)
+	}
+	nova := "2026-12-20"
+	if e := entregaDaLinha(&nova, &gravada); e != &nova {
+		t.Fatalf("data informada não venceu: %v", e)
+	}
+	if e := entregaDaLinha(nil, nil); e != nil {
+		t.Fatalf("sem data nenhuma: %v", *e)
+	}
+}

@@ -78,8 +78,11 @@ func TestListaDeAliquotasMostraLeiEPendencias(t *testing.T) {
 	if len(lista) != 8 || lista[0].Ano != 2026 || lista[0].Fonte != reforma.FonteLei || *lista[0].CBS != 0.9 {
 		t.Fatalf("2026 pela lei: %+v", lista[0])
 	}
-	if lista[1].Fonte != "PENDENTE" || lista[1].CBS != nil || *lista[1].IBSUF != 0.05 || !strings.Contains(lista[1].Pendencia, "art. 347") {
-		t.Fatalf("2027 sem CBS fica pendente com o IBS da lei: %+v", lista[1])
+	if lista[1].Fonte != reforma.FonteLei || lista[1].CBS == nil || *lista[1].CBS != 10.4 || *lista[1].IBSUF != 0.05 || !strings.Contains(lista[1].Fundamento, "Senado") {
+		t.Fatalf("2027 pela lei e pela resolução do Senado: %+v", lista[1])
+	}
+	if lista[2].Fonte != "PENDENTE" || lista[2].CBS != nil || *lista[2].IBSUF != 0.05 || !strings.Contains(lista[2].Pendencia, "art. 347") {
+		t.Fatalf("2028 sem CBS fica pendente com o IBS da lei: %+v", lista[2])
 	}
 	if lista[3].IBSUF != nil || lista[3].Fonte != "PENDENTE" {
 		t.Fatalf("2029 sem lei nem cadastro: %+v", lista[3])

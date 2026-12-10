@@ -183,4 +183,16 @@ func TestIntegration_CTe_AuthorizationPersistence(t *testing.T) {
 	if upd.FocusRef == nil || *upd.FocusRef != "ref-cte-001" {
 		t.Errorf("focus_ref = %v, want ref-cte-001", upd.FocusRef)
 	}
+
+	// IBS/CBS gravado antes da transmissão: só pela empresa do CT-e.
+	outra := context.WithValue(context.Background(), contextkey.UserKey, &appsecurity.AuthUser{ID: uuid.NewString(), Role: "ADMIN", EnterpriseID: 999999999, EnterpriseCode: 999999999})
+	if err := repo.(*fiscalrepo.FiscalRepositoryPG).GravarIBSCBSDoCTe(outra, created.ID, decimal.NewFromInt(9), decimal.NewFromInt(99)); err == nil {
+		t.Fatal("outra empresa gravou IBS/CBS no CT-e")
+	}
+	if err := repo.(*fiscalrepo.FiscalRepositoryPG).GravarIBSCBSDoCTe(ctx, created.ID, decimal.RequireFromString("0.88"), decimal.RequireFromString("91.52")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.GetCTeByID(ctx, created.ID); err != nil || got.ValorIBS.String() != "0.88" || got.ValorCBS.String() != "91.52" {
+		t.Fatalf("IBS/CBS do CT-e: %+v %v", got, err)
+	}
 }

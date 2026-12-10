@@ -192,6 +192,9 @@ func XMLDaPrevia(p NFEPayload, d DadosDaPrevia) []byte {
 		b.close("gCBS")
 		b.close("IBSCBSTot")
 	}
+	if p.TotaisIBSCBS != nil {
+		b.leaf("vNFTot", v2(p.TotaisIBSCBS.TotalNota))
+	}
 	b.close("total")
 
 	b.open("transp")
@@ -394,6 +397,9 @@ func (b *xmlb) detPrevia(it NFEItem, t *totaisPrevia) {
 	}
 	b.close("imposto")
 	b.leaf("infAdProd", strings.TrimSpace(it.InformacoesAdicionaisItem))
+	if it.ValorTotalItem != nil {
+		b.leaf("vItem", v2(*it.ValorTotalItem))
+	}
 	if it.DFeRefChave != "" && it.DFeRefItem > 0 {
 		b.open("DFeReferenciado")
 		b.leaf("chaveAcesso", soDigitos(it.DFeRefChave))
@@ -529,6 +535,10 @@ func (b *xmlb) icmsPrevia(it NFEItem, t *totaisPrevia) {
 }
 
 func (b *xmlb) contribPrevia(tributo, cst string, base, aliq, valor float64) {
+	// Sem CST: tributo extinto (PIS/COFINS a partir de 2027) — sem grupo.
+	if cst == "" {
+		return
+	}
 	b.open(tributo)
 	switch cst {
 	case "04", "05", "06", "07", "08", "09":

@@ -139,7 +139,7 @@ func montarEntradaDoXML(n *NFeLida, conteudo string, dataEntrada time.Time) (*en
 			AliqCBS:              it.AliqCBS,
 			ValorCBS:             it.ValorCBS,
 			ValorIS:              it.ValorIS,
-			GeraCreditoIBSCBS:    it.ValorIBS.IsPositive() || it.ValorCBS.IsPositive(),
+			GeraCreditoIBSCBS:    entrada.GeraCreditoIBSCBS(n.DataEmissao, it.ValorIBS, it.ValorCBS),
 		}
 		e.Itens = append(e.Itens, item)
 	}
@@ -171,7 +171,7 @@ func parcelasDoXML(n *NFeLida) []*entity.FiscalEntryInstallment {
 	}
 	// Sem duplicata: à vista, pelo líquido (as retenções vão para os títulos
 	// dos impostos a recolher).
-	liquido := n.ValorTotal.Round(2).Sub(n.TotalRetencoes())
+	liquido := n.ValorAPagar().Round(2).Sub(n.TotalRetencoes())
 	if !liquido.IsPositive() {
 		return nil
 	}

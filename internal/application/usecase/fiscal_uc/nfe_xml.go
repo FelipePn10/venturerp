@@ -2,6 +2,7 @@ package fiscal_uc
 
 import (
 	"encoding/xml"
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
 	"strings"
 	"time"
 
@@ -59,6 +60,8 @@ type NFeLida struct {
 	ValorIBS   decimal.Decimal
 	ValorCBS   decimal.Decimal
 	ValorIS    decimal.Decimal
+	// ValorTotalComTributos: vNFTot (2027 em diante); zero quando a nota não traz.
+	ValorTotalComTributos decimal.Decimal
 
 	// Retenções na fonte declaradas na nota (<retTrib>, <ISSQNtot>): o
 	// fornecedor recebe o líquido e a empresa recolhe a diferença.
@@ -270,6 +273,8 @@ type xmlInfNFe struct {
 		ISTot struct {
 			VIS string `xml:"vIS"`
 		} `xml:"ISTot"`
+		// vNFTot (W60a): total com IBS/CBS/IS, de 2027 em diante.
+		VNFTot string `xml:"vNFTot"`
 	} `xml:"total"`
 	Transp struct {
 		ModFrete string `xml:"modFrete"`
@@ -468,6 +473,7 @@ func LerNFe(conteudo []byte) (*NFeLida, error) {
 		ValorIBS:                  dec(inf.Total.IBSCBSTot.GIBS.VIBS),
 		ValorCBS:                  dec(inf.Total.IBSCBSTot.GCBS.VCBS),
 		ValorIS:                   dec(inf.Total.ISTot.VIS),
+		ValorTotalComTributos:     dec(inf.Total.VNFTot),
 		ValorRetPIS:               dec(inf.Total.RetTrib.VRetPIS),
 		ValorRetCOFINS:            dec(inf.Total.RetTrib.VRetCOFINS),
 		ValorRetCSLL:              dec(inf.Total.RetTrib.VRetCSLL),
@@ -671,4 +677,17 @@ func firstNonEmpty(vs ...string) string {
 		}
 	}
 	return ""
+}
+
+// ValorAPagar: o que o fornecedor cobra. De 2027 em diante o IBS/CBS vem por
+// fora do vNF (vNFTot); sem o vNFTot no XML (obrigatório só a partir de
+// 26/04/2027), soma-se o IBS/CBS/IS dos totais.
+func (n *NFeLida) ValorAPagar() decimal.Decimal {
+	if !reforma.SomaNoTotalDoItem(n.DataEmissao) {
+		return n.ValorTotal
+	}
+	if n.ValorTotalComTributos.IsPositive() {
+		return n.ValorTotalComTributos
+	}
+	return n.ValorTotal.Add(n.ValorIBS).Add(n.ValorCBS).Add(n.ValorIS)
 }

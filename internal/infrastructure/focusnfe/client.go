@@ -241,6 +241,9 @@ type NFEItem struct {
 	// número do item nela — a SEFAZ rejeita a devolução sem ele (321).
 	DFeRefChave string `json:"-"`
 	DFeRefItem  int    `json:"-"`
+	// ValorTotalItem é o vItem (VB01): o total do item com todos os tributos —
+	// a partir de 2027, IBS e CBS inclusive. nil = não vai (2026).
+	ValorTotalItem *float64 `json:"-"`
 }
 
 // NFEItemIBSCBS é o grupo IBS/CBS do item (NT 2025.002).
@@ -304,6 +307,16 @@ type NFEPayload struct {
 	// PedidoCompra: número do pedido de compra do cliente (compra/xPed,
 	// campo "pedido_compra" da Focus).
 	PedidoCompra string `json:"-"`
+	// TotaisIBSCBS: grupo IBSCBSTot e vNFTot (W34 a W60). nil = a Focus
+	// totaliza (2026, quando o IBS/CBS não soma no total).
+	TotaisIBSCBS *NFETotaisIBSCBS `json:"-"`
+}
+
+// NFETotaisIBSCBS são os totais da reforma no cabeçalho: base (vBCIBSCBS),
+// IBS estadual, municipal e total, CBS e o total da nota com IBS/CBS/IS
+// (vNFTot = Σ vItem; NT 2025.002, regra W60-10).
+type NFETotaisIBSCBS struct {
+	Base, IBSUF, IBSMun, IBS, CBS, TotalNota float64
 }
 
 // MarshalJSON escreve a nota no formato da API v2 da Focus: campos planos
@@ -397,6 +410,14 @@ func (p NFEPayload) MarshalJSON() ([]byte, error) {
 	if po := strings.TrimSpace(p.PedidoCompra); po != "" {
 		m["pedido_compra"] = po
 	}
+	if t := p.TotaisIBSCBS; t != nil {
+		m["ibs_cbs_base_calculo"] = t.Base
+		m["ibs_uf_valor_total"] = t.IBSUF
+		m["ibs_mun_valor_total"] = t.IBSMun
+		m["ibs_valor_total"] = t.IBS
+		m["cbs_valor_total"] = t.CBS
+		m["ibs_cbs_is_valor_total"] = t.TotalNota
+	}
 	itens := make([]map[string]any, 0, len(p.Items))
 	for _, it := range p.Items {
 		itens = append(itens, it.campos())
@@ -453,7 +474,17 @@ func (it NFEItem) campos() map[string]any {
 		"unidade_tributavel": it.UnidadeComercial, "quantidade_tributavel": it.QuantidadeComercial,
 		"valor_unitario_tributavel": it.ValorUnitarioComercial, "inclui_no_total": 1,
 		"icms_origem": it.OrigemMercadoria, "icms_situacao_tributaria": it.CodigoSituacaoTributariaICMS,
-		"pis_situacao_tributaria": it.CodigoSituacaoTributariaPIS, "cofins_situacao_tributaria": it.CodigoSituacaoTributariaCOFINS,
+	}
+	// CST vazio: PIS e COFINS extintos (emissão a partir de 2027, LC 214/2025,
+	// art. 542) — a NF-e não leva os grupos (NT 2025.002, Q01-20 e S01-20).
+	if it.CodigoSituacaoTributariaPIS != "" {
+		m["pis_situacao_tributaria"] = it.CodigoSituacaoTributariaPIS
+	}
+	if it.CodigoSituacaoTributariaCOFINS != "" {
+		m["cofins_situacao_tributaria"] = it.CodigoSituacaoTributariaCOFINS
+	}
+	if it.ValorTotalItem != nil {
+		m["valor_total_item"] = *it.ValorTotalItem
 	}
 	if it.CEST != "" {
 		m["cest"] = it.CEST
@@ -1204,7 +1235,22 @@ type NFSeResponse struct {
 
 // EmitirNFSe sends POST /nfse?ref={ref} and polls until a terminal state.
 func (c *Client) EmitirNFSe(ctx context.Context, ref string, payload NFSePayload) (*NFSeResponse, error) {
-	body, statusCode, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/nfse?ref=%s", ref), payload)
+	return c.emitirNFSe(ctx, ref, payload)
+}
+
+// EmitirNFSeNacional envia a DPS (POST /v2/nfsen) e acompanha até a resposta
+// final. A referência TEM de começar com PrefixoRefNFSeNacional: é por ela que
+// a consulta e o cancelamento acham o endpoint nacional.
+func (c *Client) EmitirNFSeNacional(ctx context.Context, ref string, dps NFSeNacional) (*NFSeResponse, error) {
+	if !RefNFSeNacional(ref) {
+		return nil, fmt.Errorf("referência %q da NFS-e Nacional sem o prefixo %q", ref, PrefixoRefNFSeNacional)
+	}
+	return c.emitirNFSe(ctx, ref, dps.Campos())
+}
+
+func (c *Client) emitirNFSe(ctx context.Context, ref string, payload any) (*NFSeResponse, error) {
+	rota := rotaNFSe(ref)
+	body, statusCode, err := c.do(ctx, http.MethodPost, fmt.Sprintf("%s?ref=%s", rota, ref), payload)
 	if err != nil {
 		return nil, err
 	}
@@ -1218,7 +1264,7 @@ func (c *Client) EmitirNFSe(ctx context.Context, ref string, payload NFSePayload
 			break
 		}
 		time.Sleep(2 * time.Second)
-		pollBody, _, pollErr := c.do(ctx, http.MethodGet, fmt.Sprintf("/nfse/%s", ref), nil)
+		pollBody, _, pollErr := c.do(ctx, http.MethodGet, fmt.Sprintf("%s/%s", rota, ref), nil)
 		if pollErr == nil {
 			_ = json.Unmarshal(pollBody, &resp)
 		}
@@ -1236,7 +1282,7 @@ func (c *Client) EmitirNFSe(ctx context.Context, ref string, payload NFSePayload
 
 // ConsultarNFSe returns the current status of an NFS-e by ref.
 func (c *Client) ConsultarNFSe(ctx context.Context, ref string) (*NFSeResponse, error) {
-	body, _, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/nfse/%s", ref), nil)
+	body, _, err := c.do(ctx, http.MethodGet, fmt.Sprintf("%s/%s", rotaNFSe(ref), ref), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1250,7 +1296,7 @@ func (c *Client) ConsultarNFSe(ctx context.Context, ref string) (*NFSeResponse, 
 // CancelarNFSe sends DELETE /nfse/{ref} with a justificativa.
 func (c *Client) CancelarNFSe(ctx context.Context, ref, justificativa string) (*NFSeResponse, error) {
 	payload := map[string]string{"justificativa": justificativa}
-	body, _, err := c.do(ctx, http.MethodDelete, fmt.Sprintf("/nfse/%s", ref), payload)
+	body, _, err := c.do(ctx, http.MethodDelete, fmt.Sprintf("%s/%s", rotaNFSe(ref), ref), payload)
 	if err != nil {
 		return nil, err
 	}
@@ -1267,29 +1313,45 @@ func (c *Client) CancelarNFSe(ctx context.Context, ref, justificativa string) (*
 
 // ─── CT-e (Conhecimento de Transporte Eletrônico) ─────────────────────────────
 
-// CTePayload is the subset of the Focus CT-e v2 layout needed to authorize a
-// standard rodoviário CT-e. The caller supplies the structured emission detail;
-// the emitente is filled from the fiscal config.
+// CTePayload é o detalhe de emissão do CT-e como o ERP o guarda
+// (fiscal_cte.emission_data): partes aninhadas, legíveis na tela. A Focus
+// recebe um JSON PLANO (cnpj_emitente, codigo_municipio_inicio, icms_*,
+// ibs_cbs_*…): a conversão é CamposFocus. Antes este struct ia direto para a
+// API — emitente aninhado, sem CFOP, sem tomador e sem códigos IBGE — e a
+// Focus recusava o CT-e.
 type CTePayload struct {
-	NaturezaOperacao    string   `json:"natureza_operacao"`
-	TipoCte             int      `json:"tipo_cte"`        // 0 normal, 1 complemento, 2 anulação, 3 substituto
-	TipoServico         int      `json:"tipo_servico"`    // 0 normal
-	Modal               string   `json:"modal,omitempty"` // "01" rodoviário
-	DataEmissao         string   `json:"data_emissao"`
-	MunicipioInicioUF   string   `json:"uf_inicio"`
-	MunicipioInicio     string   `json:"municipio_inicio"`
-	MunicipioFimUF      string   `json:"uf_fim"`
-	MunicipioFim        string   `json:"municipio_fim"`
-	TomadorServico      *int     `json:"tomador_servico,omitempty"` // 0 rem,1 exp,2 receb,3 dest,4 outros
-	Emitente            CTeParte `json:"emitente"`
-	Remetente           CTeParte `json:"remetente"`
-	Destinatario        CTeParte `json:"destinatario"`
-	ProdutoPredominante string   `json:"produto_predominante,omitempty"`
-	ValorCarga          float64  `json:"valor_carga,omitempty"`
-	ValorTotalPrestacao float64  `json:"valor_total_prestacao"`
-	ValorReceber        float64  `json:"valor_a_receber"`
-	ICMS                CTeICMS  `json:"icms"`
-	RNTRC               string   `json:"rntrc,omitempty"`
+	NaturezaOperacao      string    `json:"natureza_operacao"`
+	CFOP                  string    `json:"cfop"`
+	TipoCte               int       `json:"tipo_cte"`        // 0 normal, 1 complemento, 2 anulação, 3 substituto
+	TipoServico           int       `json:"tipo_servico"`    // 0 normal, 1 subcontratação, 2 redespacho…
+	Modal                 string    `json:"modal,omitempty"` // "01" rodoviário
+	DataEmissao           string    `json:"data_emissao"`
+	MunicipioInicioUF     string    `json:"uf_inicio"`
+	MunicipioInicio       string    `json:"municipio_inicio"`
+	CodigoMunicipioInicio string    `json:"codigo_municipio_inicio,omitempty"`
+	MunicipioFimUF        string    `json:"uf_fim"`
+	MunicipioFim          string    `json:"municipio_fim"`
+	CodigoMunicipioFim    string    `json:"codigo_municipio_fim,omitempty"`
+	TomadorServico        *int      `json:"tomador_servico,omitempty"` // 0 rem,1 exp,2 receb,3 dest,4 outros
+	RetirarMercadoria     *bool     `json:"retirar_mercadoria,omitempty"`
+	Emitente              CTeParte  `json:"emitente"`
+	Remetente             CTeParte  `json:"remetente"`
+	Expedidor             *CTeParte `json:"expedidor,omitempty"`
+	Recebedor             *CTeParte `json:"recebedor,omitempty"`
+	Destinatario          CTeParte  `json:"destinatario"`
+	// Tomador: só com tomador_servico 4 (outros).
+	Tomador             *CTeParte       `json:"tomador,omitempty"`
+	ProdutoPredominante string          `json:"produto_predominante,omitempty"`
+	ValorCarga          float64         `json:"valor_carga,omitempty"`
+	Quantidades         []CTeQuantidade `json:"quantidades,omitempty"`
+	ChavesNFe           []string        `json:"chaves_nfe,omitempty"`
+	ValorTotalPrestacao float64         `json:"valor_total_prestacao"`
+	ValorReceber        float64         `json:"valor_a_receber"`
+	ICMS                CTeICMS         `json:"icms"`
+	RNTRC               string          `json:"rntrc,omitempty"`
+	Observacao          string          `json:"observacao,omitempty"`
+	// IBSCBS é calculado na transmissão (não vem da tela).
+	IBSCBS *CTeIBSCBS `json:"-"`
 }
 
 // CTeParte is a generic party (emitente/remetente/destinatário) for the CT-e.
@@ -1301,12 +1363,22 @@ type CTeParte struct {
 	Fantasia        string `json:"nome_fantasia,omitempty"`
 	Logradouro      string `json:"logradouro,omitempty"`
 	Numero          string `json:"numero,omitempty"`
+	Complemento     string `json:"complemento,omitempty"`
 	Bairro          string `json:"bairro,omitempty"`
 	Municipio       string `json:"municipio,omitempty"`
 	CodigoMunicipio string `json:"codigo_municipio,omitempty"`
 	UF              string `json:"uf,omitempty"`
 	CEP             string `json:"cep,omitempty"`
 	Telefone        string `json:"telefone,omitempty"`
+	Email           string `json:"email,omitempty"`
+}
+
+// CTeQuantidade: infQ da carga. Unidade: 00 M3, 01 KG, 02 TON, 03 UNIDADE,
+// 04 LITROS, 05 MMBTU.
+type CTeQuantidade struct {
+	CodigoUnidade string  `json:"codigo_unidade_medida"`
+	TipoMedida    string  `json:"tipo_medida"`
+	Quantidade    float64 `json:"quantidade"`
 }
 
 // CTeICMS carries the CT-e ICMS taxation (situação tributária + base/alíquota).
@@ -1315,6 +1387,14 @@ type CTeICMS struct {
 	BaseCalculo        float64 `json:"base_calculo,omitempty"`
 	Aliquota           float64 `json:"aliquota,omitempty"`
 	Valor              float64 `json:"valor,omitempty"`
+}
+
+// CTeIBSCBS é o grupo IBSCBS do CT-e (NT CT-e 2025.001): o mesmo da NF-e,
+// mas no nível do documento. TotalDFe (vTotDFe) só de 2027 em diante, quando
+// o IBS/CBS soma ao valor da prestação.
+type CTeIBSCBS struct {
+	NFEItemIBSCBS
+	TotalDFe *float64
 }
 
 // CTeResponse is the Focus response for a CT-e emission/consult.
@@ -1334,7 +1414,7 @@ type CTeResponse struct {
 
 // AutorizarCTe sends POST /cte?ref={ref} and polls until a terminal state.
 func (c *Client) AutorizarCTe(ctx context.Context, ref string, payload CTePayload) (*CTeResponse, error) {
-	body, statusCode, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/cte?ref=%s", ref), payload)
+	body, statusCode, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/cte?ref=%s", ref), payload.CamposFocus())
 	if err != nil {
 		return nil, err
 	}

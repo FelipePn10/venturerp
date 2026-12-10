@@ -7,6 +7,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/entity"
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
 )
 
 // CFOPEntrada é o CFOP com que a NOSSA empresa escritura a entrada. O CFOP do
@@ -153,7 +154,14 @@ func deref(s *string) string {
 // CustoAquisicao é o valor que entra no estoque/custo: o valor contábil menos
 // os tributos que a empresa recupera como crédito. ICMS, PIS e COFINS estão
 // dentro do preço; IPI e ICMS-ST foram somados ao valor contábil.
-func CustoAquisicao(it *entity.FiscalEntryItem) decimal.Decimal {
+//
+// O IBS e a CBS NUNCA estão no valor contábil (vem do vNF, que não os soma):
+// em 2026 são só informativos; de 2027 em diante (porFora) o fornecedor os
+// cobra por fora (vNFTot). Com crédito, vão para "a recuperar" e não tocam o
+// custo; sem crédito (uso e consumo, Simples…), o que foi pago é custo. Antes
+// eram subtraídos do valor como se estivessem no preço — o custo de 2027
+// ficaria uns 10% menor.
+func CustoAquisicao(it *entity.FiscalEntryItem, porFora bool) decimal.Decimal {
 	c := it.ValorContabil
 	if it.GeraCreditoICMS {
 		c = c.Sub(it.ValorICMS)
@@ -167,8 +175,8 @@ func CustoAquisicao(it *entity.FiscalEntryItem) decimal.Decimal {
 	if it.GeraCreditoCOFINS {
 		c = c.Sub(it.ValorCOFINS)
 	}
-	if it.GeraCreditoIBSCBS {
-		c = c.Sub(it.ValorIBS).Sub(it.ValorCBS)
+	if porFora && !it.GeraCreditoIBSCBS {
+		c = c.Add(it.ValorIBS).Add(it.ValorCBS)
 	}
 	if c.IsNegative() {
 		return decimal.Zero
@@ -187,10 +195,16 @@ func CustoAquisicao(it *entity.FiscalEntryItem) decimal.Decimal {
 //     pagar (a diferença de cada plano vai para os títulos de retenção).
 func PlanoFinanceiro(e *entity.FiscalEntry) (base, aPagar decimal.Decimal, alvos, residuo map[entity.ChaveConta]decimal.Decimal) {
 	financeiros := make([]*entity.FiscalEntryItem, 0, len(e.Itens))
+	porFora := IBSCBSPorFora(e)
+	totais := map[entity.ChaveConta]decimal.Decimal{}
 	for _, it := range e.Itens {
 		if it.GeraFinanceiro {
 			financeiros = append(financeiros, it)
-			base = base.Add(it.ValorContabil)
+			v := ValorAPagarDoItem(it, porFora)
+			base = base.Add(v)
+			if k := it.ChaveConta(); k != nil {
+				totais[*k] = totais[*k].Add(v)
+			}
 		}
 	}
 	base = base.Round(2)
@@ -198,7 +212,6 @@ func PlanoFinanceiro(e *entity.FiscalEntry) (base, aPagar decimal.Decimal, alvos
 	if aPagar.IsNegative() {
 		aPagar = decimal.Zero
 	}
-	totais := TotalPorConta(financeiros)
 	alvos = Escalar(totais, aPagar)
 	residuo = map[entity.ChaveConta]decimal.Decimal{}
 	for k, v := range totais {
@@ -306,4 +319,25 @@ func CreditosDaFinalidade(finalidade string, it *entity.FiscalEntryItem) {
 	case FinalidadeConsumo, FinalidadeImobilizado:
 		it.GeraCreditoICMS, it.GeraCreditoIPI = false, false
 	}
+}
+
+// IBSCBSPorFora: nota de 2027 em diante — o IBS e a CBS somam ao que se paga
+// ao fornecedor (vNFTot = vNF + IBS + CBS; NT 2026.008). Em 2026 não.
+func IBSCBSPorFora(e *entity.FiscalEntry) bool {
+	return e != nil && reforma.SomaNoTotalDoItem(e.DataEmissao)
+}
+
+// ValorAPagarDoItem: o valor contábil (parte do vNF) mais, de 2027 em
+// diante, o IBS/CBS do item, que o fornecedor cobra por fora.
+func ValorAPagarDoItem(it *entity.FiscalEntryItem, porFora bool) decimal.Decimal {
+	if !porFora {
+		return it.ValorContabil
+	}
+	return it.ValorContabil.Add(it.ValorIBS).Add(it.ValorCBS)
+}
+
+// GeraCreditoIBSCBS: só há crédito do IBS/CBS pago — de 2027 em diante. O
+// destaque de 2026 é informativo (LC 214/2025, art. 348) e não dá crédito.
+func GeraCreditoIBSCBS(emissao time.Time, ibs, cbs decimal.Decimal) bool {
+	return reforma.SomaNoTotalDoItem(emissao) && (ibs.IsPositive() || cbs.IsPositive())
 }

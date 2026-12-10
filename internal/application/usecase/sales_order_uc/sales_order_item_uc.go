@@ -86,7 +86,7 @@ func (uc *CreateSalesOrderItemUseCase) Execute(
 		return nil, err
 	}
 
-	if err := preencherTributos(ctx, uc.Tributos, dto.TributosManuais, dto.SalesOrderCode, itemCode, dto.RequestedQty, dto.UnitPrice, dto.DiscountPct,
+	if err := preencherTributos(ctx, uc.Tributos, dto.TributosManuais, dto.SalesOrderCode, itemCode, dto.RequestedQty, dto.UnitPrice, dto.DiscountPct, dto.DeliveryDate,
 		percentuaisDaLinha{IPI: &dto.IPIPct, ICMS: &dto.ICMSPct, PIS: &dto.PISPct, COFINS: &dto.COFINSPct, ST: &dto.STPct}); err != nil {
 		return nil, err
 	}
@@ -261,7 +261,9 @@ func (uc *UpdateSalesOrderItemUseCase) Execute(
 			return nil, err
 		}
 	}
-	if err := preencherTributos(ctx, uc.Tributos, dto.TributosManuais, current.SalesOrderCode, current.ItemCode, dto.RequestedQty, dto.UnitPrice, dto.DiscountPct,
+	// A entrega decide a lei (2027: sem PIS/COFINS, IPI zero). Sem data no
+	// pedido de alteração, vale a gravada — a linha a mantém mais abaixo.
+	if err := preencherTributos(ctx, uc.Tributos, dto.TributosManuais, current.SalesOrderCode, current.ItemCode, dto.RequestedQty, dto.UnitPrice, dto.DiscountPct, entregaDaLinha(dto.DeliveryDate, current.DeliveryDate),
 		percentuaisDaLinha{IPI: &dto.IPIPct, ICMS: &dto.ICMSPct, PIS: &dto.PISPct, COFINS: &dto.COFINSPct, ST: &dto.STPct}); err != nil {
 		return nil, err
 	}

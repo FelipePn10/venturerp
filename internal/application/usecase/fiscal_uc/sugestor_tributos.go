@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -66,6 +67,10 @@ func (s *SugestorTributos) SugerirTributos(ctx context.Context, q ports.Consulta
 	}
 	if q.Finalidade != nil {
 		op.Finalidade = *q.Finalidade
+	}
+	op.DataFatoGerador = time.Now()
+	if q.DataPrevista != nil && !q.DataPrevista.IsZero() {
+		op.DataFatoGerador = *q.DataPrevista
 	}
 	t, err := s.Tributador.Calcular(ctx, op)
 	if err != nil {

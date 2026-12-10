@@ -1568,7 +1568,7 @@ func (app *application) mount() chi.Router {
 	// fiscal module
 	// Customers/SalesOrders completam o destinatário da nota (endereço exigido
 	// pela NF-e) e resolvem a condição de pagamento que vira duplicata e título.
-	createFiscalExitUC := &fiscalUC.CreateFiscalExitUseCase{Repo: fiscalRepository, Auth: authService, Customers: custRepo, SalesOrders: soRepo, Beneficios: fiscalRepo.NewBeneficioFiscalPG(app.db.Pool), Parametros: fiscalRepo.NewParametroICMSIPIPG(app.db.Pool), Cadastro: fiscalRepo.NewCadastroTributarioPG(app.db.Pool), Transportadoras: fiscalRepo.NewCadastroTributarioPG(app.db.Pool), IBPT: ibptRepo.NewIBPTRepositoryPG(app.db.Pool)}
+	createFiscalExitUC := &fiscalUC.CreateFiscalExitUseCase{Repo: fiscalRepository, Auth: authService, Customers: custRepo, SalesOrders: soRepo, Beneficios: fiscalRepo.NewBeneficioFiscalPG(app.db.Pool), Parametros: fiscalRepo.NewParametroICMSIPIPG(app.db.Pool), Cadastro: fiscalRepo.NewCadastroTributarioPG(app.db.Pool), Transportadoras: fiscalRepo.NewCadastroTributarioPG(app.db.Pool), IBPT: ibptRepo.NewIBPTRepositoryPG(app.db.Pool), Reforma: reformaRepo}
 	reformaTributariaHandler := handler.NewReformaTributariaHandler(reformaTributariaUC)
 	// CFOP da nota conferido contra a tabela oficial na prévia e na autorização.
 	cfopCatalogo := fiscalParamsRepo.NewFiscalParamsRepository(queries, app.db.Pool)
@@ -1663,7 +1663,7 @@ func (app *application) mount() chi.Router {
 	// IPI, ICMS e ST antes de faturar).
 	tributador := &fiscalUC.Tributador{Repo: fiscalRepository, Parametros: fiscalRepo.NewParametroICMSIPIPG(app.db.Pool), Cadastro: fiscalRepo.NewCadastroTributarioPG(app.db.Pool)}
 	simularTributacaoHandler := handler.NewSimularTributacaoHandler(&fiscalUC.SimularTributacaoUseCase{
-		Tributador: tributador, Customers: custRepo, Orders: soRepo, Itens: fiscalEntryDocs, ItemsRepo: itemRepo, Auth: authService,
+		Tributador: tributador, Customers: custRepo, Orders: soRepo, Itens: fiscalEntryDocs, ItemsRepo: itemRepo, Auth: authService, Reforma: reformaRepo,
 	})
 	// Orçamento e pedido: linha sem imposto informado é tributada pela regra.
 	sugestorTributos := &fiscalUC.SugestorTributos{Tributador: tributador, Customers: custRepo, Orders: soRepo, Itens: fiscalEntryDocs}
@@ -1828,14 +1828,14 @@ func (app *application) mount() chi.Router {
 
 	// fiscal: CT-e SEFAZ authorization
 	cteAuthorizeHandler := handler.NewCTeAuthorizeHandler(
-		&fiscalUC.AuthorizeCTeUseCase{Repo: fiscalRepository, Auth: authService},
+		&fiscalUC.AuthorizeCTeUseCase{Repo: fiscalRepository, Auth: authService, Reforma: reformaRepo},
 	)
 
 	// fiscal: NFS-e (service invoices)
 	nfseRepository := nfseRepo.NewNFSeRepositoryPG(app.db.Pool)
 	nfseHandler := handler.NewNFSeHandler(
 		&nfse_uc.CreateNFSeUseCase{Repo: nfseRepository, Auth: authService, Clientes: custRepo},
-		&nfse_uc.AuthorizeNFSeUseCase{Repo: nfseRepository, Config: fiscalRepository, Auth: authService, Titulos: fRepo.(nfse_uc.TitulosDaNFSe)},
+		&nfse_uc.AuthorizeNFSeUseCase{Repo: nfseRepository, Config: fiscalRepository, Auth: authService, Titulos: fRepo.(nfse_uc.TitulosDaNFSe), Reforma: reformaRepo, IBPT: ibptRepo.NewIBPTRepositoryPG(app.db.Pool)},
 		&nfse_uc.CancelNFSeUseCase{Repo: nfseRepository, Config: fiscalRepository, Auth: authService, Titulos: fRepo.(nfse_uc.TitulosDaNFSe)},
 		&nfse_uc.ListNFSeUseCase{Repo: nfseRepository, Auth: authService},
 		&nfse_uc.GetNFSeUseCase{Repo: nfseRepository, Auth: authService},

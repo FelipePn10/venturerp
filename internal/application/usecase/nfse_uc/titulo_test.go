@@ -91,7 +91,7 @@ func TestTituloDaNFSePeloValorLiquido(t *testing.T) {
 	venc := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	n := &nfseentity.NFSe{ID: 3, NumeroNFSe: &num, CustomerCode: codigo(7), DataEmissao: time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC),
 		DataVencimento: &venc, ValorServicos: decimal.NewFromInt(1000), ValorLiquido: decimal.NewFromInt(970)}
-	c := tituloDaNFSe(n, [16]byte{}, time.Now())
+	c := tituloDaNFSe(n, [16]byte{}, time.Now(), false)
 	if *c.NumeroDocumento != "NFS-e 6" || *c.ClienteID != 7 || !c.ValorBruto.Equal(decimal.NewFromInt(970)) || !c.DataVencimento.Equal(venc) {
 		t.Fatalf("título = %s cliente %d valor %s venc %v", *c.NumeroDocumento, *c.ClienteID, c.ValorBruto, c.DataVencimento)
 	}

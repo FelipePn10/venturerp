@@ -31,6 +31,12 @@ type NFSeResponse struct {
 
 	ItemListaServico          string  `json:"item_lista_servico"`
 	CodigoTributarioMunicipio *string `json:"codigo_tributario_municipio,omitempty"`
+	CodigoTributacaoNacional  *string `json:"codigo_tributacao_nacional,omitempty"`
+	CodigoNBS                 *string `json:"codigo_nbs,omitempty"`
+	IBSCBSCST                 *string `json:"ibscbs_cst,omitempty"`
+	IBSCBSClassTrib           *string `json:"ibscbs_cclass_trib,omitempty"`
+	IBSCBSIndicadorOperacao   *string `json:"ibscbs_indicador_operacao,omitempty"`
+	ConsumidorFinal           bool    `json:"consumidor_final"`
 	Discriminacao             string  `json:"discriminacao"`
 	CodigoMunicipio           string  `json:"codigo_municipio"`
 	ValorServicos             float64 `json:"valor_servicos"`
@@ -39,6 +45,8 @@ type NFSeResponse struct {
 	IssRetido                 bool    `json:"iss_retido"`
 	ValorISS                  float64 `json:"valor_iss"`
 	ValorLiquido              float64 `json:"valor_liquido"`
+	ValorIBS                  float64 `json:"valor_ibs"`
+	ValorCBS                  float64 `json:"valor_cbs"`
 
 	FocusRef          *string `json:"focus_ref,omitempty"`
 	NumeroNFSe        *string `json:"numero_nfse,omitempty"`

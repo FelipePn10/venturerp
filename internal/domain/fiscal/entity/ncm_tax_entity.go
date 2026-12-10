@@ -16,6 +16,9 @@ type NcmTaxTable struct {
 	CstCofins   string
 	CstIPI      string
 	Description *string
-	IsActive    bool
-	CreatedAt   time.Time
+	// IPIMantidoZFM: produto da lista da industrialização incentivada na Zona
+	// Franca — mantém o IPI a partir de 2027.
+	IPIMantidoZFM bool
+	IsActive      bool
+	CreatedAt     time.Time
 }

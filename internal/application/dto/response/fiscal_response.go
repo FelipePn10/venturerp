@@ -386,6 +386,7 @@ type FiscalConfigResponse struct {
 	CBenefDiferimento          *string `json:"cbenef_diferimento,omitempty"`
 	ObsRetornoIndustrializacao *string `json:"obs_retorno_industrializacao,omitempty"`
 	ObsRetornoSemServico       *string `json:"obs_retorno_sem_servico,omitempty"`
+	NFSePadrao                 string  `json:"nfse_padrao"`
 	CBenefSuspensao            *string `json:"cbenef_suspensao,omitempty"`
 	FocusNfeConfigured         bool    `json:"focus_nfe_configured"`
 	FocusNfeAmbiente           string  `json:"focus_nfe_ambiente"`
@@ -461,17 +462,18 @@ type CartaCorrecaoResponse struct {
 
 // NcmTaxTableResponse is the API representation of an NCM tax table entry.
 type NcmTaxTableResponse struct {
-	ID          int64     `json:"id"`
-	Ncm         string    `json:"ncm"`
-	AliqIPI     float64   `json:"aliq_ipi"`
-	AliqPis     float64   `json:"aliq_pis"`
-	AliqCofins  float64   `json:"aliq_cofins"`
-	CstPis      string    `json:"cst_pis"`
-	CstCofins   string    `json:"cst_cofins"`
-	CstIPI      string    `json:"cst_ipi"`
-	Description *string   `json:"description,omitempty"`
-	IsActive    bool      `json:"is_active"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID            int64     `json:"id"`
+	Ncm           string    `json:"ncm"`
+	AliqIPI       float64   `json:"aliq_ipi"`
+	AliqPis       float64   `json:"aliq_pis"`
+	AliqCofins    float64   `json:"aliq_cofins"`
+	CstPis        string    `json:"cst_pis"`
+	CstCofins     string    `json:"cst_cofins"`
+	CstIPI        string    `json:"cst_ipi"`
+	Description   *string   `json:"description,omitempty"`
+	IPIMantidoZFM bool      `json:"ipi_mantido_zfm"`
+	IsActive      bool      `json:"is_active"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // PedidoParaFaturarResponse é o pedido de venda visto pelo faturamento: o que

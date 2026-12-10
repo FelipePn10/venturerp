@@ -41,12 +41,12 @@ func TestCustoAquisicao_SubtraiSoOsCreditos(t *testing.T) {
 		ValorContabil: d("50000"), ValorICMS: decimal.NewFromFloat(5820), ValorIPI: decimal.NewFromFloat(1500), ValorPIS: decimal.NewFromFloat(792), ValorCOFINS: decimal.NewFromFloat(3648),
 		GeraCreditoICMS: true, GeraCreditoIPI: true, GeraCreditoPIS: true, GeraCreditoCOFINS: true,
 	}
-	if got := CustoAquisicao(it); !got.Equal(d("38240")) {
+	if got := CustoAquisicao(it, false); !got.Equal(d("38240")) {
 		t.Fatalf("custo com todos os créditos = %s, esperado 38240", got)
 	}
 	// Uso e consumo (EPI): não credita nada, o custo é o valor contábil.
 	it.GeraCreditoICMS, it.GeraCreditoIPI, it.GeraCreditoPIS, it.GeraCreditoCOFINS = false, false, false, false
-	if got := CustoAquisicao(it); !got.Equal(d("50000")) {
+	if got := CustoAquisicao(it, false); !got.Equal(d("50000")) {
 		t.Fatalf("custo sem crédito = %s", got)
 	}
 }

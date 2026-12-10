@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -31,6 +32,9 @@ type ReformaTributariaRepository interface {
 	// CandidatosDaNota devolve, por linha da nota da empresa, o cClassTrib do
 	// item, do CFOP e da classificação fiscal vigente na emissão.
 	CandidatosDaNota(ctx context.Context, exitID int64) (map[int64]reforma.Candidatos, error)
+	// CandidatosDasLinhas faz o mesmo para linhas sem nota, na data dada; o
+	// resultado vem na ordem das linhas (DoItem sempre vazio).
+	CandidatosDasLinhas(ctx context.Context, data time.Time, linhas []reforma.LinhaCandidata) ([]reforma.Candidatos, error)
 	// DefinirClassTribDoItem grava (ou limpa, com nil) o cClassTrib próprio de
 	// uma linha de nota ainda não transmitida.
 	DefinirClassTribDoItem(ctx context.Context, exitID, itemID int64, classTrib *string) error

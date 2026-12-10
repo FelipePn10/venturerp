@@ -159,6 +159,9 @@ func (uc *AuthorizeFiscalExitUseCase) Execute(ctx context.Context, id int64) (*r
 	if err != nil {
 		return nil, err
 	}
+	// 2027 em diante: o IBS/CBS entra no que o cliente paga (vNFTot), e a
+	// condição de pagamento parcela esse total.
+	exit.ValorIBS, exit.ValorCBS = tributosPorForaDaNota(rt, exit, items, cfg)
 
 	focusCli := focusnfe.NewClient(*cfg.FocusNfeToken, cfg.FocusNfeAmbiente)
 	focusCli.WithLogger(func(endpoint, method, reqBody, respBody string, statusCode, durationMs int) {
