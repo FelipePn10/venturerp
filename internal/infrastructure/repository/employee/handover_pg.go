@@ -114,13 +114,9 @@ var pendencias = map[entity.HandoverKind]pendencia{
 	},
 	entity.HandoverServiceCall: {
 		lista: `SELECT 'Chamado ' || call_number::text FROM consumer_service_calls
-		         WHERE enterprise_code = $2 AND is_active AND position <> 'RESOLVED'
-		           AND (technician_employee_id = $3 OR responsible_user_code = $4)`,
-		mover: []string{`UPDATE consumer_service_calls
-		            SET technician_employee_id = CASE WHEN technician_employee_id = $3 THEN $6 ELSE technician_employee_id END,
-		                responsible_user_code = CASE WHEN responsible_user_code = $4 THEN $7 ELSE responsible_user_code END
-		          WHERE enterprise_code = $2 AND is_active AND position <> 'RESOLVED'
-		            AND (technician_employee_id = $3 OR responsible_user_code = $4)`},
+		         WHERE enterprise_code = $2 AND is_active AND position <> 'RESOLVED' AND responsible_user_code = $4`,
+		mover: []string{`UPDATE consumer_service_calls SET responsible_user_code = $7
+		          WHERE enterprise_code = $2 AND is_active AND position <> 'RESOLVED' AND responsible_user_code = $4`},
 	},
 	entity.HandoverProductionOrder: {
 		lista: `SELECT 'OF ' || order_number FROM production_orders
