@@ -6,6 +6,11 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.35] — 2026-12-15
+
+- fix(rh): pendência de chamado sem coluna inexistente no banco (`535fda7f`)
+- feat(rh): cadastro de funcionário completo, folha, ponto, férias e delegação de aprovação (`bd64a348`)
+
 ## [v1.19.34] — 2026-12-10
 
 - feat(fiscal): reforma tributária de 2027 em NF-e, CT-e e NFS-e (`c28e88b5`)
