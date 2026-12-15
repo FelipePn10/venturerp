@@ -13,4 +13,10 @@ type AdvanceOperationDTO struct {
 	// ProducedQty (pieces) drives tool-life consumption for GOLPES/PECAS tools when
 	// the operation is completed (DONE). HORAS tools consume ActualHours instead.
 	ProducedQty float64 `json:"produced_qty"`
+	// Quem executou: o operador (código ou crachá, com PIN) e a equipe. Sem
+	// ninguém, vale o funcionário do login; as horas do trecho vão para cada um.
+	EmployeeID *int64          `json:"employee_id,omitempty"`
+	Badge      string          `json:"badge,omitempty"`
+	PIN        string          `json:"pin,omitempty"`
+	Crew       []CrewMemberDTO `json:"crew,omitempty"`
 }

@@ -275,6 +275,13 @@ func (uc *PreviaNFeUseCase) Execute(ctx context.Context, id int64) (*response.Pr
 			reais(exit.ValorProdutos), reais(exit.ValorIPI), reais(exit.ValorICMSST), reais(exit.ValorFrete),
 			reais(exit.ValorSeguro), reais(exit.ValorDesconto), reais(exit.ValorTotal), reais(exit.ValorICMS)),
 	}
+	if t := payload.TotaisIBSCBS; t != nil {
+		out.Totais.ValorIBS, out.Totais.ValorCBS = t.IBS, t.CBS
+		v := t.TotalNota
+		out.Totais.ValorTotalComTributos = &v
+		out.Totais.Conferencia += fmt.Sprintf("; com IBS %s e CBS %s por fora, o cliente paga %s (vNFTot)",
+			reais(decimal.NewFromFloat(t.IBS)), reais(decimal.NewFromFloat(t.CBS)), reais(decimal.NewFromFloat(t.TotalNota)))
+	}
 
 	out.Pagamento = response.PreviaPagamentoNFe{
 		CondicaoCode: plano.CondicaoCode, CondicaoDescricao: plano.CondicaoDescricao,

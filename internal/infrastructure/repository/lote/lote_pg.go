@@ -40,7 +40,8 @@ const colunasLote = `l.id, l.numero, l.origem, l.status, l.item_code, l.mask, l.
 	l.supplier_code, l.purchase_order_code, l.purchase_order_item_code, l.fiscal_entry_code, l.receiving_notice_code,
 	l.production_order_id, l.route_operation_id, l.receiving_route_id, l.inspection_plan_id, l.sampling_procedure_id,
 	l.chave_amostragem, l.plano, l.pulado, l.certificado, l.nota_fornecedor, l.modelo, l.observacoes, l.motivo_cancelamento,
-	l.legacy_kind, l.legacy_id, l.created_at, l.created_by, l.updated_at`
+	l.legacy_kind, l.legacy_id, l.created_at, l.created_by, l.updated_at, l.inspector_employee_id,
+	(SELECT COALESCE(NULLIF(e.social_name, ''), e.name) FROM employees e WHERE e.id = l.inspector_employee_id AND e.enterprise_id = l.enterprise_id)`
 
 func scanLote(row pgx.Row) (*dom.Lote, error) {
 	var l dom.Lote
@@ -50,7 +51,7 @@ func scanLote(row pgx.Row) (*dom.Lote, error) {
 		&l.SupplierCode, &l.PurchaseOrderCode, &l.PurchaseOrderItemCode, &l.FiscalEntryCode, &l.ReceivingNoticeCode,
 		&l.ProductionOrderID, &l.RouteOperationID, &l.ReceivingRouteID, &l.InspectionPlanID, &l.ProcedimentoID,
 		&l.ChaveAmostragem, &plano, &l.Pulado, &l.Certificado, &l.NotaFornecedor, &l.Modelo, &l.Observacoes, &l.MotivoCancelamento,
-		&l.LegacyKind, &l.LegacyID, &l.CreatedAt, &l.CreatedBy, &l.UpdatedAt); err != nil {
+		&l.LegacyKind, &l.LegacyID, &l.CreatedAt, &l.CreatedBy, &l.UpdatedAt, &l.InspectorEmployeeID, &l.InspectorName); err != nil {
 		return nil, err
 	}
 	l.Origem, l.Status = dom.Origem(origem), dom.Status(status)
@@ -315,10 +316,34 @@ func (r *PG) GravarResultados(ctx context.Context, loteID int64, rs []dom.Result
 			return errorsuc.NewValidationError(fmt.Sprintf("a característica %d não pertence a este lote", x.CaracteristicaID))
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE quality_inspection_lots SET updated_at = NOW() WHERE id = $1 AND enterprise_id = $2`, loteID, empresa); err != nil {
+	// Sem inspetor escolhido, fica o funcionário ligado ao login de quem gravou.
+	if _, err := tx.Exec(ctx, `UPDATE quality_inspection_lots SET updated_at = NOW(),
+			inspector_employee_id = COALESCE(inspector_employee_id,
+			  (SELECT id FROM employees WHERE user_id = $3 AND enterprise_id = $2 AND situation = 'ACTIVE' ORDER BY id LIMIT 1))
+		 WHERE id = $1 AND enterprise_id = $2`, loteID, empresa, por); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func (r *PG) DefinirInspetor(ctx context.Context, loteID int64, employeeID *int64) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE quality_inspection_lots SET inspector_employee_id = $3, updated_at = NOW()
+		 WHERE id = $1 AND enterprise_id = $2 AND status = $4`, loteID, empresa, employeeID, string(dom.Aberto))
+	if err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "23503" {
+			return errorsuc.NewValidationError("o inspetor não é funcionário desta empresa")
+		}
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errorsuc.NewValidationError("lote não encontrado ou já decidido: o inspetor não pode mais ser trocado")
+	}
+	return nil
 }
 
 func (r *PG) Almoxarifados(ctx context.Context, ids []int64) (map[int64]dom.Almoxarifado, error) {

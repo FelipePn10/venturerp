@@ -13,7 +13,9 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
+	employeeuc "github.com/FelipePn10/panossoerp/internal/application/usecase/employee"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
+	employeeentity "github.com/FelipePn10/panossoerp/internal/domain/employee/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/production_order/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/production_order/repository"
 	"github.com/shopspring/decimal"
@@ -25,6 +27,9 @@ type ProductionScannerUseCase struct {
 	// CustoAutomatico recalcula o custo real da OF depois da leitura que
 	// apontou peças ou fechou etapa (horas). Opcional.
 	CustoAutomatico *SettleProductionCostUseCase
+	// Equipe identifica o operador (id do posto ou crachá + PIN) e confere as
+	// habilitações da etapa e da máquina. Opcional.
+	Equipe EquipePreparer
 }
 
 func (uc *ProductionScannerUseCase) CreateToken(ctx context.Context, dto request.CreateProductionScanTokenDTO) (*response.ProductionScanTokenResponse, error) {
@@ -97,7 +102,7 @@ func (uc *ProductionScannerUseCase) Scan(ctx context.Context, dto request.Produc
 	if good.IsNegative() || scrap.IsNegative() || hours.IsNegative() {
 		return nil, errorsuc.NewValidationError("quantidades e horas nao podem ser negativas")
 	}
-	if action == entity.ScanAppoint && (dto.EmployeeID == nil || *dto.EmployeeID <= 0) {
+	if action == entity.ScanAppoint && (dto.EmployeeID == nil || *dto.EmployeeID <= 0) && strings.TrimSpace(dto.Badge) == "" {
 		return nil, errorsuc.NewValidationError("informe o operador")
 	}
 	if scrap.IsPositive() && (dto.ScrapReason == nil || strings.TrimSpace(*dto.ScrapReason) == "") {
@@ -106,7 +111,33 @@ func (uc *ProductionScannerUseCase) Scan(ctx context.Context, dto request.Produc
 	payload, _ := json.Marshal(dto)
 	fingerprint := sha256.Sum256(payload)
 	tokenHash := sha256.Sum256([]byte(dto.Token))
-	res, err := uc.Repo.ExecuteScan(ctx, entity.ScanCommand{EnterpriseID: enterpriseID, UserID: userID, TokenHash: tokenHash[:], Action: action, IdempotencyKey: dto.IdempotencyKey, DeviceID: dto.DeviceID, Fingerprint: fingerprint[:], EmployeeID: dto.EmployeeID, MachineID: dto.MachineID, GoodQuantity: good, ScrapQuantity: scrap, Hours: hours, ScrapReason: dto.ScrapReason, CompleteOperation: dto.CompleteOperation})
+	command := entity.ScanCommand{EnterpriseID: enterpriseID, UserID: userID, TokenHash: tokenHash[:], Action: action, IdempotencyKey: dto.IdempotencyKey, DeviceID: dto.DeviceID, Fingerprint: fingerprint[:], EmployeeID: dto.EmployeeID, MachineID: dto.MachineID, GoodQuantity: good, ScrapQuantity: scrap, Hours: hours, ScrapReason: dto.ScrapReason, CompleteOperation: dto.CompleteOperation}
+	var avisos []string
+	if action == entity.ScanAppoint && uc.Equipe != nil {
+		ordem, etapa, err := uc.Repo.ScanTarget(ctx, enterpriseID, tokenHash[:])
+		if err != nil {
+			return nil, err
+		}
+		// O posto guarda o id do operador; o crachá dispensa a escolha.
+		membro := employeeuc.CrewMemberInput{ID: dto.EmployeeID, Badge: dto.Badge, PIN: dto.PIN, Hours: &hours}
+		if strings.TrimSpace(dto.Badge) != "" {
+			membro.ID = nil
+		}
+		hoje := time.Now()
+		equipe, err := uc.Equipe.PrepareCrew(ctx, employeeuc.CrewInput{Members: []employeeuc.CrewMemberInput{membro},
+			OrderOperationID: etapa, MachineID: dto.MachineID, Day: hoje})
+		if err != nil {
+			return nil, err
+		}
+		lider := equipe.LeaderID()
+		command.EmployeeID = &lider
+		command.Labor = equipe.Entries(ordem, etapa, nil, hoje, employeeentity.LaborFromScan, userID)
+		avisos = equipe.Warnings
+	}
+	res, err := uc.Repo.ExecuteScan(ctx, command)
+	if res != nil && len(avisos) > 0 {
+		res.Warnings = avisos
+	}
 	// A leitura que aponta mexe no custo como o apontamento da tela: material
 	// da baixa automática, peças e horas da etapa. Repetição não muda nada.
 	if err == nil && res != nil && !res.Replayed && action == entity.ScanAppoint {

@@ -44,6 +44,10 @@ func (uc *BaixarContaPagarUseCase) Execute(ctx context.Context, id int64, dto re
 		return errorsuc.NewValidationError(fmt.Sprintf("só título em aberto (pendente, aprovado ou vencido) pode ser pago; este está %s", cp.Status))
 	}
 
+	if cp.StatusAprovacao == entity.AprovacaoRejeitado {
+		return errorsuc.NewValidationError(fmt.Sprintf("o título %d foi rejeitado na aprovação e não pode ser pago", id))
+	}
+
 	dataPagamento, err := time.Parse("2006-01-02", dto.DataPagamento)
 	if err != nil {
 		return errorsuc.NewValidationError("data de pagamento inválida: use o formato AAAA-MM-DD")

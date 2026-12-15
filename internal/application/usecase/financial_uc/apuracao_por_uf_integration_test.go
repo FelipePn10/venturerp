@@ -3,6 +3,7 @@
 package financial_uc_test
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -63,7 +64,8 @@ func TestApuracaoComSTEDIFALPorUF(t *testing.T) {
 	linha(rj, 126, 0, 0, 84, 21)
 
 	uc := &financial_uc.ApurarImpostosUseCase{Repo: financialrepo.NewFinancialRepositoryPG(pool), Auth: &infraauth.AuthService{}}
-	out, err := uc.Execute(a.Ctx, request.ApurarImpostosDTO{Competencia: competencia})
+	// A tela manda AAAA-MM (QA-064: antes zerava tudo por comparar com MM/AAAA).
+	out, err := uc.Execute(a.Ctx, request.ApurarImpostosDTO{Competencia: hoje.Format("2006-01")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +85,26 @@ func TestApuracaoComSTEDIFALPorUF(t *testing.T) {
 		if !achou[imp] {
 			t.Errorf("apuração sem %s", imp)
 		}
+	}
+
+	// Clique duplo (QA-087): duas apurações ao mesmo tempo, um título por imposto.
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, _ = uc.Execute(a.Ctx, request.ApurarImpostosDTO{Competencia: competencia}) }()
+	}
+	wg.Wait()
+	var titulos int
+	_ = pool.QueryRow(a.Ctx, `SELECT count(*) FROM contas_pagar WHERE enterprise_id=$1 AND numero_documento LIKE 'APUR-%'`, a.ID).Scan(&titulos)
+	if titulos != len(quer) {
+		t.Fatalf("apurar de novo criou títulos repetidos: %d, quer %d", titulos, len(quer))
+	}
+	lidas, err := (&financial_uc.GetTaxAssessmentUseCase{Repo: financialrepo.NewFinancialRepositoryPG(pool), Auth: &infraauth.AuthService{}}).List(a.Ctx, hoje.Format("2006-01"))
+	if err != nil || len(lidas) != len(out) {
+		t.Fatalf("consulta pela competência AAAA-MM: %v, %d de %d", err, len(lidas), len(out))
+	}
+	if _, err := uc.Execute(a.Ctx, request.ApurarImpostosDTO{Competencia: "13/2026"}); err == nil {
+		t.Fatal("competência inválida aceita")
 	}
 
 	// A outra empresa não tem nada a apurar desta.

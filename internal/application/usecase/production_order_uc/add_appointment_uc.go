@@ -10,8 +10,10 @@ import (
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
+	employeeuc "github.com/FelipePn10/panossoerp/internal/application/usecase/employee"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/employeeresolution"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
+	employeeentity "github.com/FelipePn10/panossoerp/internal/domain/employee/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/production_order/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/production_order/repository"
 	stockentity "github.com/FelipePn10/panossoerp/internal/domain/stock/entity"
@@ -34,12 +36,29 @@ type AddAppointmentUseCase struct {
 	// Transacao grava o apontamento e as baixas dos componentes juntos: ou os
 	// dois, ou nenhum. Sem ela (testes), roda direto nos repositórios.
 	Transacao EmTransacaoApontamento
+	// Equipe identifica as pessoas (crachá/PIN) e confere as habilitações; as
+	// horas por pessoa entram na transação (ApontamentoRepos.Pessoas). Sem
+	// ela, só o operador é resolvido, como antes.
+	Equipe EquipePreparer
+	// Pessoas grava as horas fora de transação (testes sem Transacao).
+	Pessoas LaborRecorder
+}
+
+// EquipePreparer é o pedaço do chão de fábrica que o apontamento usa.
+type EquipePreparer interface {
+	PrepareCrew(ctx context.Context, in employeeuc.CrewInput) (*employeeuc.Crew, error)
+}
+
+// LaborRecorder grava as horas por pessoa.
+type LaborRecorder interface {
+	RecordLabor(ctx context.Context, entries []employeeentity.LaborEntry) error
 }
 
 // ApontamentoRepos são os repositórios ligados à transação do apontamento.
 type ApontamentoRepos struct {
 	Ordens  repository.ProductionOrderRepository
 	Estoque stockrepo.StockRepository
+	Pessoas LaborRecorder
 }
 
 // EmTransacaoApontamento roda fn numa transação; erro devolvido desfaz tudo.
@@ -70,16 +89,43 @@ func (uc *AddAppointmentUseCase) executar(
 	if dto.ProductionOrderID <= 0 {
 		return nil, errorsuc.NewValidationError("ordem de fabricacao obrigatoria")
 	}
-	if dto.EmployeeID == nil || *dto.EmployeeID <= 0 {
+	temOperador := (dto.EmployeeID != nil && *dto.EmployeeID > 0) || strings.TrimSpace(dto.Badge) != ""
+	if !temOperador && (uc.Equipe == nil || len(dto.Crew) == 0) {
 		return nil, errorsuc.NewValidationError("informe o operador")
 	}
-	operador, err := employeeresolution.ResolveID(ctx, uc.Employees, *dto.EmployeeID)
-	if err != nil {
-		return nil, err
-	}
-	dto.EmployeeID = &operador
 	if err := conferirHorasDoApontamento(dto.StartTime, dto.EndTime); err != nil {
 		return nil, err
+	}
+	// Data vazia é hoje; data mal digitada é erro (antes virava "hoje" em silêncio).
+	if msg := datetime.PrimeiraInvalida(datetime.Campo("data do apontamento", &dto.AppointmentDate)); msg != "" {
+		return nil, errorsuc.NewValidationError(msg)
+	}
+	appointmentDate := datetime.ParseDateOrDefault(dto.AppointmentDate, time.Now())
+
+	var equipe *employeeuc.Crew
+	if uc.Equipe != nil {
+		membros := make([]employeeuc.CrewMemberInput, 0, len(dto.Crew)+1)
+		if temOperador {
+			membros = append(membros, employeeuc.CrewMemberInput{CodeOrID: dto.EmployeeID, Badge: dto.Badge, PIN: dto.PIN, Hours: dto.Hours})
+		}
+		for _, m := range dto.Crew {
+			membros = append(membros, employeeuc.CrewMemberInput{CodeOrID: m.EmployeeID, Badge: m.Badge, PIN: m.PIN, Hours: m.Hours})
+		}
+		if equipe, err = uc.Equipe.PrepareCrew(ctx, employeeuc.CrewInput{Members: membros, OrderOperationID: dto.OperationID,
+			MachineID: dto.MachineID, Day: appointmentDate, DefaultHours: horasDoIntervalo(dto.StartTime, dto.EndTime)}); err != nil {
+			return nil, err
+		}
+		lider := equipe.LeaderID()
+		dto.EmployeeID = &lider
+	} else {
+		if dto.EmployeeID == nil || *dto.EmployeeID <= 0 {
+			return nil, errorsuc.NewValidationError("informe o operador")
+		}
+		operador, err := employeeresolution.ResolveID(ctx, uc.Employees, *dto.EmployeeID)
+		if err != nil {
+			return nil, err
+		}
+		dto.EmployeeID = &operador
 	}
 	if dto.ProducedQty.IsNegative() || dto.ScrappedQty.IsNegative() || !dto.ProducedQty.Add(dto.ScrappedQty).IsPositive() {
 		return nil, errorsuc.NewValidationError("quantidades boas/refugadas devem ser nao negativas e possuir total maior que zero")
@@ -87,12 +133,6 @@ func (uc *AddAppointmentUseCase) executar(
 	if dto.ScrappedQty.IsPositive() && (dto.ScrapReason == nil || strings.TrimSpace(*dto.ScrapReason) == "") {
 		return nil, errorsuc.NewValidationError("informe o motivo do refugo")
 	}
-
-	// Data vazia é hoje; data mal digitada é erro (antes virava "hoje" em silêncio).
-	if msg := datetime.PrimeiraInvalida(datetime.Campo("data do apontamento", &dto.AppointmentDate)); msg != "" {
-		return nil, errorsuc.NewValidationError(msg)
-	}
-	appointmentDate := datetime.ParseDateOrDefault(dto.AppointmentDate, time.Now())
 
 	appointment := &entity.ProductionAppointment{
 		ProductionOrderID: dto.ProductionOrderID,
@@ -106,6 +146,7 @@ func (uc *AddAppointmentUseCase) executar(
 		ScrapReason:       dto.ScrapReason,
 		Notes:             dto.Notes,
 		CreatedBy:         dto.CreatedBy,
+		OperationID:       dto.OperationID,
 	}
 
 	// Os materiais são lidos antes de gravar qualquer coisa: se a leitura
@@ -122,7 +163,7 @@ func (uc *AddAppointmentUseCase) executar(
 	emTransacao := uc.Transacao
 	if emTransacao == nil {
 		emTransacao = func(ctx context.Context, fn func(ApontamentoRepos) error) error {
-			return fn(ApontamentoRepos{Ordens: uc.Repo, Estoque: uc.StockRepo})
+			return fn(ApontamentoRepos{Ordens: uc.Repo, Estoque: uc.StockRepo, Pessoas: uc.Pessoas})
 		}
 	}
 	var saved *entity.ProductionAppointment
@@ -137,6 +178,12 @@ func (uc *AddAppointmentUseCase) executar(
 		}
 		if saved, err = r.Ordens.AddAppointment(ctx, appointment); err != nil {
 			return err
+		}
+		if equipe != nil && r.Pessoas != nil {
+			if err := r.Pessoas.RecordLabor(ctx, equipe.Entries(dto.ProductionOrderID, dto.OperationID, &saved.ID,
+				appointmentDate, employeeentity.LaborFromAppointment, dto.CreatedBy)); err != nil {
+				return err
+			}
 		}
 		for _, mov := range baixas {
 			if _, err := r.Estoque.CreateMovement(ctx, mov); err != nil {
@@ -159,7 +206,39 @@ func (uc *AddAppointmentUseCase) executar(
 	if err != nil {
 		return nil, err
 	}
+	if equipe != nil {
+		saved.Warnings = equipe.Warnings
+		for _, m := range equipe.Members {
+			saved.Crew = append(saved.Crew, entity.AppointmentWorker{EmployeeID: m.EmployeeID, Name: m.Name, Hours: m.Hours})
+		}
+	}
 	return saved, nil
+}
+
+// horasDoIntervalo: as horas entre início e fim (virando a meia-noite quando o
+// fim é menor); sem os dois, zero.
+func horasDoIntervalo(inicio, fim *string) decimal.Decimal {
+	ler := func(v *string) (time.Time, bool) {
+		if v == nil {
+			return time.Time{}, false
+		}
+		for _, formato := range []string{"15:04", "15:04:05"} {
+			if t, err := time.Parse(formato, strings.TrimSpace(*v)); err == nil {
+				return t, true
+			}
+		}
+		return time.Time{}, false
+	}
+	a, ok1 := ler(inicio)
+	b, ok2 := ler(fim)
+	if !ok1 || !ok2 {
+		return decimal.Zero
+	}
+	d := b.Sub(a)
+	if d < 0 {
+		d += 24 * time.Hour
+	}
+	return decimal.NewFromFloat(d.Hours()).Round(4)
 }
 
 var notaBaixaAutomatica = "Baixa automática do apontamento"

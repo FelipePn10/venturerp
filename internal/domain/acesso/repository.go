@@ -19,6 +19,12 @@ type Repository interface {
 	// DefinirPerfisDoUsuario substitui os perfis do usuário na empresa.
 	DefinirPerfisDoUsuario(ctx context.Context, userID uuid.UUID, perfis []int64, actor uuid.UUID) error
 
+	// AcessoDaPessoa lê o que foi definido para o usuário na empresa da sessão.
+	AcessoDaPessoa(ctx context.Context, userID uuid.UUID) (AcessoDaPessoa, error)
+	// DefinirAcessoDaPessoa substitui perfis, permissões diretas e telas, numa
+	// transação. Recusa ADMIN (não é restringido).
+	DefinirAcessoDaPessoa(ctx context.Context, userID uuid.UUID, a AcessoDaPessoa, actor uuid.UUID) error
+
 	// AcessoDoUsuario lê os perfis ATIVOS do usuário na empresa informada.
 	AcessoDoUsuario(ctx context.Context, userID uuid.UUID, enterpriseID int64) (AcessoDoUsuario, error)
 }

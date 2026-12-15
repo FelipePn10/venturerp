@@ -96,11 +96,12 @@ func (r *CIAPPG) Sincronizar(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Mesma leitura do motor de tributos ("1" ou "simples_nacional" = Simples).
 	var regime string
-	if err := r.pool.QueryRow(ctx, `SELECT COALESCE(regime_tributario,'') FROM fiscal_configs WHERE enterprise_id = $1`, empresa).Scan(&regime); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := r.pool.QueryRow(ctx, `SELECT erp_regime_da_empresa($1)`, empresa).Scan(&regime); err != nil {
 		return err
 	}
-	if regime == "1" {
+	if regime == "SIMPLES" {
 		return nil
 	}
 	tx, err := r.pool.Begin(ctx)

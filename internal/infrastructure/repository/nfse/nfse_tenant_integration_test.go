@@ -95,6 +95,13 @@ func TestReservaDaTransmissaoSoPassaUmaVez(t *testing.T) {
 		t.Fatal("reservou com referência anterior errada")
 	}
 	ref1 := "ref1"
+	// QA-039: recém-reservada, a ref1 pode ainda não ter chegado à Focus — não troca.
+	if _, err := repo.ReservarTransmissao(a.Ctx, nota.ID, "ref2", &ref1); err == nil {
+		t.Fatal("trocou a referência recém-reservada (a Focus podia estar recebendo a ref1)")
+	}
+	if _, err := pool.Exec(context.Background(), `UPDATE nfse SET updated_at = NOW() - interval '3 minutes' WHERE id = $1`, nota.ID); err != nil {
+		t.Fatal(err)
+	}
 	if n, err := repo.ReservarTransmissao(a.Ctx, nota.ID, "ref2", &ref1); err != nil || *n.FocusRef != "ref2" {
 		t.Fatalf("a Focus não recebeu ref1: devia reservar ref2 (%v)", err)
 	}

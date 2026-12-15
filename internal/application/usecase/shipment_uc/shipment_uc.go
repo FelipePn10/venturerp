@@ -238,6 +238,27 @@ func (uc *ShipmentUseCase) ConferItem(ctx context.Context, shipmentCode, itemID 
 
 // Separate moves OPEN → SEPARATED, reserving the picked stock (soft allocation).
 func (uc *ShipmentUseCase) Separate(ctx context.Context, code int64, actor uuid.UUID) error {
+	return uc.SeparateBy(ctx, code, actor, nil)
+}
+
+// quemFez grava o funcionário que fez a etapa (separação ou conferência).
+type quemFez interface {
+	RegistrarQuemFez(ctx context.Context, code int64, etapa entity.ShipmentStatus, employeeID int64) error
+}
+
+func registrarQuemFez(ctx context.Context, repo repository.ShipmentRepository, code int64, etapa entity.ShipmentStatus, employeeID *int64) error {
+	if employeeID == nil || *employeeID == 0 {
+		return nil
+	}
+	q, ok := repo.(quemFez)
+	if !ok {
+		return fmt.Errorf("repositório do romaneio não registra quem fez a etapa")
+	}
+	return q.RegistrarQuemFez(ctx, code, etapa, *employeeID)
+}
+
+// SeparateBy é a separação com quem separou (funcionário; nil = não informado).
+func (uc *ShipmentUseCase) SeparateBy(ctx context.Context, code int64, actor uuid.UUID, separador *int64) error {
 	ship, err := uc.Repo.GetByCode(ctx, code)
 	if err != nil {
 		return err
@@ -274,6 +295,9 @@ func (uc *ShipmentUseCase) Separate(ctx context.Context, code int64, actor uuid.
 		if jaBaixado > 0 {
 			nota = fmt.Sprintf("separação — %d linha(s) já baixada(s) pela NF-e autorizada, sem reserva de estoque", jaBaixado)
 		}
+		if err := registrarQuemFez(ctx, r.Romaneios, code, entity.ShipmentStatusSeparated, separador); err != nil {
+			return err
+		}
 		return r.Romaneios.UpdateStatus(ctx, code, entity.ShipmentStatusSeparated, &actor, nota)
 	})
 }
@@ -285,6 +309,11 @@ type baixaPelaNFe interface {
 
 // Confer moves SEPARATED → CONFERRED. Every line must already be conferred.
 func (uc *ShipmentUseCase) Confer(ctx context.Context, code int64, actor uuid.UUID) error {
+	return uc.ConferBy(ctx, code, actor, nil)
+}
+
+// ConferBy é a conferência com quem conferiu (funcionário; nil = não informado).
+func (uc *ShipmentUseCase) ConferBy(ctx context.Context, code int64, actor uuid.UUID, conferente *int64) error {
 	ship, err := uc.Repo.GetByCode(ctx, code)
 	if err != nil {
 		return err
@@ -299,6 +328,9 @@ func (uc *ShipmentUseCase) Confer(ctx context.Context, code int64, actor uuid.UU
 	}
 	return uc.emTransacao(ctx, func(r RomaneioRepos) error {
 		if err := conferirSituacao(ctx, r.Romaneios, ship); err != nil {
+			return err
+		}
+		if err := registrarQuemFez(ctx, r.Romaneios, code, entity.ShipmentStatusConferred, conferente); err != nil {
 			return err
 		}
 		return r.Romaneios.UpdateStatus(ctx, code, entity.ShipmentStatusConferred, &actor, "conferência")
@@ -370,6 +402,13 @@ func (uc *ShipmentUseCase) Cancel(ctx context.Context, code int64, actor uuid.UU
 	return uc.emTransacao(ctx, func(r RomaneioRepos) error {
 		if err := conferirSituacao(ctx, r.Romaneios, ship); err != nil {
 			return err
+		}
+		// A nota pode ter sido ligada entre a leitura e a trava (QA-041):
+		// confere de novo, já com o romaneio travado.
+		if travado, err := r.Romaneios.GetByCode(ctx, code); err != nil {
+			return err
+		} else if travado.FiscalExitID != nil {
+			return errorsuc.NewConflictError(fmt.Sprintf("o romaneio %d recebeu %s enquanto era cancelado: descarte ou cancele a nota antes", code, travado.NotaDoRomaneio()))
 		}
 		if err := releaseReservations(ctx, r.Estoque, ship.Code, false); err != nil {
 			return err

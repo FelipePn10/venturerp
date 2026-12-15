@@ -23,7 +23,12 @@ func TestPurchaseOrderConsultationFiltersCalculatesAndScopesTenant(t *testing.T)
 	orderNumber := testutil.UniqueCode()
 	itemA, itemB := testutil.UniqueCode(), testutil.UniqueCode()
 	var orderCode, foreignOrder int64
-	if err := pool.QueryRow(ctx, `INSERT INTO purchase_orders(order_number,enterprise_code,created_by,currency_code,freight_value,order_type,kanban_origin,buyer_employee_code,request_type_code) VALUES($1,$2,$3,'USD',5,'OCL',true,77,9) RETURNING code`, orderNumber, enterpriseCode, uuid.New()).Scan(&orderCode); err != nil {
+	// O comprador é funcionário da empresa (FK desde a migração 530).
+	buyer := testutil.UniqueCode()
+	if _, err := pool.Exec(ctx, `INSERT INTO employees(code,name,created_by,enterprise_id) VALUES($1,'Comprador do teste',$2,$3)`, buyer, testutil.Actor(t, pool), enterpriseID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO purchase_orders(order_number,enterprise_code,created_by,currency_code,freight_value,order_type,kanban_origin,buyer_employee_code,request_type_code) VALUES($1,$2,$3,'USD',5,'OCL',true,$4,9) RETURNING code`, orderNumber, enterpriseCode, uuid.New(), buyer).Scan(&orderCode); err != nil {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO purchase_orders(order_number,enterprise_code,created_by) VALUES($1,$2,$3) RETURNING code`, orderNumber, enterpriseCode+987654, uuid.New()).Scan(&foreignOrder); err != nil {
@@ -33,6 +38,7 @@ func TestPurchaseOrderConsultationFiltersCalculatesAndScopesTenant(t *testing.T)
 		pool.Exec(ctx, "DELETE FROM purchase_order_items WHERE purchase_order_code=ANY($1)", []int64{orderCode, foreignOrder})
 		pool.Exec(ctx, "DELETE FROM purchase_orders WHERE code=ANY($1)", []int64{orderCode, foreignOrder})
 		pool.Exec(ctx, "DELETE FROM purchase_order_currency_rates WHERE enterprise_id=$1 AND currency_code='USD'", enterpriseID)
+		pool.Exec(ctx, "DELETE FROM employees WHERE code=$1", buyer)
 	})
 	_, err := pool.Exec(ctx, `INSERT INTO purchase_order_items(purchase_order_code,sequence,item_code,requested_qty,received_qty,cancelled_qty,unit_price,discount_pct,additions,ipi_pct,icms_pct,icms_st_pct) VALUES
 		($1,1,$2,10,6,4,10,10,5,10,18,5),($1,2,$3,10,2,1,2,0,0,0,0,0),($4,1,$2,1,0,0,999,0,0,0,0,0)`, orderCode, itemA, itemB, foreignOrder)
@@ -54,7 +60,7 @@ func TestPurchaseOrderConsultationFiltersCalculatesAndScopesTenant(t *testing.T)
 	}
 	repo := &PurchaseOrderRepositorySQLC{db: pool}
 	today := hoje
-	rows, err := repo.Consult(ctx, purchase_order_uc.PurchaseOrderConsultationFilter{EnterpriseID: enterpriseID, OrderFrom: &orderNumber, OrderTo: &orderNumber, ItemFrom: &itemA, ItemTo: &itemA, Position: purchase_order_uc.PositionCancelled, AllItems: true, Convert: true, TargetCurrency: "BRL", BaseDate: &today, OnlyKanban: true, BuyerCode: ptr64(77), OrderType: "OCL", RequestTypeCode: ptr64(9), Limit: 10})
+	rows, err := repo.Consult(ctx, purchase_order_uc.PurchaseOrderConsultationFilter{EnterpriseID: enterpriseID, OrderFrom: &orderNumber, OrderTo: &orderNumber, ItemFrom: &itemA, ItemTo: &itemA, Position: purchase_order_uc.PositionCancelled, AllItems: true, Convert: true, TargetCurrency: "BRL", BaseDate: &today, OnlyKanban: true, BuyerCode: ptr64(buyer), OrderType: "OCL", RequestTypeCode: ptr64(9), Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}

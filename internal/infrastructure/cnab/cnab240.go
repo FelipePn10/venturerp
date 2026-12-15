@@ -11,6 +11,10 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/shopspring/decimal"
+	"golang.org/x/text/unicode/norm"
 )
 
 // RemessaConfig holds the issuer (cedente/beneficiário) and bank data.
@@ -109,18 +113,18 @@ func GenerateRemessa240(cfg RemessaConfig, titulos []Titulo) (string, error) {
 	writeLine(&b, headerLote(cfg, profile))
 
 	seq := 1 // sequential within the lote (registro detalhe)
-	totalValor := 0.0
+	var totalCentavos int64
 	for _, t := range titulos {
 		writeLine(&b, segmentoP(cfg, profile, t, seq))
 		seq++
 		writeLine(&b, segmentoQ(cfg, t, seq))
 		seq++
-		totalValor += t.Valor
+		totalCentavos += centavos(t.Valor)
 	}
 
 	// Lote records = 2 header/trailer + 2 per título.
 	loteRecords := 2 + seq - 1
-	writeLine(&b, trailerLote(cfg, loteRecords, len(titulos), totalValor))
+	writeLine(&b, trailerLote(cfg, loteRecords, len(titulos), totalCentavos))
 	// File records = header arquivo + lote records + trailer lote + trailer arquivo.
 	fileRecords := 1 + loteRecords + 1
 	writeLine(&b, trailerArquivo(cfg, fileRecords))
@@ -267,17 +271,17 @@ func segmentoQ(cfg RemessaConfig, t Titulo, seq int) string {
 	return s.String()
 }
 
-func trailerLote(cfg RemessaConfig, qtdRegistros, qtdTitulos int, totalValor float64) string {
+func trailerLote(cfg RemessaConfig, qtdRegistros, qtdTitulos int, totalCentavos int64) string {
 	var s strings.Builder
-	s.WriteString(padNum(cfg.BankCode, 3))                    // 001-003 banco
-	s.WriteString("0001")                                     // lote
-	s.WriteString("5")                                        // registro = 5
-	s.WriteString(strings.Repeat(" ", 9))                     // CNAB
-	s.WriteString(padNum(fmt.Sprintf("%d", qtdRegistros), 6)) // qtd registros lote
-	s.WriteString(padNum(fmt.Sprintf("%d", qtdTitulos), 6))   // qtd títulos cobrança
-	s.WriteString(padNum(valorStr(totalValor), 17))           // valor total títulos
-	s.WriteString(strings.Repeat("0", 6+17+6+17))             // demais totais zerados
-	s.WriteString(strings.Repeat(" ", 31))                    // referência débito / CNAB
+	s.WriteString(padNum(cfg.BankCode, 3))                      // 001-003 banco
+	s.WriteString("0001")                                       // lote
+	s.WriteString("5")                                          // registro = 5
+	s.WriteString(strings.Repeat(" ", 9))                       // CNAB
+	s.WriteString(padNum(fmt.Sprintf("%d", qtdRegistros), 6))   // qtd registros lote
+	s.WriteString(padNum(fmt.Sprintf("%d", qtdTitulos), 6))     // qtd títulos cobrança
+	s.WriteString(padNum(fmt.Sprintf("%d", totalCentavos), 17)) // valor total títulos
+	s.WriteString(strings.Repeat("0", 6+17+6+17))               // demais totais zerados
+	s.WriteString(strings.Repeat(" ", 31))                      // referência débito / CNAB
 	// Pad/truncate to 240 happens in writeLine.
 	return s.String()
 }
@@ -316,18 +320,39 @@ func padNum(s string, n int) string {
 }
 
 // padAlpha left-aligns text in a field of width n, space-filled, upper-cased.
+// O arquivo é ASCII de largura fixa: "SÃO JOÃO" vira "SAO JOAO". Antes o len()
+// contava bytes UTF-8 e cada acento encurtava a linha (QA-076).
 func padAlpha(s string, n int) string {
-	s = strings.ToUpper(s)
+	s = asciiMaiusculo(s)
 	if len(s) > n {
 		return s[:n]
 	}
 	return s + strings.Repeat(" ", n-len(s))
 }
 
+func asciiMaiusculo(s string) string {
+	var b strings.Builder
+	for _, r := range norm.NFD.String(strings.ToUpper(s)) {
+		switch {
+		case unicode.Is(unicode.Mn, r):
+			// acento separado da letra: sai
+		case r < 128 && unicode.IsPrint(r):
+			b.WriteRune(r)
+		default:
+			b.WriteByte(' ')
+		}
+	}
+	return b.String()
+}
+
+// centavos: o valor em centavos inteiros (soma sem erro de ponto flutuante).
+func centavos(v float64) int64 {
+	return decimal.NewFromFloat(v).Shift(2).Round(0).IntPart()
+}
+
 // valorStr renders a monetary value as cents with no separators.
 func valorStr(v float64) string {
-	cents := int64(v*100 + 0.5)
-	return fmt.Sprintf("%d", cents)
+	return fmt.Sprintf("%d", centavos(v))
 }
 
 func dateOrZero(t time.Time) string {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -190,12 +191,14 @@ func (r *PG) ListarUsuarios(ctx context.Context) ([]dom.UsuarioDaEmpresa, error)
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT u.id, COALESCE(u.name, ''), COALESCE(u.email, ''), COALESCE(ue.role, ''), COALESCE(u.is_active, TRUE),
-		       COALESCE(array_agg(up.perfil_id ORDER BY up.perfil_id) FILTER (WHERE up.perfil_id IS NOT NULL), '{}')
+		       COALESCE(array_agg(up.perfil_id ORDER BY up.perfil_id) FILTER (WHERE up.perfil_id IS NOT NULL), '{}'),
+		       (SELECT COUNT(*) FROM acesso_usuario_permissoes d WHERE d.enterprise_id = ue.enterprise_id AND d.user_id = ue.user_id),
+		       (SELECT COUNT(*) FROM acesso_usuario_telas t WHERE t.enterprise_id = ue.enterprise_id AND t.user_id = ue.user_id)
 		  FROM user_enterprises ue
 		  JOIN users u ON u.id = ue.user_id
 		  LEFT JOIN acesso_usuario_perfis up ON up.user_id = ue.user_id AND up.enterprise_id = ue.enterprise_id
 		 WHERE ue.enterprise_id = $1
-		 GROUP BY u.id, u.name, u.email, ue.role, u.is_active
+		 GROUP BY u.id, u.name, u.email, ue.role, u.is_active, ue.enterprise_id, ue.user_id
 		 ORDER BY lower(COALESCE(u.name, u.email, ''))`, empresa)
 	if err != nil {
 		return nil, fmt.Errorf("listando os usuários da empresa: %w", err)
@@ -204,7 +207,7 @@ func (r *PG) ListarUsuarios(ctx context.Context) ([]dom.UsuarioDaEmpresa, error)
 	out := []dom.UsuarioDaEmpresa{}
 	for rows.Next() {
 		var u dom.UsuarioDaEmpresa
-		if err := rows.Scan(&u.UserID, &u.Nome, &u.Email, &u.Papel, &u.Ativo, &u.Perfis); err != nil {
+		if err := rows.Scan(&u.UserID, &u.Nome, &u.Email, &u.Papel, &u.Ativo, &u.Perfis, &u.Diretas, &u.Telas); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -275,6 +278,127 @@ func (r *PG) AcessoDoUsuario(ctx context.Context, userID uuid.UUID, enterpriseID
 			a.Permissoes.Unir(dom.Permissoes{dom.Modulo(*m): {dom.Acao(*ac): true}})
 		}
 	}
-	a.Restrito = len(a.Perfis) > 0
-	return a, rows.Err()
+	if err := rows.Err(); err != nil {
+		return dom.AcessoDoUsuario{}, err
+	}
+	rows.Close()
+	diretas, telas, err := r.diretasETelas(ctx, r.pool, userID, enterpriseID)
+	if err != nil {
+		return dom.AcessoDoUsuario{}, err
+	}
+	a.Permissoes.Unir(diretas)
+	a.Telas = telas
+	a.Restrito = len(a.Perfis) > 0 || len(diretas) > 0 || len(telas) > 0
+	return a, nil
+}
+
+type consulta interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func (r *PG) diretasETelas(ctx context.Context, q consulta, userID uuid.UUID, enterpriseID int64) (dom.Permissoes, []string, error) {
+	p := dom.Permissoes{}
+	rows, err := q.Query(ctx, `SELECT modulo, acao FROM acesso_usuario_permissoes WHERE user_id = $1 AND enterprise_id = $2`, userID, enterpriseID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lendo as permissões diretas: %w", err)
+	}
+	for rows.Next() {
+		var m, a string
+		if err := rows.Scan(&m, &a); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		p.Unir(dom.Permissoes{dom.Modulo(m): {dom.Acao(a): true}})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	telas := []string{}
+	rows, err = q.Query(ctx, `SELECT tela FROM acesso_usuario_telas WHERE user_id = $1 AND enterprise_id = $2 ORDER BY tela`, userID, enterpriseID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lendo as telas do usuário: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, nil, err
+		}
+		telas = append(telas, t)
+	}
+	return p, telas, rows.Err()
+}
+
+func (r *PG) AcessoDaPessoa(ctx context.Context, userID uuid.UUID) (dom.AcessoDaPessoa, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return dom.AcessoDaPessoa{}, err
+	}
+	var existe bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_enterprises WHERE user_id = $1 AND enterprise_id = $2)`, userID, empresa).Scan(&existe); err != nil {
+		return dom.AcessoDaPessoa{}, err
+	}
+	if !existe {
+		return dom.AcessoDaPessoa{}, errorsuc.NewNotFoundError("o usuário não pertence a esta empresa")
+	}
+	a := dom.AcessoDaPessoa{Perfis: []int64{}}
+	if err := r.pool.QueryRow(ctx, `SELECT COALESCE(array_agg(perfil_id ORDER BY perfil_id), '{}') FROM acesso_usuario_perfis WHERE user_id = $1 AND enterprise_id = $2`,
+		userID, empresa).Scan(&a.Perfis); err != nil {
+		return a, err
+	}
+	a.Permissoes, a.Telas, err = r.diretasETelas(ctx, r.pool, userID, empresa)
+	return a, err
+}
+
+func (r *PG) DefinirAcessoDaPessoa(ctx context.Context, userID uuid.UUID, a dom.AcessoDaPessoa, actor uuid.UUID) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var papel string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(role, '') FROM user_enterprises WHERE user_id = $1 AND enterprise_id = $2 FOR UPDATE`, userID, empresa).Scan(&papel); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorsuc.NewNotFoundError("o usuário não pertence a esta empresa")
+		}
+		return err
+	}
+	if strings.EqualFold(papel, "ADMIN") {
+		return errorsuc.NewConflictError("administrador tem acesso total e não é restringido: mude o papel no cadastro de usuários antes de definir o acesso")
+	}
+	for _, q := range []string{`DELETE FROM acesso_usuario_perfis WHERE user_id = $1 AND enterprise_id = $2`,
+		`DELETE FROM acesso_usuario_permissoes WHERE user_id = $1 AND enterprise_id = $2`,
+		`DELETE FROM acesso_usuario_telas WHERE user_id = $1 AND enterprise_id = $2`} {
+		if _, err := tx.Exec(ctx, q, userID, empresa); err != nil {
+			return fmt.Errorf("limpando o acesso do usuário: %w", err)
+		}
+	}
+	for _, id := range a.Perfis {
+		if _, err := tx.Exec(ctx, `INSERT INTO acesso_usuario_perfis (enterprise_id, user_id, perfil_id, created_by) VALUES ($1, $2, $3, $4)`,
+			empresa, userID, id, actor); err != nil {
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) && pg.Code == "23503" {
+				return errorsuc.NewNotFoundError(fmt.Sprintf("perfil de acesso %d não encontrado nesta empresa", id))
+			}
+			return fmt.Errorf("ligando o perfil %d ao usuário: %w", id, err)
+		}
+	}
+	for _, p := range a.Permissoes.Lista() {
+		if _, err := tx.Exec(ctx, `INSERT INTO acesso_usuario_permissoes (enterprise_id, user_id, modulo, acao, created_by) VALUES ($1, $2, $3, $4, $5)`,
+			empresa, userID, string(p.Modulo), string(p.Acao), actor); err != nil {
+			return fmt.Errorf("gravando a permissão %s/%s: %w", p.Modulo, p.Acao, err)
+		}
+	}
+	for _, t := range a.Telas {
+		if _, err := tx.Exec(ctx, `INSERT INTO acesso_usuario_telas (enterprise_id, user_id, tela, created_by) VALUES ($1, $2, $3, $4)`,
+			empresa, userID, t, actor); err != nil {
+			return fmt.Errorf("gravando a tela %s: %w", t, err)
+		}
+	}
+	return tx.Commit(ctx)
 }

@@ -30,6 +30,9 @@ func CreditosDoRegime(regime engine.Regime, it *entity.FiscalEntryItem) []string
 		tirar(&it.GeraCreditoIPI, "IPI")
 		tirar(&it.GeraCreditoPIS, "PIS")
 		tirar(&it.GeraCreditoCOFINS, "COFINS")
+		// O optante que recolhe IBS/CBS dentro do DAS não se credita (LC 214/2025,
+		// art. 47): o tributo pago ao fornecedor é custo (QA-069).
+		tirar(&it.GeraCreditoIBSCBS, "IBS/CBS")
 	case engine.RegimePresumido:
 		tirar(&it.GeraCreditoPIS, "PIS")
 		tirar(&it.GeraCreditoCOFINS, "COFINS")

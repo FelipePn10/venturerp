@@ -67,7 +67,8 @@ const shipmentCols = `id, code, sales_order_code, carrier_code, status, total_vo
 	fiscal_exit_id, nfe_number, nfe_key,
 	notes, separated_at, conferred_at, shipped_at, cancelled_at,
 	created_at, updated_at, created_by, updated_by,
-	reference_type, purchase_order_code, production_order_code, shipping_carrier_id`
+	reference_type, purchase_order_code, production_order_code, shipping_carrier_id, driver_employee_id,
+	separator_employee_id, checker_employee_id`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -83,7 +84,8 @@ func scanShipmentRow(row rowScanner) (*entity.Shipment, error) {
 		&s.FiscalExitID, &s.NFeNumber, &s.NFeKey,
 		&s.Notes, &s.SeparatedAt, &s.ConferredAt, &s.ShippedAt, &s.CancelledAt,
 		&s.CreatedAt, &s.UpdatedAt, &s.CreatedBy, &s.UpdatedBy,
-		&refType, &s.PurchaseOrderCode, &s.ProductionOrderCode, &s.ShippingCarrierID,
+		&refType, &s.PurchaseOrderCode, &s.ProductionOrderCode, &s.ShippingCarrierID, &s.DriverEmployeeID,
+		&s.SeparatorEmployeeID, &s.CheckerEmployeeID,
 	); err != nil {
 		return nil, err
 	}
@@ -324,6 +326,30 @@ func statusTimestampColumn(status entity.ShipmentStatus) string {
 	return ""
 }
 
+// RegistrarQuemFez grava quem separou (SEPARATED) ou quem conferiu (CONFERRED).
+// O funcionário tem de ser ativo e desta empresa.
+func (r *ShipmentRepositoryPG) RegistrarQuemFez(ctx context.Context, code int64, etapa entity.ShipmentStatus, employeeID int64) error {
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	col := map[entity.ShipmentStatus]string{entity.ShipmentStatusSeparated: "separator_employee_id", entity.ShipmentStatusConferred: "checker_employee_id"}[etapa]
+	if col == "" {
+		return fmt.Errorf("etapa %s não registra funcionário", etapa)
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE public.shipments SET `+col+` = $3
+		 WHERE code = $1 AND enterprise_id = $2
+		   AND EXISTS (SELECT 1 FROM employees e WHERE e.id = $3 AND e.enterprise_id = $2 AND e.situation = 'ACTIVE')`,
+		code, enterpriseID, employeeID)
+	if err != nil {
+		return fmt.Errorf("registrando quem fez a etapa do romaneio: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errorsuc.NewValidationError(fmt.Sprintf("funcionário %d não encontrado entre os ativos desta empresa", employeeID))
+	}
+	return nil
+}
+
 // TravarRomaneio trava o romaneio na transação e devolve a situação atual.
 func (r *ShipmentRepositoryPG) TravarRomaneio(ctx context.Context, code int64) (entity.ShipmentStatus, error) {
 	enterpriseID, err := tenant.ID(ctx)
@@ -374,21 +400,36 @@ func (r *ShipmentRepositoryPG) UpdateTransport(ctx context.Context, code int64, 
 		`UPDATE public.shipments SET
 			carrier_code = COALESCE($2, carrier_code),
 			freight_modality = $3, freight_value = $4, insurance_value = $5,
-			vehicle_plate = $6, driver_name = $7, driver_document = $8,
+			vehicle_plate = $6, driver_document = $8,
+			driver_employee_id = $15::bigint,
+			driver_name = COALESCE((SELECT e.name FROM employees e WHERE e.id = $15::bigint AND e.enterprise_id = $13), $7),
 			antt_code = $9, seals = $10, estimated_delivery = $11,
 			updated_at = NOW(), updated_by = $12,
 			shipping_carrier_id = COALESCE($14, shipping_carrier_id)
-		 WHERE code = $1 AND enterprise_id = $13 RETURNING id`,
+		 WHERE code = $1 AND enterprise_id = $13 AND status NOT IN ('SHIPPED','CANCELLED') RETURNING id`,
 		code, t.CarrierCode, t.FreightModality, t.FreightValue, t.InsuranceValue,
-		t.VehiclePlate, t.DriverName, t.DriverDocument, t.ANTTCode, t.Seals, t.EstimatedDelivery, by, enterpriseID, t.ShippingCarrierID,
+		t.VehiclePlate, t.DriverName, t.DriverDocument, t.ANTTCode, t.Seals, t.EstimatedDelivery, by, enterpriseID, t.ShippingCarrierID, t.DriverEmployeeID,
 	).Scan(&id)
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			return errorsuc.NewNotFoundError(fmt.Sprintf("romaneio %d não encontrado", code))
+			return r.romaneioFechado(ctx, code, enterpriseID)
 		}
 		return fmt.Errorf("updating shipment transport: %w", err)
 	}
 	return r.AddEvent(ctx, &entity.ShipmentEvent{ShipmentID: id, Event: "TRANSPORT", CreatedBy: by})
+}
+
+// romaneioFechado: o UPDATE não achou o romaneio aberto — ou não existe nesta
+// empresa, ou já foi expedido/cancelado e não muda mais (QA-041).
+func (r *ShipmentRepositoryPG) romaneioFechado(ctx context.Context, code, empresa int64) error {
+	var st string
+	if err := r.pool.QueryRow(ctx, `SELECT status FROM public.shipments WHERE code = $1 AND enterprise_id = $2`, code, empresa).Scan(&st); err != nil {
+		if err == pgx.ErrNoRows {
+			return errorsuc.NewNotFoundError(fmt.Sprintf("romaneio %d não encontrado", code))
+		}
+		return err
+	}
+	return errorsuc.NewConflictError(fmt.Sprintf("romaneio %d não pode ser alterado no status %s", code, st))
 }
 
 func (r *ShipmentRepositoryPG) SetFiscalExit(ctx context.Context, code int64, fiscalExitID, nfeNumber *int64, nfeKey *string, by *uuid.UUID) error {
@@ -400,11 +441,11 @@ func (r *ShipmentRepositoryPG) SetFiscalExit(ctx context.Context, code int64, fi
 	err = r.pool.QueryRow(ctx,
 		`UPDATE public.shipments SET fiscal_exit_id = $2, nfe_number = $3, nfe_key = $4,
 		        updated_at = NOW(), updated_by = $5
-		 WHERE code = $1 AND enterprise_id = $6 RETURNING id`,
+		 WHERE code = $1 AND enterprise_id = $6 AND status NOT IN ('SHIPPED','CANCELLED') RETURNING id`,
 		code, fiscalExitID, nfeNumber, nfeKey, by, enterpriseID).Scan(&id)
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			return errorsuc.NewNotFoundError(fmt.Sprintf("romaneio %d não encontrado", code))
+			return r.romaneioFechado(ctx, code, enterpriseID)
 		}
 		return fmt.Errorf("linking shipment to NF-e: %w", err)
 	}
@@ -661,7 +702,7 @@ const loadCols = `id, code, status, description, carrier_code, vehicle_plate, dr
 	route_code, origin, destination, dispatch_box_code, planned_ship_date, estimated_delivery,
 	started_loading_at, loaded_at, released_at, shipped_at, cancelled_at,
 	total_shipments, total_fiscal_notes, total_volumes, total_net_weight, total_gross_weight, total_cubage_m3,
-	notes, created_at, updated_at, created_by, updated_by, shipping_carrier_id`
+	notes, created_at, updated_at, created_by, updated_by, shipping_carrier_id, driver_employee_id`
 
 func scanLoadRow(row rowScanner) (*entity.ShipmentLoad, error) {
 	var l entity.ShipmentLoad
@@ -671,7 +712,7 @@ func scanLoadRow(row rowScanner) (*entity.ShipmentLoad, error) {
 		&l.RouteCode, &l.Origin, &l.Destination, &l.DispatchBoxCode, &l.PlannedShipDate, &l.EstimatedDelivery,
 		&l.StartedLoadingAt, &l.LoadedAt, &l.ReleasedAt, &l.ShippedAt, &l.CancelledAt,
 		&l.TotalShipments, &l.TotalFiscalNotes, &l.TotalVolumes, &l.TotalNetWeight, &l.TotalGrossWeight, &l.TotalCubageM3,
-		&l.Notes, &l.CreatedAt, &l.UpdatedAt, &l.CreatedBy, &l.UpdatedBy, &l.ShippingCarrierID,
+		&l.Notes, &l.CreatedAt, &l.UpdatedAt, &l.CreatedBy, &l.UpdatedBy, &l.ShippingCarrierID, &l.DriverEmployeeID,
 	); err != nil {
 		return nil, err
 	}
@@ -723,12 +764,14 @@ func (r *ShipmentRepositoryPG) criarCarga(ctx context.Context, in repository.Cre
 		`INSERT INTO public.shipment_loads
 			(code, status, description, carrier_code, vehicle_plate, driver_name, driver_document,
 			 route_code, origin, destination, dispatch_box_code, planned_ship_date, estimated_delivery,
-			 notes, created_by, enterprise_id, shipping_carrier_id)
-		 VALUES ($1,'PLANNED',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+			 notes, created_by, enterprise_id, shipping_carrier_id, driver_employee_id)
+		 VALUES ($1,'PLANNED',$2,$3,$4,
+			COALESCE((SELECT e.name FROM employees e WHERE e.id = $17::bigint AND e.enterprise_id = $15), $5),
+			$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::bigint)
 		 RETURNING `+loadCols,
 		code, in.Description, in.CarrierCode, in.VehiclePlate, in.DriverName, in.DriverDocument,
 		in.RouteCode, in.Origin, in.Destination, in.DispatchBoxCode, in.PlannedShipDate, in.EstimatedDelivery,
-		in.Notes, in.CreatedBy, enterpriseID, in.ShippingCarrierID,
+		in.Notes, in.CreatedBy, enterpriseID, in.ShippingCarrierID, in.DriverEmployeeID,
 	))
 	if err != nil {
 		return nil, fmt.Errorf("creating shipment load: %w", err)

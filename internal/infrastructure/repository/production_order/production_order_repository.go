@@ -16,6 +16,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/shopspring/decimal"
 )
@@ -635,8 +636,8 @@ func (r *ProductionOrderRepositoryPGX) AddAppointment(ctx context.Context, a *en
 		`WITH apontamento AS (
 		   INSERT INTO public.production_appointments
 			(production_order_id, machine_id, employee_id, appointment_date,
-			 start_time, end_time, produced_qty, scrapped_qty, scrap_reason, notes, created_by)
-		   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+			 start_time, end_time, produced_qty, scrapped_qty, scrap_reason, notes, created_by, operation_id)
+		   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 		   RETURNING id, production_order_id, machine_id, employee_id, appointment_date,
 		           start_time, end_time, produced_qty, scrapped_qty, scrap_reason, notes,
 		           created_at, updated_at, created_by
@@ -649,7 +650,7 @@ func (r *ProductionOrderRepositoryPGX) AddAppointment(ctx context.Context, a *en
 		a.StartTime, a.EndTime,
 		pgutil.ToPgNumericFromDecimal(a.ProducedQty),
 		pgutil.ToPgNumericFromDecimal(a.ScrappedQty),
-		a.ScrapReason, a.Notes, pgutil.ToPgUUID(a.CreatedBy),
+		a.ScrapReason, a.Notes, pgutil.ToPgUUID(a.CreatedBy), a.OperationID,
 	)
 
 	var startTime, endTime, scrapReason, notes *string
@@ -682,6 +683,7 @@ func (r *ProductionOrderRepositoryPGX) AddAppointment(ctx context.Context, a *en
 		CreatedAt:         createdAt,
 		UpdatedAt:         updatedAt,
 		CreatedBy:         createdBy,
+		OperationID:       a.OperationID,
 	}, nil
 }
 
@@ -929,7 +931,44 @@ func (r *ProductionOrderRepositoryPGX) GetAppointments(ctx context.Context, prod
 			CreatedBy:         createdBy,
 		})
 	}
-	return appointments, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return appointments, r.carregarEquipes(ctx, productionOrderID, appointments)
+}
+
+// carregarEquipes junta a cada apontamento as pessoas e horas lançadas nele.
+func (r *ProductionOrderRepositoryPGX) carregarEquipes(ctx context.Context, ordem int64, list []*entity.ProductionAppointment) error {
+	if len(list) == 0 {
+		return nil
+	}
+	porID := make(map[int64]*entity.ProductionAppointment, len(list))
+	for _, a := range list {
+		porID[a.ID] = a
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT l.appointment_id, l.employee_id, e.name, l.hours, l.qualification_missing
+		   FROM public.production_labor_entries l JOIN public.employees e ON e.id = l.employee_id
+		  WHERE l.production_order_id = $1 AND l.appointment_id IS NOT NULL
+		  ORDER BY l.appointment_id, l.id`, ordem)
+	if err != nil {
+		return fmt.Errorf("listing appointment crews: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var apontamento int64
+		var w entity.AppointmentWorker
+		var horas pgtype.Numeric
+		if err := rows.Scan(&apontamento, &w.EmployeeID, &w.Name, &horas, &w.QualificationMissing); err != nil {
+			return err
+		}
+		w.Hours = pgutil.FromPgNumericToDecimal(horas)
+		if a := porID[apontamento]; a != nil {
+			a.Crew = append(a.Crew, w)
+		}
+	}
+	return rows.Err()
 }
 
 func (r *ProductionOrderRepositoryPGX) GetConsumptions(ctx context.Context, productionOrderID int64) ([]*entity.ProductionConsumption, error) {
@@ -999,6 +1038,18 @@ func (r *ProductionOrderRepositoryPGX) CustoRealDaOrdem(ctx context.Context, pro
 	return custoRealDaOrdem(ctx, r.pool, productionOrderID)
 }
 
+// maoDeObraPorPessoa soma as horas × custo-hora das pessoas; o chamador
+// completa o filtro. "w" é o custo do centro da etapa.
+const maoDeObraPorPessoa = `SELECT count(*) AS n,
+	        SUM(l.hours * COALESCE(NULLIF(l.hourly_cost, 0), w.labor_cost_per_hour, 0)) AS custo
+	   FROM public.production_labor_entries l
+	  WHERE l.hours > 0`
+
+const maoDeObraPorPessoaApontamento = `SELECT count(*) AS n,
+	        SUM(l.hours * COALESCE(NULLIF(l.hourly_cost, 0), wcc.labor_cost_per_hour, 0)) AS custo
+	   FROM public.production_labor_entries l
+	  WHERE l.hours > 0 AND l.appointment_id = a.id AND l.source = 'APONTAMENTO'`
+
 // leitorDeLinha aceita o pool ou a transação de quem chamou.
 type leitorDeLinha interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -1018,6 +1069,11 @@ type leitorDeLinha interface {
 //   - terceiros: peças recebidas de volta na OS × preço do serviço — o do pedido
 //     de compra da OS; sem pedido, o da VTER0100 (fornecedor da OS, sem o
 //     imposto recuperável); sem preço, o custo por peça do roteiro.
+//
+// Mão de obra por pessoa (horas da equipe com o custo-hora congelado no
+// lançamento): a etapa — ou, sem horas em etapa, o apontamento — que tem horas
+// por pessoa vale por elas; quem não tem custo-hora usa a taxa do centro. Sem
+// horas por pessoa, vale a taxa do centro, como antes.
 func custoRealDaOrdem(ctx context.Context, q leitorDeLinha, productionOrderID int64) (entity.ActualCostInputs, error) {
 	var real entity.ActualCostInputs
 	err := q.QueryRow(ctx,
@@ -1046,10 +1102,12 @@ func custoRealDaOrdem(ctx context.Context, q leitorDeLinha, productionOrderID in
 	err = q.QueryRow(ctx,
 		`SELECT COALESCE(SUM(op.actual_hours), 0),
 		        COALESCE(SUM(op.actual_hours * COALESCE(NULLIF(w.machine_cost_per_hour, 0), w.cost_per_hour, 0)), 0),
-		        COALESCE(SUM(op.actual_hours * COALESCE(w.labor_cost_per_hour, 0)), 0)
+		        COALESCE(SUM(CASE WHEN p.n > 0 THEN p.custo
+		                          ELSE op.actual_hours * COALESCE(w.labor_cost_per_hour, 0) END), 0)
 		   FROM public.production_order_operations op
 		   JOIN public.production_orders o ON o.id = op.production_order_id AND o.enterprise_id = op.enterprise_id
 		   LEFT JOIN public.work_center_costs w ON w.work_center_id = op.work_center_id AND w.enterprise_id = op.enterprise_id
+		   LEFT JOIN LATERAL (`+maoDeObraPorPessoa+` AND l.order_operation_id = op.id AND l.source IN ('ETAPA', 'LEITURA')) p ON TRUE
 		  WHERE op.production_order_id = $1 AND op.work_center_id IS NOT NULL`, productionOrderID).
 		Scan(&horasNasEtapas, &real.MachineCostReal, &real.LaborCostReal)
 	if err != nil {
@@ -1058,14 +1116,16 @@ func custoRealDaOrdem(ctx context.Context, q leitorDeLinha, productionOrderID in
 	if !horasNasEtapas.IsPositive() {
 		err = q.QueryRow(ctx,
 			`SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (a.end_time - a.start_time)) / 3600.0 * COALESCE(NULLIF(wcc.machine_cost_per_hour, 0), wcc.cost_per_hour, 0)), 0),
-			        COALESCE(SUM(EXTRACT(EPOCH FROM (a.end_time - a.start_time)) / 3600.0 * COALESCE(wcc.labor_cost_per_hour, 0)), 0)
+			        COALESCE(SUM(CASE WHEN p.n > 0 THEN p.custo
+			                          ELSE COALESCE(EXTRACT(EPOCH FROM (a.end_time - a.start_time)) / 3600.0, 0) * COALESCE(wcc.labor_cost_per_hour, 0) END), 0)
 			   FROM public.production_appointments a
-			   JOIN public.machines m ON m.id = a.machine_id
 			   JOIN public.production_orders o ON o.id = a.production_order_id
-			   JOIN public.machine_types mt ON mt.code = m.machine_type_code AND mt.enterprise_id = o.enterprise_id
-			   JOIN public.work_center_costs wcc ON wcc.work_center_id = mt.id AND wcc.enterprise_id = o.enterprise_id
+			   LEFT JOIN public.machines m ON m.id = a.machine_id
+			   LEFT JOIN public.machine_types mt ON mt.code = m.machine_type_code AND mt.enterprise_id = o.enterprise_id
+			   LEFT JOIN public.work_center_costs wcc ON wcc.work_center_id = mt.id AND wcc.enterprise_id = o.enterprise_id
+			   LEFT JOIN LATERAL (`+maoDeObraPorPessoaApontamento+`) p ON TRUE
 			  WHERE a.production_order_id = $1
-			    AND a.start_time IS NOT NULL AND a.end_time IS NOT NULL`, productionOrderID).Scan(&real.MachineCostReal, &real.LaborCostReal)
+			    AND ((a.start_time IS NOT NULL AND a.end_time IS NOT NULL AND wcc.work_center_id IS NOT NULL) OR p.n > 0)`, productionOrderID).Scan(&real.MachineCostReal, &real.LaborCostReal)
 		if err != nil {
 			return real, fmt.Errorf("computing actual labor cost: %w", err)
 		}

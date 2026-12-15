@@ -3,8 +3,10 @@ package fiscal_uc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -46,6 +48,7 @@ func (uc *AuthorizeCTeUseCase) Execute(ctx context.Context, id int64) (*response
 	if cte.Status == "AUTORIZADO" {
 		return nil, errorsuc.NewConflictError(fmt.Sprintf("CT-e %d já está autorizado", id))
 	}
+	emProcessamento := cte.Status == "PROCESSANDO" && cte.FocusRef != nil && *cte.FocusRef != ""
 	if cte.EmissionData == nil || *cte.EmissionData == "" {
 		return nil, errorsuc.NewValidationError(fmt.Sprintf("CT-e %d não possui emission_data — informe os dados de emissão (partes, modal, municípios) para autorizar", id))
 	}
@@ -75,20 +78,63 @@ func (uc *AuthorizeCTeUseCase) Execute(ctx context.Context, id int64) (*response
 
 	focusCli := focusnfe.NewClient(*cfg.FocusNfeToken, cfg.FocusNfeAmbiente)
 	focusCli.WithLogger(func(endpoint, method, reqBody, respBody string, statusCode, durationMs int) {
-		if errLog := uc.Repo.SaveFocusLog(ctx, id, endpoint, method, reqBody, respBody, statusCode, durationMs); errLog != nil {
+		// O log é de CT-e, não de NF-e: fiscal_exit_id fica vazio (antes o id do
+		// CT-e caía na chave da NF-e — falhava ou ligava à nota de outro registro).
+		// A referência do CT-e vai no endpoint.
+		if errLog := uc.Repo.SaveFocusLog(ctx, 0, endpoint, method, reqBody, respBody, statusCode, durationMs); errLog != nil {
 			// A chamada à Focus já aconteceu: não dá para desfazê-la, mas a falha
 			// de registrar a comunicação não pode sumir.
 			slog.Error("falha ao gravar o registro da comunicação com a Focus", "documento", id, "endpoint", endpoint, "erro", errLog)
 		}
 	})
 
+	// Transmissão anterior sem resposta final: CONSULTA pela mesma referência
+	// antes de mandar de novo — outra referência emitiria um segundo CT-e.
+	var refAnterior *string
+	if emProcessamento {
+		resp, err := focusCli.ConsultarCTe(ctx, *cte.FocusRef)
+		var he *focusnfe.HTTPError
+		switch {
+		case err == nil && resp.Status == "autorizado":
+			authorized, err := uc.Repo.UpdateCTeAuthorization(ctx, id, resp.ChaveCTe, resp.Protocolo, *cte.FocusRef)
+			if err != nil {
+				return nil, err
+			}
+			return toFiscalCTeResponse(authorized), nil
+		case err == nil && resp.Status == "erro_autorizacao":
+			if _, errSit := uc.Repo.UpdateCTeStatus(ctx, id, "REJEITADO"); errSit != nil {
+				return nil, errSit
+			}
+			return nil, erroDaEmissora(ctx, "o CT-e", id, &focusnfe.RejeicaoError{Status: resp.Status, Motivo: resp.MensagemSEFAZ})
+		case errors.As(err, &he) && he.StatusCode == http.StatusNotFound:
+			refAnterior = cte.FocusRef
+		case err != nil:
+			return nil, errorsuc.NewConflictError(fmt.Sprintf("não foi possível consultar o CT-e na SEFAZ antes de transmitir de novo: %v", err))
+		default:
+			return nil, errorsuc.NewConflictError("a SEFAZ ainda está processando este CT-e; consulte de novo em instantes")
+		}
+	}
+
 	ref := fmt.Sprintf("cte%d%d", id, time.Now().UnixNano()%1000000)
 	if len(ref) > 50 {
 		ref = ref[:50]
 	}
+	if r, ok := uc.Repo.(interface {
+		ReservarTransmissaoCTe(context.Context, int64, string, *string) error
+	}); ok {
+		if err := r.ReservarTransmissaoCTe(ctx, id, ref, refAnterior); err != nil {
+			return nil, err
+		}
+	}
 
 	resp, err := focusCli.AutorizarCTe(ctx, ref, payload)
 	if err != nil {
+		if !recusaDefinitivaDaFocus(err) {
+			// Sem resposta final: fica PROCESSANDO com a referência; a próxima
+			// tentativa consulta (antes virava REJEITADO e a seguinte emitia outro).
+			slog.Warn("CT-e transmitido sem resposta final", "documento", id, "ref", ref, "erro", err)
+			return nil, errorsuc.NewConflictError("a SEFAZ ainda não respondeu sobre este CT-e; clique em autorizar de novo em instantes para consultar (ele não será transmitido duas vezes)")
+		}
 		if _, errSit := uc.Repo.UpdateCTeStatus(ctx, id, "REJEITADO"); errSit != nil {
 			slog.Error("CT-e recusado não pôde ser marcado como rejeitado", "documento", id, "erro", errSit)
 		}
@@ -175,7 +221,7 @@ func (uc *AuthorizeCTeUseCase) montarPayload(ctx context.Context, cte *entity.Fi
 	prestacao := decimal.NewFromFloat(payload.ValorTotalPrestacao).Round(2)
 	icms := decimal.NewFromFloat(payload.ICMS.Valor).Round(2)
 	est, err := estimarReforma(ctx, uc.Reforma, regimeSimples(cfg), cte.DataEmissao, []linhaEstimativa{{
-		CFOP: payload.CFOP, Base: reforma.ComposicaoBase{Produto: prestacao, ICMS: icms}}})
+		CFOP: payload.CFOP, Base: reforma.ComposicaoBase{Produto: prestacao, ICMS: icms}, ForaDaNFe: true}})
 	if err != nil {
 		return err
 	}
@@ -188,13 +234,26 @@ func (uc *AuthorizeCTeUseCase) montarPayload(ctx context.Context, cte *entity.Fi
 			// 2027: vTotDFe = vTPrest + IBS + CBS, como o vNFTot da NF-e.
 			total := prestacao.Add(est.Cobrado()).InexactFloat64()
 			payload.IBSCBS.TotalDFe = &total
-			if est.Cobranca != reforma.CobrancaEmbutida {
-				receber = prestacao.Add(est.Cobrado())
-			}
 		}
 	}
+	// vRec não passa de vTPrest (rejeição 531, MOC 4.00): o IBS/CBS de 2027
+	// entra só no vTotDFe (QA-070; antes ia também no valor a receber).
 	if payload.ValorReceber == 0 {
 		payload.ValorReceber = receber.InexactFloat64()
 	}
+	if decimal.NewFromFloat(payload.ValorReceber).Round(2).GreaterThan(prestacao) {
+		return errorsuc.NewValidationError(fmt.Sprintf("CT-e %d: o valor a receber (%.2f) não pode passar do valor total da prestação (%s)", cte.ID, payload.ValorReceber, prestacao.StringFixed(2)))
+	}
 	return nil
+}
+
+// recusaDefinitivaDaFocus: a SEFAZ rejeitou, ou a Focus recusou o envio (4xx).
+// Erro de rede, 5xx ou "processando" não dizem se o documento foi emitido.
+func recusaDefinitivaDaFocus(err error) bool {
+	var rej *focusnfe.RejeicaoError
+	if errors.As(err, &rej) {
+		return rej.Status == "erro_autorizacao"
+	}
+	var he *focusnfe.HTTPError
+	return errors.As(err, &he) && he.StatusCode >= 400 && he.StatusCode < 500
 }

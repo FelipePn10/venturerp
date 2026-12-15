@@ -96,6 +96,15 @@ type EmployeeHandler struct {
 	getUC        *employee.GetEmployeeUseCase
 	updateUC     *employee.UpdateEmployeeUseCase
 	deactivateUC *employee.DeactivateEmployeeUseCase
+	meUC         *employee.MyEmployeeUseCase
+	historyUC    *employee.EmployeeHistoryUseCase
+	personalUC   *employee.PersonalDataUseCase
+	jobUC        *employee.JobPositionUseCase
+	shopUC       *employee.ShopFloorUseCase
+	handoverUC   *employee.HandoverUseCase
+	safetyUC     *employee.SafetyUseCase
+	photoUC      *employee.PhotoUseCase
+	payrollUC    *employee.PayrollUseCase
 }
 
 type ItemStructureHandler struct {

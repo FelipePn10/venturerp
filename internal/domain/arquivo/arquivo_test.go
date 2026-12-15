@@ -45,6 +45,8 @@ func TestClassificarConfereExtensaoEConteudo(t *testing.T) {
 		{"instrucao.docx", []byte("PK\x03\x04\x14\x00"), 100, Office},
 		{"medidas.csv", []byte("cota;minimo;maximo\n10;9,9;10,1\n"), 100, Texto},
 		{"pacote.zip", []byte("PK\x03\x04"), 100, Compacto},
+		{"remessa.rem", []byte("34100000      0811\xc7ALDEIRARIA S\xc3O JO\xc3O"), 100, Texto}, // Latin-1
+		{"retorno.RET", []byte("34100011300030 A000"), 100, Texto},
 	}
 	for _, c := range casos {
 		cls, err := Classificar(c.nome, c.cab, c.tamanho)
@@ -71,6 +73,7 @@ func TestClassificarRecusa(t *testing.T) {
 		{"foto.jpg", "não confere", []byte("\x89PNG\r\n\x1a\n")},
 		{"medidas.csv", "não confere", []byte("#!/usr/bin/env python\n")},
 		{"medidas.txt", "não confere", []byte("texto\x00binario")},
+		{"remessa.rem", "não confere", []byte("MZ\x90\x00binario")},
 		{"peca.step", "não confere", []byte("solid peca")},
 		{"chapa.dxf", "não confere", []byte("SECTION\n0\n")},
 	}

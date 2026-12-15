@@ -9,6 +9,7 @@ package acesso
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -36,6 +37,9 @@ const (
 	Custos        Modulo = "custos"
 	Cadastros     Modulo = "cadastros"
 	Administracao Modulo = "administracao"
+	// RH: dados pessoais, bancários e dependentes dos funcionários. Só vale por
+	// perfil (ou ADMIN): sem perfil, o papel não abre dado pessoal (LGPD).
+	RH Modulo = "rh"
 )
 
 // Acao é o que se faz no módulo.
@@ -81,6 +85,7 @@ var Catalogo = []ModuloInfo{
 	{Contabilidade, "Contabilidade", com()},
 	{Custos, "Custos e margem", com()},
 	{Cadastros, "Cadastros gerais (empresa, funcionários, localização)", com()},
+	{RH, "Recursos humanos (dados pessoais, salário, conta e dependentes dos funcionários)", com()},
 	{Administracao, "Administração (auditoria, atualização, senhas)", com(Aprovar)},
 }
 
@@ -230,6 +235,36 @@ type AcessoDoUsuario struct {
 	Restrito   bool
 	Perfis     []string
 	Permissoes Permissoes
+	// Telas limita, dentro de um módulo, o que aparece no menu. Módulo sem tela
+	// aqui = todas as telas dele. A trava do servidor continua sendo o módulo.
+	Telas []string
+}
+
+// AcessoDaPessoa é o que o administrador define para um usuário: perfis
+// (modelos), permissões diretas e telas.
+type AcessoDaPessoa struct {
+	Perfis     []int64
+	Permissoes Permissoes
+	Telas      []string
+}
+
+var codigoDeTela = regexp.MustCompile(`^V[A-Z]{3}[0-9]{4}[A-Z]{0,4}$`)
+
+// NovasTelas valida e tira repetidas.
+func NovasTelas(lista []string) ([]string, error) {
+	out, vistas := []string{}, map[string]bool{}
+	for _, t := range lista {
+		t = strings.ToUpper(strings.TrimSpace(t))
+		if !codigoDeTela.MatchString(t) {
+			return nil, domainerr.NewValidation(fmt.Sprintf("tela %q inválida", t))
+		}
+		if !vistas[t] {
+			vistas[t] = true
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // Pode aplica a regra: sem restrição, vale o papel (decidido em outro lugar).
@@ -245,4 +280,7 @@ type UsuarioDaEmpresa struct {
 	Papel  string
 	Ativo  bool
 	Perfis []int64
+	// Diretas e Telas contam o que foi dado à pessoa fora dos perfis.
+	Diretas int
+	Telas   int
 }

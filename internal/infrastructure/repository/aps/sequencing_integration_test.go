@@ -149,7 +149,7 @@ func TestSequencingSubregistriesConcurrencyAndDowntime(t *testing.T) {
 		pool.Exec(base, "DELETE FROM machines WHERE id=$1", machineID)
 		pool.Exec(base, "DELETE FROM machine_types WHERE id=$1", mtID)
 	})
-	if err := repo.UpsertEmployeeSequencingProfile(ctx, employeeID, apsdomain.EmployeeSequencingProfile{Contacts: []apsdomain.EmployeeContact{{ContactType: "EMAIL", Value: "planner@test.local", IsPrimary: true}}, Functions: []apsdomain.EmployeeFunction{{FunctionName: "PLANNER"}}, CreditLimit: "100.00"}); err != nil {
+	if err := repo.UpsertEmployeeSequencingProfile(ctx, employeeID, apsdomain.EmployeeSequencingProfile{Contacts: []apsdomain.EmployeeContact{{ContactType: "EMAIL", Value: "planner@test.local", IsPrimary: true}}, Functions: []apsdomain.EmployeeFunction{{FunctionName: "PLANNER"}}}); err != nil {
 		t.Fatal(err)
 	}
 	serviceCode := fmt.Sprintf("MEC-%d", machineCode)

@@ -2,7 +2,10 @@ package maintenance_uc
 
 import (
 	"context"
+	"errors"
+
 	"fmt"
+	"github.com/jackc/pgx/v5/pgconn"
 	"time"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
@@ -102,6 +105,9 @@ func (uc *MaintenanceUseCase) CreateOrder(ctx context.Context, dto CreateOrderDT
 	if err != nil {
 		return nil, errorsuc.NewValidationError(fmt.Sprintf("plano de manutenção %d não encontrado — selecione um cadastro existente", dto.PlanID))
 	}
+	if !plan.IsActive {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("o plano de manutenção %d está desativado: reative-o para abrir ordem", dto.PlanID))
+	}
 	workCenterID := dto.WorkCenterID
 	if workCenterID == nil {
 		workCenterID = plan.WorkCenterID
@@ -135,11 +141,23 @@ func (uc *MaintenanceUseCase) AdvanceOrder(ctx context.Context, dto AdvanceOrder
 		return nil, errorsuc.NewNotFoundError(fmt.Sprintf("ordem %d não encontrada", dto.OrderID))
 	}
 
-	order.Status = entity.OrderStatus(dto.Status)
-	order.ActualHours = dto.ActualHours
-	order.Notes = dto.Notes
+	de, nova := order.Status, entity.OrderStatus(dto.Status)
+	if !de.PodeIrPara(nova) {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("a ordem %d está %s e não pode passar para %q", order.ID, de, dto.Status))
+	}
+	if nova == entity.OrderStatusDone && (dto.ActualHours == nil || *dto.ActualHours <= 0) {
+		return nil, errorsuc.NewValidationError("informe as horas gastas para concluir a ordem de manutenção")
+	}
+	order.Status = nova
+	if dto.ActualHours != nil {
+		order.ActualHours = dto.ActualHours
+	}
+	if dto.Notes != nil { // sem observação nova, mantém a que havia
+		order.Notes = dto.Notes
+	}
 
 	now := time.Now()
+	var proxima *time.Time
 	switch order.Status {
 	case entity.OrderStatusInProgress:
 		if order.StartedAt == nil {
@@ -147,9 +165,28 @@ func (uc *MaintenanceUseCase) AdvanceOrder(ctx context.Context, dto AdvanceOrder
 		}
 	case entity.OrderStatusDone:
 		order.CompletedAt = &now
+		// QA-077: concluída, o plano registra a execução e anda para a próxima
+		// data — antes nada mudava e a preventiva não voltava a ser gerada.
+		plan, err := uc.repo.GetPlanByID(ctx, order.PlanID)
+		if err != nil {
+			return nil, err
+		}
+		if plan.FrequencyDays > 0 {
+			// Conta da execução; adiantada, conta da data programada (senão a
+			// próxima cairia no mesmo dia da que acabou de ser feita).
+			base := now
+			if order.ScheduledDate.After(base) {
+				base = order.ScheduledDate
+			}
+			p := base.AddDate(0, 0, plan.FrequencyDays)
+			proxima = &p
+		}
 	}
 
-	updated, err := uc.repo.UpdateOrder(ctx, order)
+	if err := uc.repo.AvancarOrdem(ctx, order, de, proxima); err != nil {
+		return nil, err
+	}
+	updated, err := uc.repo.GetOrderByID(ctx, order.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -202,6 +239,12 @@ func (uc *MaintenanceUseCase) GenerateOrders(ctx context.Context, horizonDays in
 			return created, errorsuc.NewValidationError(fmt.Sprintf("plano de manutenção %d: %s", plan.ID, err.Error()))
 		}
 		if _, err := uc.repo.CreateOrder(ctx, order); err != nil {
+			// Outra geração ao mesmo tempo já criou esta ordem (índice único da
+			// migração 550): não é erro, só não conta duas vezes.
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				continue
+			}
 			return created, fmt.Errorf("gerando a ordem do plano %d: %w", plan.ID, err)
 		}
 		created++

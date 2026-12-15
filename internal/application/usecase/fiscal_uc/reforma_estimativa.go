@@ -32,6 +32,9 @@ type linhaEstimativa struct {
 	ItemCode  *int64
 	NCM, CFOP string
 	Base      reforma.ComposicaoBase
+	// ForaDaNFe: linha de outro documento (CT-e) — a marca "aceita NF-e" da
+	// tabela não se aplica (QA-093); valem o CST suportado e a vigência.
+	ForaDaNFe bool
 }
 
 // estimarReforma calcula o IBS/CBS das linhas na data. Sem repositório vale
@@ -91,7 +94,11 @@ func estimarReforma(ctx context.Context, repo repository.ReformaTributariaReposi
 			if !ok {
 				return est, errorsuc.NewValidationError(fmt.Sprintf("linha %d: o cClassTrib %q não existe na tabela oficial do IBS/CBS", i+1, codigo))
 			}
-			if err := oficial.ValidarParaNFe(data); err != nil {
+			validar := oficial.ValidarParaNFe
+			if linhas[i].ForaDaNFe {
+				validar = oficial.ValidarParaOutroDocumento
+			}
+			if err := validar(data); err != nil {
 				return est, errorsuc.NewValidationError(fmt.Sprintf("linha %d: %s", i+1, err.Error()))
 			}
 			classes[i] = oficial.Classificacao
@@ -135,6 +142,9 @@ func EstimarIBSCBSDoServico(ctx context.Context, repo repository.ReformaTributar
 	oficial, ok := tabela[classTrib]
 	if !ok {
 		return est, errorsuc.NewValidationError(fmt.Sprintf("a classificação do IBS/CBS %q não existe na tabela oficial", classTrib))
+	}
+	if err := oficial.ValidarVigencia(data); err != nil { // QA-071
+		return est, errorsuc.NewValidationError(err.Error())
 	}
 	g := reforma.Calcular(est.Aliquotas, oficial.Classificacao, base)
 	est.Grupos = []reforma.Grupo{g}

@@ -19,16 +19,19 @@ type DadosFiscais struct {
 	// tela que não manda o campo não apaga o que já existe); "" apaga.
 	InscricaoMunicipal *string
 	RegimeTributario   string // "1" Simples, "2" Presumido, "3" Real
-	UF                 string
-	Municipio          string
-	CodigoMunicipio    string
-	CEP                string
-	Logradouro         string
-	Numero             string
-	Complemento        string
-	Bairro             string
-	Telefone           string
-	Email              string
+	// RegimeTravado: a empresa já tem movimento calculado com o regime
+	// (migração 548); o banco recusa a troca. Só leitura.
+	RegimeTravado   bool
+	UF              string
+	Municipio       string
+	CodigoMunicipio string
+	CEP             string
+	Logradouro      string
+	Numero          string
+	Complemento     string
+	Bairro          string
+	Telefone        string
+	Email           string
 }
 
 // PrefixoIBGEDaUF: os dois primeiros dígitos do código IBGE do município são o
@@ -80,7 +83,7 @@ func (d *DadosFiscais) Conferir() error {
 		d.InscricaoMunicipal = &im
 	}
 	d.UF = strings.ToUpper(strings.TrimSpace(d.UF))
-	d.RegimeTributario = strings.TrimSpace(d.RegimeTributario)
+	d.RegimeTributario = CodigoDoRegime(d.RegimeTributario)
 	if len(d.CNPJ) != 14 {
 		return domainerr.NewValidation("CNPJ da empresa com 14 dígitos")
 	}
@@ -107,4 +110,21 @@ func (d *DadosFiscais) Conferir() error {
 	d.Logradouro, d.Numero, d.Complemento = strings.TrimSpace(d.Logradouro), strings.TrimSpace(d.Numero), strings.TrimSpace(d.Complemento)
 	d.Bairro, d.Municipio, d.Telefone, d.Email = strings.TrimSpace(d.Bairro), strings.TrimSpace(d.Municipio), strings.TrimSpace(d.Telefone), strings.TrimSpace(d.Email)
 	return nil
+}
+
+// CodigoDoRegime: o código do cadastro ("1" Simples, "2" Presumido, "3" Real)
+// também para o texto antigo da coluna ("lucro_real", "simples_nacional"…),
+// pela mesma regra do motor de tributos e do banco (erp_regime_normalizado).
+// Vazio ou desconhecido fica como veio, para a validação recusar.
+func CodigoDoRegime(v string) string {
+	r := strings.ToLower(strings.TrimSpace(v))
+	switch {
+	case r == "1" || strings.Contains(r, "simples"):
+		return "1"
+	case r == "2" || strings.Contains(r, "presumido"):
+		return "2"
+	case r == "3" || strings.Contains(r, "real"):
+		return "3"
+	}
+	return strings.TrimSpace(v)
 }

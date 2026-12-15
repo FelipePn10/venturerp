@@ -95,6 +95,22 @@ func (uc *CreateNFSeUseCase) Execute(ctx context.Context, dto request.CreateNFSe
 			return nil, err
 		}
 	}
+	if err := cstECClassTribCoerentes(&dto.IBSCBSCST, dto.IBSCBSClassTrib); err != nil {
+		return nil, err
+	}
+	// QA-072: o CPF com máscara (123.456.789-01) tem 14 caracteres e ia no
+	// campo do CNPJ. O documento do tomador é gravado só com os dígitos.
+	if dto.TomadorCnpjCpf != nil {
+		doc := soDigitosDoDocumento(*dto.TomadorCnpjCpf)
+		switch len(doc) {
+		case 0:
+			dto.TomadorCnpjCpf = nil
+		case 11, 14:
+			dto.TomadorCnpjCpf = &doc
+		default:
+			return nil, errorsuc.NewValidationError("o documento do tomador deve ser um CPF (11 dígitos) ou CNPJ (14 dígitos)")
+		}
+	}
 
 	dataEmissao, err := time.Parse("2006-01-02", dto.DataEmissao)
 	if err != nil {
@@ -289,6 +305,18 @@ func (uc *AuthorizeNFSeUseCase) Execute(ctx context.Context, id int64) (*respons
 	if nacional {
 		if dps, err = dpsDaNFSe(n, cfg); err != nil {
 			return nil, err
+		}
+		// QA-071: com a reforma desligada (SOMENTE_ATUAL) o ERP grava IBS/CBS
+		// zero; a DPS não pode levar o grupo, senão a nota sai tributada fora do ERP.
+		if dps.IBSCBS != nil {
+			est, err := fiscal_uc.EstimarIBSCBSDoServico(ctx, uc.Reforma, simplesNaNFSe(n, cfg), n.DataEmissao,
+				reforma.ComposicaoBase{Produto: n.ValorServicos, ISS: n.ValorISS}, deref(n.IBSCBSClassTrib))
+			if err != nil {
+				return nil, err
+			}
+			if !est.Aplica {
+				dps.IBSCBS = nil
+			}
 		}
 		if dps.TributosAproximados != nil {
 			if dps.TributosAproximados, err = uc.tributosAproximados(ctx, n, cfg); err != nil {
@@ -646,7 +674,7 @@ func payloadDaNFSe(n *entity.NFSe, cfg *fiscalentity.FiscalConfig) focusnfe.NFSe
 	}
 	// Tomador document: CNPJ (14) or CPF (11).
 	if n.TomadorCnpjCpf != nil {
-		doc := *n.TomadorCnpjCpf
+		doc := soDigitosDoDocumento(*n.TomadorCnpjCpf)
 		if len(doc) > 11 {
 			payload.Tomador.CNPJ = doc
 		} else {
@@ -734,7 +762,7 @@ func dpsDaNFSe(n *entity.NFSe, cfg *fiscalentity.FiscalConfig) (focusnfe.NFSeNac
 		Descricao: n.Discriminacao, ValorServico: n.ValorServicos.InexactFloat64(), ValorDeducao: n.ValorDeducoes.InexactFloat64(),
 		ISSRetido: n.IssRetido, AliquotaISS: n.AliquotaISS.Mul(decimal.NewFromInt(100)).Round(2).InexactFloat64(),
 	}
-	if doc := deref(n.TomadorCnpjCpf); len(doc) > 11 {
+	if doc := soDigitosDoDocumento(deref(n.TomadorCnpjCpf)); len(doc) > 11 {
 		d.TomadorCNPJ = doc
 	} else {
 		d.TomadorCPF = doc
@@ -758,8 +786,13 @@ func dpsDaNFSe(n *entity.NFSe, cfg *fiscalentity.FiscalConfig) (focusnfe.NFSeNac
 		}
 		return padrao
 	}
+	// Rascunho antigo, gravado antes da conferência: CST pela classificação.
+	cst := n.IBSCBSCST
+	if err := cstECClassTribCoerentes(&cst, n.IBSCBSClassTrib); err != nil {
+		return focusnfe.NFSeNacional{}, err
+	}
 	d.IBSCBS = &focusnfe.NFSeNacionalIBSCBS{
-		CST: ou(n.IBSCBSCST, cstIBSCBSPadrao), ClassTrib: ou(n.IBSCBSClassTrib, classTribIBSCBSPadrao),
+		CST: ou(cst, cstIBSCBSPadrao), ClassTrib: ou(n.IBSCBSClassTrib, classTribIBSCBSPadrao),
 		IndicadorOperacao: ou(n.IBSCBSIndicadorOperacao, indicadorOperacaoPadrao), ConsumidorFinal: n.ConsumidorFinal,
 	}
 	return d, nil
@@ -799,4 +832,41 @@ func (uc *AuthorizeNFSeUseCase) tributosAproximados(ctx context.Context, n *enti
 		return &focusnfe.NFSeTributosAproximados{Federal: pct(r.NacionalFederal), Estadual: pct(r.Estadual), Municipal: pct(r.Municipal)}, nil
 	}
 	return padrao, nil
+}
+
+// soDigitosDoDocumento tira pontos, traços e barras do CPF/CNPJ.
+func soDigitosDoDocumento(doc string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, doc)
+}
+
+// cstECClassTribCoerentes (QA-071): o cClassTrib começa pelo CST a que
+// pertence. Só a classificação informada → o CST sai dela; os dois → têm de
+// concordar; só um CST que não é o da tributação integral → falta a
+// classificação (antes ia com 000001 e a nota saía tributada por inteiro).
+func cstECClassTribCoerentes(cst **string, classTrib *string) error {
+	c := ""
+	if classTrib != nil {
+		c = *classTrib
+	}
+	s := ""
+	if *cst != nil {
+		s = **cst
+	}
+	switch {
+	case c != "" && len(c) != 6:
+		return errorsuc.NewValidationError(fmt.Sprintf("a classificação tributária %q do IBS/CBS deve ter 6 dígitos", c))
+	case c != "" && s == "":
+		v := c[:3]
+		*cst = &v
+	case c != "" && s != c[:3]:
+		return errorsuc.NewValidationError(fmt.Sprintf("o CST %s do IBS/CBS não é o da classificação %s (que é do CST %s)", s, c, c[:3]))
+	case c == "" && s != "" && s != cstIBSCBSPadrao:
+		return errorsuc.NewValidationError(fmt.Sprintf("informe a classificação tributária (cClassTrib) do CST %s do IBS/CBS", s))
+	}
+	return nil
 }

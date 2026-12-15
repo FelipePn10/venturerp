@@ -16,22 +16,28 @@ type CreateEmployeeUseCase struct {
 	Auth ports.AuthService
 }
 
-func (uc *CreateEmployeeUseCase) Execute(
-	ctx context.Context,
-	dto request.CreateEmployeeDTO,
-) (*response.EmployeeResponse, error) {
+func (uc *CreateEmployeeUseCase) Execute(ctx context.Context, dto request.CreateEmployeeDTO) (*response.EmployeeResponse, error) {
 	if !uc.Auth.CanCreateEmployee(ctx) {
 		return nil, errorsuc.ErrUnauthorized
 	}
-
-	e, err := entity.NewEmployee(dto.Code, dto.Name, dto.Role, dto.ParticipatesBudget, dto.TechnicalAssistant, dto.CreatedBy)
+	actor, err := uc.Auth.UserID(ctx)
 	if err != nil {
-		return nil, errorsuc.NewValidationError(err.Error())
+		return nil, errorsuc.ErrUnauthorized
 	}
-
-	created, err := uc.Repo.Create(ctx, e)
+	e := entity.Employee{Code: dto.Code}
+	if err := applyFields(ctx, uc.Repo, &e, dto.EmployeeFieldsDTO); err != nil {
+		return nil, err
+	}
+	created, err := entity.NewEmployee(e, actor)
 	if err != nil {
 		return nil, err
 	}
-	return toEmployeeResponse(created), nil
+	if err := checkManager(ctx, uc.Repo, created, nil); err != nil {
+		return nil, err
+	}
+	saved, err := uc.Repo.Create(ctx, created)
+	if err != nil {
+		return nil, err
+	}
+	return toEmployeeResponse(saved), nil
 }

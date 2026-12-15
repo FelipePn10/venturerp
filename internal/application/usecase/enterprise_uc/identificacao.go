@@ -58,7 +58,7 @@ func toIdentificacaoResponse(d *entity.DadosFiscais) *response.IdentificacaoEmpr
 	return &response.IdentificacaoEmpresaResponse{
 		CNPJ: d.CNPJ, RazaoSocial: d.RazaoSocial, NomeFantasia: d.NomeFantasia, InscricaoEstadual: d.IE,
 		InscricaoMunicipal: valorOuVazio(d.InscricaoMunicipal),
-		RegimeTributario:   d.RegimeTributario, UF: d.UF, Municipio: d.Municipio, CodigoMunicipio: d.CodigoMunicipio,
+		RegimeTributario:   d.RegimeTributario, RegimeTravado: d.RegimeTravado, UF: d.UF, Municipio: d.Municipio, CodigoMunicipio: d.CodigoMunicipio,
 		CEP: d.CEP, Logradouro: d.Logradouro, Numero: d.Numero, Complemento: d.Complemento, Bairro: d.Bairro,
 		Telefone: d.Telefone, Email: d.Email,
 	}

@@ -163,7 +163,7 @@ func (r *PG) Abrir(ctx context.Context, o *dom.OS, por *uuid.UUID) error {
 		return err
 	}
 	if o.TecnicoCode != nil {
-		if err := conferirTecnico(ctx, tx, empresa, *o.TecnicoCode); err != nil {
+		if err := conferirTecnico(ctx, tx, empresa, *o.TecnicoCode, 0); err != nil {
 			return err
 		}
 	}
@@ -181,13 +181,20 @@ func (r *PG) Abrir(ctx context.Context, o *dom.OS, por *uuid.UUID) error {
 	return tx.Commit(ctx)
 }
 
-func conferirTecnico(ctx context.Context, q pgx.Tx, empresa, tecnico int64) error {
-	var ok bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employees WHERE code=$1 AND enterprise_id=$2)`, tecnico, empresa).Scan(&ok); err != nil {
+// conferirTecnico: funcionário da empresa e ativo; o técnico já gravado na OS
+// (osID > 0) passa mesmo desligado — sai pela passagem de pendências.
+func conferirTecnico(ctx context.Context, q pgx.Tx, empresa, tecnico, osID int64) error {
+	var aceito bool
+	err := q.QueryRow(ctx, `SELECT e.situation = 'ACTIVE' OR EXISTS (SELECT 1 FROM ordens_servico o WHERE o.id = $3 AND o.enterprise_id = $2 AND o.tecnico_code = e.code)
+		  FROM employees e WHERE e.code = $1 AND e.enterprise_id = $2`, tecnico, empresa, osID).Scan(&aceito)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorsuc.NewNotFoundError(fmt.Sprintf("funcionário %d", tecnico))
+	}
+	if err != nil {
 		return err
 	}
-	if !ok {
-		return errorsuc.NewNotFoundError(fmt.Sprintf("funcionário %d", tecnico))
+	if !aceito {
+		return errorsuc.NewValidationError(fmt.Sprintf("o técnico %d está desligado: escolha um funcionário ativo", tecnico))
 	}
 	return nil
 }
@@ -358,7 +365,7 @@ func mudarTx(ctx context.Context, tx pgx.Tx, empresa, id int64, m dom.Mudanca) e
 		}
 	}
 	if m.TecnicoCode != nil {
-		if err := conferirTecnico(ctx, tx, empresa, *m.TecnicoCode); err != nil {
+		if err := conferirTecnico(ctx, tx, empresa, *m.TecnicoCode, id); err != nil {
 			return err
 		}
 	}
@@ -422,7 +429,7 @@ func (r *PG) AddHora(ctx context.Context, osID int64, h *dom.Hora, por *uuid.UUI
 			return err
 		}
 		if h.TecnicoCode != nil {
-			if err := conferirTecnico(ctx, tx, empresa, *h.TecnicoCode); err != nil {
+			if err := conferirTecnico(ctx, tx, empresa, *h.TecnicoCode, osID); err != nil {
 				return err
 			}
 		}

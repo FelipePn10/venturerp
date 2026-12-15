@@ -76,10 +76,8 @@ type EmployeeFunctionResponse struct {
 	IsManager    bool   `json:"is_manager"`
 }
 type EmployeeSequencingProfileResponse struct {
-	Contacts    []EmployeeContactResponse  `json:"contacts"`
-	Functions   []EmployeeFunctionResponse `json:"functions"`
-	CreditLimit string                     `json:"credit_limit"`
-	ValidUntil  *time.Time                 `json:"valid_until,omitempty"`
+	Contacts  []EmployeeContactResponse  `json:"contacts"`
+	Functions []EmployeeFunctionResponse `json:"functions"`
 }
 type ServiceItemResponse struct {
 	ID       int64  `json:"id"`

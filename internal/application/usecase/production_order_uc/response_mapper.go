@@ -57,7 +57,15 @@ func toProductionAppointmentResponse(a *entity.ProductionAppointment) *response.
 	if a == nil {
 		return nil
 	}
+	crew := make([]response.AppointmentWorkerResponse, 0, len(a.Crew))
+	for _, w := range a.Crew {
+		crew = append(crew, response.AppointmentWorkerResponse{EmployeeID: w.EmployeeID, Name: w.Name,
+			Hours: w.Hours.StringFixed(2), QualificationMissing: w.QualificationMissing})
+	}
 	return &response.ProductionAppointmentResponse{
+		OperationID:       a.OperationID,
+		Crew:              crew,
+		Warnings:          a.Warnings,
 		ID:                a.ID,
 		ProductionOrderID: a.ProductionOrderID,
 		MachineID:         a.MachineID,

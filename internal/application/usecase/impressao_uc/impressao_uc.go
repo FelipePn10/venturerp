@@ -102,6 +102,13 @@ func (uc *UseCase) preparar(ctx context.Context, pode bool) (Tenant, Cabecalho, 
 	return t, cab, nil
 }
 
+// Cabecalho: o timbre da empresa para os documentos de outros módulos (RH),
+// que conferem a permissão deles antes de pedir.
+func (uc *UseCase) Cabecalho(ctx context.Context) (Cabecalho, error) {
+	_, c, err := uc.preparar(ctx, true)
+	return c, err
+}
+
 func naoEncontrado(oQue string) error {
 	return errorsuc.NewValidationError(oQue + " não encontrado")
 }

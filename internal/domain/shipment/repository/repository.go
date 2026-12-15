@@ -41,6 +41,7 @@ type TransportInput struct {
 	VehiclePlate      *string
 	DriverName        *string
 	DriverDocument    *string
+	DriverEmployeeID  *int64 // motorista da casa (funcionário); vazio = terceiro
 	ANTTCode          *string
 	Seals             *string
 	EstimatedDelivery *time.Time
@@ -53,6 +54,7 @@ type CreateLoadInput struct {
 	VehiclePlate      *string
 	DriverName        *string
 	DriverDocument    *string
+	DriverEmployeeID  *int64 // motorista da casa (funcionário); vazio = terceiro
 	RouteCode         *string
 	Origin            *string
 	Destination       *string

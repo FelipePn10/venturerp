@@ -18,6 +18,7 @@ type IdentificacaoEmpresaResponse struct {
 	InscricaoEstadual  string `json:"inscricao_estadual"`
 	InscricaoMunicipal string `json:"inscricao_municipal"`
 	RegimeTributario   string `json:"regime_tributario"`
+	RegimeTravado      bool   `json:"regime_travado"` // já há movimento: a troca é recusada
 	UF                 string `json:"uf"`
 	Municipio          string `json:"municipio"`
 	CodigoMunicipio    string `json:"codigo_municipio"`

@@ -119,6 +119,11 @@ type PreviaTotaisNFe struct {
 	ValorPIS      float64 `json:"valor_pis"`
 	ValorCOFINS   float64 `json:"valor_cofins"`
 	ValorTotalNF  float64 `json:"valor_total_nf"`
+	// 2027 em diante: IBS e CBS por fora e o total que o cliente paga (vNFTot),
+	// o mesmo que as parcelas dividem (QA-093). Zero/ausente antes de 2027.
+	ValorIBS              float64  `json:"valor_ibs,omitempty"`
+	ValorCBS              float64  `json:"valor_cbs,omitempty"`
+	ValorTotalComTributos *float64 `json:"valor_total_com_tributos,omitempty"`
 	// Conferencia repete a conta do total em texto, porque "por que deu esse
 	// valor?" é a pergunta que mais aparece na conferência de uma nota.
 	Conferencia string `json:"conferencia"`

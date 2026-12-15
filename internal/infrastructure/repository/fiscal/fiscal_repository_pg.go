@@ -996,9 +996,33 @@ func (r *FiscalRepositoryPG) CancelExitWithMotivo(ctx context.Context, id int64,
 func (r *FiscalRepositoryPG) SaveFocusLog(ctx context.Context, fiscalExitID int64, endpoint, method, reqBody, respBody string, statusCode, durationMs int) error {
 	_, err := r.db.Exec(ctx,
 		`INSERT INTO public.focus_nfe_logs (fiscal_exit_id, endpoint, method, request_body, response_body, status_code, duration_ms)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		 VALUES (NULLIF($1, 0),$2,$3,$4,$5,$6,$7)`,
 		fiscalExitID, endpoint, method, reqBody, respBody, statusCode, durationMs)
 	return err
+}
+
+// ReservarTransmissaoCTe grava a referência e põe o CT-e em PROCESSANDO ANTES
+// de chamar a Focus: com ela a próxima tentativa consulta em vez de emitir
+// outro CT-e (QA-070). Só substitui a referência anterior (refAnterior, que a
+// Focus disse não conhecer) se ela tiver mais de 2 minutos.
+func (r *FiscalRepositoryPG) ReservarTransmissaoCTe(ctx context.Context, id int64, ref string, refAnterior *string) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	tag, err := r.db.Exec(ctx,
+		`UPDATE public.fiscal_cte SET status = 'PROCESSANDO', focus_ref = $1, updated_at = NOW()
+		  WHERE id = $2 AND enterprise_id = $3
+		    AND (status NOT IN ('AUTORIZADO','PROCESSANDO','CANCELADO')
+		         OR (status = 'PROCESSANDO' AND focus_ref = $4 AND updated_at < NOW() - interval '2 minutes'))`,
+		ref, id, empresa, refAnterior)
+	if err != nil {
+		return fmt.Errorf("reservando a transmissão do CT-e: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errorsuc.NewConflictError("este CT-e já está sendo transmitido à SEFAZ; aguarde e tente de novo para consultar")
+	}
+	return nil
 }
 
 // ---------- Carta de Correção ----------
@@ -1118,7 +1142,7 @@ func (r *FiscalRepositoryPG) ListCTe(ctx context.Context) ([]*entity.FiscalCTe, 
 		        cfop, valor_frete, valor_seguro, valor_outros, valor_total,
 		        valor_icms, base_icms, aliq_icms, cst_icms, tipo_rateio,
 		        fiscal_entry_id, status, xml_path, notes, is_active, created_at, updated_at, created_by,
-		        focus_ref, protocolo, emission_data
+		        focus_ref, protocolo, emission_data, valor_ibs, valor_cbs
 		 FROM public.fiscal_cte WHERE is_active = true AND enterprise_id = $1 ORDER BY data_emissao DESC`, empresa)
 	if err != nil {
 		return nil, fmt.Errorf("listing CT-e: %w", err)
@@ -1132,7 +1156,7 @@ func (r *FiscalRepositoryPG) ListCTe(ctx context.Context) ([]*entity.FiscalCTe, 
 			&c.Cfop, &c.ValorFrete, &c.ValorSeguro, &c.ValorOutros, &c.ValorTotal,
 			&c.ValorICMS, &c.BaseICMS, &c.AliqICMS, &c.CstICMS, &c.TipoRateio,
 			&c.FiscalEntryID, &c.Status, &c.XmlPath, &c.Notes, &c.IsActive, &c.CreatedAt, &c.UpdatedAt, &c.CreatedBy,
-			&c.FocusRef, &c.Protocolo, &c.EmissionData); err != nil {
+			&c.FocusRef, &c.Protocolo, &c.EmissionData, &c.ValorIBS, &c.ValorCBS); err != nil {
 			return nil, fmt.Errorf("scanning CT-e: %w", err)
 		}
 		result = append(result, &c)

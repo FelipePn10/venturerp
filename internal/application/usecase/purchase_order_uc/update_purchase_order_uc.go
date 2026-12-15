@@ -100,6 +100,7 @@ func (uc *UpdatePurchaseOrderUseCase) Execute(
 	o.CarrierCode = dto.CarrierCode
 	o.ShippingCarrierID = dto.ShippingCarrierID
 	o.RedispatchShippingCarrierID = dto.RedispatchShippingCarrierID
+	o.BuyerEmployeeCode = dto.BuyerEmployeeCode
 	o.RedispatchCarrierCode = dto.RedispatchCarrierCode
 	o.RedispatchFreightType = dto.RedispatchFreightType
 	o.RedispatchFreightValue = dto.RedispatchFreightValue

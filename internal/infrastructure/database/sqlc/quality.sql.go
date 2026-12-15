@@ -314,7 +314,7 @@ func (q *Queries) ListNCsByItem(ctx context.Context, itemCode, enterpriseID int6
 	return scanNCs(rows)
 }
 
-const dispositionNC = `UPDATE non_conformances n SET disposition=$2, disposed_at=NOW(), disposed_by=$3, is_open=FALSE, updated_at=NOW() WHERE id=$1 AND EXISTS (SELECT 1 FROM items it WHERE it.code = n.item_code AND it.enterprise_id = $4)`
+const dispositionNC = `UPDATE non_conformances n SET disposition=$2, disposed_at=NOW(), disposed_by=$3, is_open=FALSE, updated_at=NOW() WHERE id=$1 AND n.is_open AND EXISTS (SELECT 1 FROM items it WHERE it.code = n.item_code AND it.enterprise_id = $4)`
 
 type DispositionNCParams struct {
 	ID           int64

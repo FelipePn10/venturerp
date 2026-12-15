@@ -47,3 +47,24 @@ func TestCFOPDeUsoConsumoInterestadual(t *testing.T) {
 		}
 	}
 }
+
+// QA-069: o Simples em 2027 não se credita de IBS/CBS; o que pagou é custo.
+func TestSimplesNaoCreditaIBSCBSEm2027(t *testing.T) {
+	it := linhaComCreditos()
+	it.GeraCreditoIBSCBS = true
+	it.ValorContabil = decimal.NewFromInt(1000)
+	it.ValorIBS = decimal.NewFromInt(10)
+	it.ValorCBS = decimal.RequireFromString("94.40")
+	CreditosDoRegime(engine.RegimeSimples, it)
+	if it.GeraCreditoIBSCBS {
+		t.Fatal("Simples ficou com crédito de IBS/CBS")
+	}
+	if c := CustoAquisicao(it, true); !c.Equal(decimal.RequireFromString("1104.40")) {
+		t.Fatalf("custo %s, quer 1104.40 (com IBS/CBS)", c)
+	}
+	real := linhaComCreditos()
+	real.GeraCreditoIBSCBS = true
+	if CreditosDoRegime(engine.RegimeReal, real); !real.GeraCreditoIBSCBS {
+		t.Fatal("Lucro Real perdeu o crédito de IBS/CBS")
+	}
+}

@@ -18,6 +18,10 @@ func (uc *GetTaxAssessmentUseCase) Execute(ctx context.Context, imposto, compete
 	if !uc.Auth.CanGetTaxAssessment(ctx) {
 		return nil, errorsuc.ErrUnauthorized
 	}
+	competencia, err := NormalizarCompetencia(competencia)
+	if err != nil {
+		return nil, err
+	}
 	t, err := uc.Repo.GetTaxAssessment(ctx, imposto, competencia)
 	if err != nil {
 		return nil, err
@@ -28,6 +32,10 @@ func (uc *GetTaxAssessmentUseCase) Execute(ctx context.Context, imposto, compete
 func (uc *GetTaxAssessmentUseCase) List(ctx context.Context, competencia string) ([]*response.TaxAssessmentResponse, error) {
 	if !uc.Auth.CanListTaxAssessments(ctx) {
 		return nil, errorsuc.ErrUnauthorized
+	}
+	competencia, err := NormalizarCompetencia(competencia)
+	if err != nil {
+		return nil, err
 	}
 	list, err := uc.Repo.ListTaxAssessments(ctx, competencia)
 	if err != nil {

@@ -61,6 +61,8 @@ machine_windows AS (
 ), remaining AS (
  SELECT w.id,CASE WHEN w.scenario_stop OR EXISTS(SELECT 1 FROM maintenance_orders o LEFT JOIN maintenance_plans p ON p.id=o.plan_id WHERE COALESCE(o.machine_id,p.machine_id)=w.id AND o.scheduled_date=$3::date AND o.is_active AND o.status IN ('PLANNED','IN_PROGRESS')) THEN '{}'::tsmultirange ELSE w.windows-COALESCE((SELECT range_agg(tsrange(d.starts_at AT TIME ZONE (SELECT tz FROM fuso),COALESCE(d.ends_at,NOW()) AT TIME ZONE (SELECT tz FROM fuso),'[)')) FROM machine_downtimes d WHERE d.machine_id=w.id AND d.enterprise_id=$2 AND d.starts_at<$3::date+INTERVAL '2 days' AND COALESCE(d.ends_at,NOW())>$3::date),'{}'::tsmultirange) END AS windows FROM adjusted w
 ), hours AS (SELECT r.id,COALESCE(SUM(EXTRACT(EPOCH FROM upper(span)-lower(span))/3600),0) AS h FROM remaining r LEFT JOIN LATERAL unnest(r.windows) span ON TRUE GROUP BY r.id)
- SELECT COALESCE(SUM(h),0) FROM hours`, workCenterID, e, *day, planCode).Scan(&h)
+ -- Equipe do posto (migrações 539/540): máquina sem operador presente no dia
+ -- (férias, afastamento) não conta — a mesma regra do MRP finito e do APS.
+ SELECT COALESCE(SUM(h),0) FROM hours WHERE NOT erp_maquina_sem_operador($2,id,$3::date)`, workCenterID, e, *day, planCode).Scan(&h)
 	return h, err
 }

@@ -4,6 +4,7 @@ package certificado_uc
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -49,7 +50,12 @@ func limpo(s *string) *string {
 func (uc *UseCase) lotesDoCertificado(ctx context.Context, dto EmissaoDTO) ([]*lote.Lote, error) {
 	var out []*lote.Lote
 	if len(dto.LotesInspecao) > 0 {
+		vistos := map[int64]bool{}
 		for _, id := range dto.LotesInspecao {
+			if vistos[id] {
+				return nil, errorsuc.NewValidationError(fmt.Sprintf("o lote de inspeção %d foi informado mais de uma vez", id))
+			}
+			vistos[id] = true
 			l, err := uc.Lotes.Obter(ctx, id)
 			if err != nil {
 				return nil, err

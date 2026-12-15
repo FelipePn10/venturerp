@@ -388,7 +388,7 @@ func (r *FinancialRepositoryPG) CancelarAdiantamentoAtomico(ctx context.Context,
 
 	var tipo, status string
 	var valor, utilizado decimal.Decimal
-	var conta int64
+	var conta *int64
 	err = tx.QueryRow(ctx,
 		`SELECT tipo, status, valor_original, valor_utilizado, conta_bancaria_id
 		   FROM public.adiantamentos WHERE id = $1 AND `+adiantamentoDaEmpresa+` AND is_active FOR UPDATE`, id, empresa,
@@ -404,6 +404,13 @@ func (r *FinancialRepositoryPG) CancelarAdiantamentoAtomico(ctx context.Context,
 	}
 	if utilizado.IsPositive() {
 		return nil, errorsuc.NewConflictError(fmt.Sprintf("este adiantamento já abateu R$ %s em títulos e não pode ser cancelado", utilizado.StringFixed(2)))
+	}
+
+	// QA-075: o crédito nascido da devolução de venda não passou pelo banco
+	// (conta nula) — antes o cancelamento dava erro 500. Ele sai estornando a
+	// devolução que o criou, não aqui.
+	if conta == nil {
+		return nil, errorsuc.NewValidationError("este crédito veio de uma devolução de venda e não movimentou banco: para desfazê-lo, estorne a devolução que o gerou")
 	}
 
 	// O inverso do registro: o pago a fornecedor volta para o banco, o recebido de

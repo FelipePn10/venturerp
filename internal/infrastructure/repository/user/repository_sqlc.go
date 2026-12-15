@@ -28,6 +28,9 @@ func (r *repositoryUserSQLC) Create(
 	return nil
 }
 
+// Funcionário desligado ou inativo bloqueia o login ligado a ele NESTA empresa
+// (as outras empresas do usuário continuam): vale no login, na escolha de
+// empresa e a cada requisição (CurrentAuthorization).
 func (r *repositoryUserSQLC) ResolveAuthorization(ctx context.Context, userID string, enterpriseCode *int64) (repository.Authorization, error) {
 	id, err := uuid.Parse(userID)
 	if err != nil {
@@ -37,14 +40,16 @@ func (r *repositoryUserSQLC) ResolveAuthorization(ctx context.Context, userID st
 		var authorization repository.Authorization
 		queryErr := r.pool.QueryRow(ctx, `SELECT e.id,e.code::bigint,ue.role,u.auth_version
 			FROM user_enterprises ue JOIN enterprise e ON e.id=ue.enterprise_id JOIN users u ON u.id=ue.user_id
-			WHERE ue.user_id=$1 AND e.code=$2 AND u.is_active`, id, *enterpriseCode).Scan(
+			WHERE ue.user_id=$1 AND e.code=$2 AND u.is_active AND NOT EXISTS (SELECT 1 FROM employees emp WHERE emp.user_id=u.id AND emp.enterprise_id=ue.enterprise_id
+			  AND (emp.situation<>'ACTIVE' OR emp.termination_date<=CURRENT_DATE))`, id, *enterpriseCode).Scan(
 			&authorization.EnterpriseID, &authorization.EnterpriseCode, &authorization.Role, &authorization.AuthVersion)
 		return authorization, queryErr
 	}
 	var authorization repository.Authorization
 	queryErr := r.pool.QueryRow(ctx, `SELECT MIN(ue.enterprise_id)::bigint,MIN(e.code)::bigint,MIN(ue.role)::text,MIN(u.auth_version)::bigint
 		FROM user_enterprises ue JOIN users u ON u.id=ue.user_id JOIN enterprise e ON e.id=ue.enterprise_id
-		WHERE ue.user_id=$1 AND u.is_active HAVING COUNT(*)=1`, id).Scan(
+		WHERE ue.user_id=$1 AND u.is_active AND NOT EXISTS (SELECT 1 FROM employees emp WHERE emp.user_id=u.id AND emp.enterprise_id=ue.enterprise_id
+			  AND (emp.situation<>'ACTIVE' OR emp.termination_date<=CURRENT_DATE)) HAVING COUNT(*)=1`, id).Scan(
 		&authorization.EnterpriseID, &authorization.EnterpriseCode, &authorization.Role, &authorization.AuthVersion)
 	return authorization, queryErr
 }
@@ -57,7 +62,8 @@ func (r *repositoryUserSQLC) EmpresasDoUsuario(ctx context.Context, userID strin
 	}
 	rows, err := r.pool.Query(ctx, `SELECT e.code::bigint, e.name FROM user_enterprises ue
 		JOIN enterprise e ON e.id=ue.enterprise_id JOIN users u ON u.id=ue.user_id
-		WHERE ue.user_id=$1 AND u.is_active ORDER BY e.name, e.code`, id)
+		WHERE ue.user_id=$1 AND u.is_active AND NOT EXISTS (SELECT 1 FROM employees emp WHERE emp.user_id=u.id AND emp.enterprise_id=ue.enterprise_id
+			  AND (emp.situation<>'ACTIVE' OR emp.termination_date<=CURRENT_DATE)) ORDER BY e.name, e.code`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +87,8 @@ func (r *repositoryUserSQLC) CurrentAuthorization(ctx context.Context, userID st
 	var authorization repository.Authorization
 	err = r.pool.QueryRow(ctx, `SELECT ue.enterprise_id,e.code::bigint,ue.role,u.auth_version
 		FROM user_enterprises ue JOIN users u ON u.id=ue.user_id JOIN enterprise e ON e.id=ue.enterprise_id
-		WHERE ue.user_id=$1 AND ue.enterprise_id=$2 AND u.is_active`, id, enterpriseID).Scan(
+		WHERE ue.user_id=$1 AND ue.enterprise_id=$2 AND u.is_active AND NOT EXISTS (SELECT 1 FROM employees emp WHERE emp.user_id=u.id AND emp.enterprise_id=ue.enterprise_id
+			  AND (emp.situation<>'ACTIVE' OR emp.termination_date<=CURRENT_DATE))`, id, enterpriseID).Scan(
 		&authorization.EnterpriseID, &authorization.EnterpriseCode, &authorization.Role, &authorization.AuthVersion)
 	return authorization, err
 }

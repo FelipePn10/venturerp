@@ -28,6 +28,17 @@ func inteiroDaConsulta(r *http.Request, nome string) (int64, bool) {
 	return v, err == nil && v >= 0
 }
 
+// itemDaConsulta: o item do filtro. `item_code` é o código comercial, que o
+// middleware traduz para a chave interna; `item` (chave interna) fica para
+// quem já manda assim. Antes as telas mandavam o comercial em `item`, sem
+// tradução: 400 com código alfanumérico, ou o item errado com numérico (QA-079).
+func itemDaConsulta(r *http.Request) (int64, bool) {
+	if strings.TrimSpace(r.URL.Query().Get("item_code")) != "" {
+		return inteiroDaConsulta(r, "item_code")
+	}
+	return inteiroDaConsulta(r, "item")
+}
+
 // Tabelas devolve os valores válidos para a tela montar as listas.
 func (h *AmostragemHandler) Tabelas(w http.ResponseWriter, _ *http.Request) {
 	security.RespondJSON(w, http.StatusOK, map[string]any{
@@ -106,7 +117,7 @@ func (h *AmostragemHandler) AtualizarProcedimento(w http.ResponseWriter, r *http
 // severidade corrente, sem registrar nada.
 func (h *AmostragemHandler) PlanoDoLote(w http.ResponseWriter, r *http.Request) {
 	proc, ok1 := inteiroDaConsulta(r, "procedimento")
-	item, ok2 := inteiroDaConsulta(r, "item")
+	item, ok2 := itemDaConsulta(r)
 	if !ok1 || !ok2 || proc == 0 || item == 0 {
 		security.RespondError(w, http.StatusBadRequest, "informe procedimento e item")
 		return
@@ -121,7 +132,7 @@ func (h *AmostragemHandler) PlanoDoLote(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *AmostragemHandler) Estados(w http.ResponseWriter, r *http.Request) {
-	item, ok := inteiroDaConsulta(r, "item")
+	item, ok := itemDaConsulta(r)
 	if !ok {
 		security.RespondError(w, http.StatusBadRequest, "item inválido")
 		return
@@ -135,7 +146,7 @@ func (h *AmostragemHandler) Estados(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AmostragemHandler) Eventos(w http.ResponseWriter, r *http.Request) {
-	item, ok := inteiroDaConsulta(r, "item")
+	item, ok := itemDaConsulta(r)
 	if !ok {
 		security.RespondError(w, http.StatusBadRequest, "item inválido")
 		return

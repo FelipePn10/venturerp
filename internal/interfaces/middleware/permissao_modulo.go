@@ -62,6 +62,24 @@ func (c *ControleDeAcesso) PodeNoModulo(ctx context.Context, m acesso.Modulo, a 
 	return ac.Pode(m, a), nil
 }
 
+// PodeExplicitamente é o PodeNoModulo sem a regra "sem perfil vale o papel":
+// ADMIN pode; os demais só com perfil que dê a ação no módulo. É para dado
+// sensível (o módulo RH), que não pode abrir para todo USER sem perfil.
+func (c *ControleDeAcesso) PodeExplicitamente(ctx context.Context, m acesso.Modulo, a acesso.Acao) (bool, error) {
+	user, ok := ctx.Value(contextkey.UserKey).(*security.AuthUser)
+	if !ok || user == nil {
+		return false, nil
+	}
+	if strings.EqualFold(user.Role, "ADMIN") {
+		return true, nil
+	}
+	ac, err := c.AcessoDe(ctx, user)
+	if err != nil {
+		return false, err
+	}
+	return ac.Restrito && ac.Permissoes.Pode(m, a), nil
+}
+
 // AcessoDe devolve o acesso do usuário na empresa, do cache quando recente.
 func (c *ControleDeAcesso) AcessoDe(ctx context.Context, user *security.AuthUser) (acesso.AcessoDoUsuario, error) {
 	if strings.EqualFold(user.Role, "ADMIN") {
@@ -119,6 +137,11 @@ func (c *ControleDeAcesso) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		if rota.LeituraReferencia || a.Pode(rota.Modulo, rota.Acao) {
+			if tela, falta := TelaExigida(r.URL.Path, a.Telas); falta {
+				respondJSONErro(w, http.StatusForbidden, "ACESSO_NEGADO", fmt.Sprintf(
+					"o seu acesso nesta empresa não inclui a tela %s. Peça ao administrador para incluí-la nas suas telas.", tela))
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}

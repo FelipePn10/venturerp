@@ -30,6 +30,10 @@ func (r *scannerRepo) CreateScanToken(_ context.Context, t *entity.ScanToken) er
 	r.created = t
 	return nil
 }
+func (r *scannerRepo) ScanTarget(context.Context, int64, []byte) (int64, *int64, error) {
+	return 1, nil, nil
+}
+
 func (r *scannerRepo) ExecuteScan(_ context.Context, c entity.ScanCommand) (*entity.ScanResult, error) {
 	r.command = &c
 	return &entity.ScanResult{ProductionOrderID: 9}, nil

@@ -679,7 +679,8 @@ func (uc *UseCase) generateProductionOrder(ctx context.Context, call *entity.Cal
 	}
 	orderNumber, err := uc.ProductionOrders.GetNextOrderNumber(ctx)
 	if err != nil {
-		orderNumber = 1
+		// Antes caía para o número 1 e repetia a OF 1 da empresa.
+		return 0, fmt.Errorf("numerando a OF da assistência: %w", err)
 	}
 	prod, err := uc.ProductionOrders.Create(ctx, &prodentity.ProductionOrder{
 		OrderNumber: orderNumber,
@@ -695,7 +696,13 @@ func (uc *UseCase) generateProductionOrder(ctx context.Context, call *entity.Cal
 		return 0, err
 	}
 	if _, errVinculo := uc.Repo.AddOrderLink(ctx, tenantID, &entity.OrderLink{CallCode: call.Code, CallItemCode: &item.Code, GeneratedType: "PRODUCTION_ORDER", ProductionOrderID: &prod.ID, CreatedBy: actor}); errVinculo != nil {
-		return 0, fmt.Errorf("vinculando a OF ao chamado: %w", errVinculo)
+		// Sem o vínculo a OF ficava órfã, aberta e sem chamado (QA-045): é
+		// cancelada, como o pedido de venda da assistência.
+		causa := fmt.Errorf("vinculando a OF ao chamado: %w", errVinculo)
+		if _, errCanc := uc.ProductionOrders.Cancel(context.WithoutCancel(ctx), prod.ID); errCanc != nil {
+			return 0, fmt.Errorf("%w; a OF %d não pôde ser cancelada: %v", causa, prod.OrderNumber, errCanc)
+		}
+		return 0, causa
 	}
 	return prod.ID, nil
 }

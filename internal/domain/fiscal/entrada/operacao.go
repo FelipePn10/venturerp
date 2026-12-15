@@ -328,12 +328,27 @@ func IBSCBSPorFora(e *entity.FiscalEntry) bool {
 }
 
 // ValorAPagarDoItem: o valor contábil (parte do vNF) mais, de 2027 em
-// diante, o IBS/CBS do item, que o fornecedor cobra por fora.
+// diante, o IBS/CBS e o Imposto Seletivo do item, que entram no total a
+// pagar como na leitura do XML (NFeLida.ValorAPagar) — sem o IS a nota com
+// imposto seletivo não fechava com as duplicatas (QA-083).
 func ValorAPagarDoItem(it *entity.FiscalEntryItem, porFora bool) decimal.Decimal {
 	if !porFora {
 		return it.ValorContabil
 	}
-	return it.ValorContabil.Add(it.ValorIBS).Add(it.ValorCBS)
+	return it.ValorContabil.Add(it.ValorIBS).Add(it.ValorCBS).Add(it.ValorIS)
+}
+
+// TotalAPagarPorConta: o que cada plano/centro paga ao fornecedor (com o
+// IBS/CBS por fora em 2027), como as parcelas — a tela mostrava sem o IBS/CBS.
+func TotalAPagarPorConta(e *entity.FiscalEntry) map[entity.ChaveConta]decimal.Decimal {
+	porFora := IBSCBSPorFora(e)
+	out := map[entity.ChaveConta]decimal.Decimal{}
+	for _, it := range e.Itens {
+		if k := it.ChaveConta(); k != nil {
+			out[*k] = out[*k].Add(ValorAPagarDoItem(it, porFora))
+		}
+	}
+	return out
 }
 
 // GeraCreditoIBSCBS: só há crédito do IBS/CBS pago — de 2027 em diante. O

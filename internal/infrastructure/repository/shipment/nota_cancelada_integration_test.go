@@ -31,12 +31,17 @@ func TestNotaCanceladaReabreORomaneio(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := shipmentrepo.NewShipmentRepositoryPG(pool)
-	s, err := repo.Create(a.Ctx, &entity.Shipment{Code: 1, Status: entity.ShipmentStatusShipped, CreatedBy: ator})
+	// Ordem real: a nota liga no romaneio conferido e depois ele embarca
+	// (romaneio embarcado não recebe nota — QA-041).
+	s, err := repo.Create(a.Ctx, &entity.Shipment{Code: 1, Status: entity.ShipmentStatusConferred, CreatedBy: ator})
 	if err != nil {
 		t.Fatal(err)
 	}
 	num := int64(55)
 	if err := repo.SetFiscalExit(a.Ctx, s.Code, &nota, &num, nil, &ator); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(base, `UPDATE shipments SET status = 'SHIPPED' WHERE id = $1`, s.ID); err != nil {
 		t.Fatal(err)
 	}
 

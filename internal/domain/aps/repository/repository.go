@@ -177,10 +177,8 @@ type EmployeeFunction struct {
 	IsSupervisor, IsManager bool
 }
 type EmployeeSequencingProfile struct {
-	Contacts    []EmployeeContact
-	Functions   []EmployeeFunction
-	CreditLimit string
-	ValidUntil  *time.Time
+	Contacts  []EmployeeContact
+	Functions []EmployeeFunction
 }
 type ServiceItem struct {
 	ID              int64

@@ -41,7 +41,7 @@ func NewQualidadeDocsHandler(cert *certificado_uc.UseCase, doc *documento_uc.Use
 // ─── certificados ─────────────────────────────────────────────────────────────
 
 func (h *QualidadeDocsHandler) ListarCertificados(w http.ResponseWriter, r *http.Request) {
-	item, ok1 := inteiroDaConsulta(r, "item")
+	item, ok1 := itemDaConsulta(r)
 	cliente, ok2 := inteiroDaConsulta(r, "cliente")
 	if !ok1 || !ok2 {
 		security.RespondError(w, http.StatusBadRequest, "filtro inválido")

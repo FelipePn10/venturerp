@@ -48,6 +48,21 @@ func (c ClassificacaoOficial) ValidarParaNFe(emissao time.Time) error {
 			"o CST %s (%s) exige grupos do IBS/CBS que a emissão ainda não preenche (diferimento, monofásico, crédito, ajuste ou alíquota fixa): use um cClassTrib de CST 000, 010, 011, 200, 400, 410 ou 550",
 			c.CST, c.CSTDescricao))
 	}
+	return c.ValidarVigencia(emissao)
+}
+
+// ValidarParaOutroDocumento: CT-e e demais documentos que não são NF-e — o
+// grupo precisa ser montável e a classificação vigente; "aceita NF-e" não conta.
+func (c ClassificacaoOficial) ValidarParaOutroDocumento(emissao time.Time) error {
+	if !CSTSuportadoNaEmissao(c.CST) {
+		return domainerr.NewValidation(fmt.Sprintf("o CST %s (%s) exige grupos do IBS/CBS que a emissão ainda não preenche", c.CST, c.CSTDescricao))
+	}
+	return c.ValidarVigencia(emissao)
+}
+
+// ValidarVigencia recusa a classificação fora da vigência na data de emissão
+// (vale para qualquer documento: NF-e, NFS-e, CT-e).
+func (c ClassificacaoOficial) ValidarVigencia(emissao time.Time) error {
 	dia := emissao.Truncate(24 * time.Hour)
 	if dia.Before(c.VigenciaInicio) {
 		return domainerr.NewValidation(fmt.Sprintf("o cClassTrib %s só vale a partir de %s", c.ClassTrib, c.VigenciaInicio.Format("02/01/2006")))

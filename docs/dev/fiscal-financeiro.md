@@ -3420,6 +3420,37 @@ perfil padrão. Qualquer campo pode ser sobreposto explicitamente em `RemessaCon
 > **nosso-número** e blocos de convênio ainda variam por contrato/carteira —
 > **homologar com o banco** antes de uso em produção.
 
+### 38.1 Pagamento pelo banco — remessa e retorno CNAB 240 (mig. 542)
+
+VFIN0610 › aba Pagamentos. Regras puras em `internal/domain/financial/pagamento`
+(remessa, leitura do retorno, linha digitável → código de 44 dígitos com DV
+conferido); gravação em `repository/financial/pagamento_banco_pg.go`; caso de
+uso `financial_uc/pagamento_banco_uc.go`.
+
+- Candidatos: títulos do contas a pagar em aberto, **aprovados** e fora de
+  remessa ativa. Meio por título: código de barras (boleto → segmento J + J-52;
+  começa com 8 → conta/tributo, segmento O); senão, líquido da folha pela conta
+  do funcionário (mesmo banco → crédito em conta, forma 01; outro → TED, 41) ou
+  pela chave PIX (forma 45, chave no segmento B). Sem meio, o motivo aparece
+  (sem CPF, sem conta/PIX, falta a linha digitável, valor do código diferente).
+- Lotes por serviço/forma (salário = 30, fornecedor = 20, tributo = 22/11).
+  O "seu número" é o id do item (`payment_remittance_items`); um título só
+  fica numa remessa ativa por vez (índice único parcial). NSA sequencial por
+  conta bancária.
+- Retorno (A/J/O): `00` = pago → baixa normal do contas a pagar (contabiliza)
+  com a data e o valor do banco; `BD` = agendado; demais = rejeitado com o
+  motivo, e o título volta para pagar. Reprocessar não paga de novo. Pago numa
+  remessa cancelada vira aviso para conferência manual.
+- A folha grava em `contas_pagar.codigo_barras` o código da guia (DV conferido no
+  lançamento da folha).
+- Homologar com cada banco antes do uso real (convênio, versão do layout, PIX).
+- Combinado por conta (mig. 547, `bank_account_cnab_settings`): convênio, DV da
+  agência, carteira, espécie e último NSA da **cobrança**. A aba Remessa reserva o
+  número no servidor (`ReservarNSACobranca`: o seguinte ao último ou o digitado,
+  se maior, numa só instrução) — duas pessoas gerando ao mesmo tempo recebem
+  números diferentes. Gravar a configuração nunca volta o número.
+  Gerar remessa: perfis com `financial:manage` (ADMIN e USER).
+
 ## 39. Balancete (Contábil)
 
 `GET /api/accounting/balancete?plan_id=&from=YYYY-MM-DD&to=YYYY-MM-DD`

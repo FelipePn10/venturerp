@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -60,7 +61,7 @@ func (r *PG) ListarPoliticas(ctx context.Context) ([]dom.Politica, error) {
 
 func (r *PG) niveis(ctx context.Context, empresa, politica int64) ([]dom.Nivel, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT ordem, valor_ate, perfil_id, user_id FROM aprovacao_niveis
+		SELECT ordem, valor_ate, perfil_id, user_id, gestor FROM aprovacao_niveis
 		 WHERE politica_id = $1 AND enterprise_id = $2 ORDER BY ordem`, politica, empresa)
 	if err != nil {
 		return nil, fmt.Errorf("lendo os níveis da política: %w", err)
@@ -70,7 +71,7 @@ func (r *PG) niveis(ctx context.Context, empresa, politica int64) ([]dom.Nivel, 
 	for rows.Next() {
 		var n dom.Nivel
 		var ate *decimal.Decimal
-		if err := rows.Scan(&n.Ordem, &ate, &n.PerfilID, &n.UserID); err != nil {
+		if err := rows.Scan(&n.Ordem, &ate, &n.PerfilID, &n.UserID, &n.Gestor); err != nil {
 			return nil, err
 		}
 		n.ValorAte = ate
@@ -132,8 +133,8 @@ func (r *PG) SalvarPolitica(ctx context.Context, p *dom.Politica, actor uuid.UUI
 	}
 	for _, n := range p.Niveis {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO aprovacao_niveis (politica_id, enterprise_id, ordem, valor_ate, perfil_id, user_id)
-			VALUES ($1, $2, $3, $4, $5, $6)`, p.ID, empresa, n.Ordem, n.ValorAte, n.PerfilID, n.UserID); err != nil {
+			INSERT INTO aprovacao_niveis (politica_id, enterprise_id, ordem, valor_ate, perfil_id, user_id, gestor)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)`, p.ID, empresa, n.Ordem, n.ValorAte, n.PerfilID, n.UserID, n.Gestor); err != nil {
 			var pg *pgconn.PgError
 			if errors.As(err, &pg) && pg.Code == "23503" {
 				return errorsuc.NewValidationError(fmt.Sprintf("nível %d: o perfil ou usuário aprovador não existe nesta empresa", n.Ordem))
@@ -216,8 +217,9 @@ func (r *PG) BuscarSolicitacao(ctx context.Context, id int64) (*dom.Solicitacao,
 		return nil, fmt.Errorf("lendo a solicitação de aprovação: %w", err)
 	}
 	rows, err := r.pool.Query(ctx, `
-		SELECT e.evento, e.nivel, e.ator, COALESCE(NULLIF(u.name, ''), u.email, ''), e.justificativa, e.created_at
-		  FROM aprovacao_eventos e JOIN users u ON u.id = e.ator
+		SELECT e.evento, e.nivel, e.ator, COALESCE(NULLIF(u.name, ''), u.email, ''), e.justificativa, e.created_at,
+		       e.em_nome_de, COALESCE(NULLIF(t.name, ''), t.email, '')
+		  FROM aprovacao_eventos e JOIN users u ON u.id = e.ator LEFT JOIN users t ON t.id = e.em_nome_de
 		 WHERE e.solicitacao_id = $1 AND e.enterprise_id = $2 ORDER BY e.id`, id, empresa)
 	if err != nil {
 		return nil, fmt.Errorf("lendo o histórico da aprovação: %w", err)
@@ -226,7 +228,7 @@ func (r *PG) BuscarSolicitacao(ctx context.Context, id int64) (*dom.Solicitacao,
 	for rows.Next() {
 		var e dom.Evento
 		var nivel *int16
-		if err := rows.Scan(&e.Evento, &nivel, &e.Ator, &e.AtorNome, &e.Justificativa, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.Evento, &nivel, &e.Ator, &e.AtorNome, &e.Justificativa, &e.CreatedAt, &e.EmNomeDe, &e.EmNomeDeNome); err != nil {
 			return nil, err
 		}
 		if nivel != nil {
@@ -315,7 +317,46 @@ func (r *PG) UsuarioTemPerfil(ctx context.Context, userID uuid.UUID, perfilID in
 	return tem, err
 }
 
-func (r *PG) RegistrarAprovacaoDeNivel(ctx context.Context, id int64, nivelEsperado int, concluir bool, ator uuid.UUID, justificativa *string) error {
+// GestorDoUsuario sobe a hierarquia do funcionário ligado ao login: o primeiro
+// gestor ativo (não desligado) com login vale; até 10 níveis (a gravação do
+// gestor já recusa ciclo).
+func (r *PG) GestorDoUsuario(ctx context.Context, userID uuid.UUID) (*uuid.UUID, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var gestor *uuid.UUID
+	err = r.pool.QueryRow(ctx, `
+		WITH RECURSIVE cadeia AS (
+		    SELECT m.id, m.user_id, m.manager_employee_id, m.situation, m.termination_date, 1 AS nivel
+		      FROM employees e JOIN employees m ON m.id = e.manager_employee_id AND m.enterprise_id = e.enterprise_id
+		     WHERE e.user_id = $1 AND e.enterprise_id = $2
+		    UNION ALL
+		    SELECT m.id, m.user_id, m.manager_employee_id, m.situation, m.termination_date, c.nivel + 1
+		      FROM cadeia c JOIN employees m ON m.id = c.manager_employee_id AND m.enterprise_id = $2
+		     WHERE c.nivel < 10)
+		SELECT user_id FROM cadeia
+		 WHERE user_id IS NOT NULL AND user_id <> $1 AND situation = 'ACTIVE'
+		   AND (termination_date IS NULL OR termination_date > CURRENT_DATE)
+		 ORDER BY nivel LIMIT 1`, userID, empresa).Scan(&gestor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("procurando o gestor de quem pediu: %w", err)
+	}
+	return gestor, nil
+}
+
+// delegacao devolve (em nome de, id da delegação) para o evento.
+func delegacao(del *dom.Delegacao) (*uuid.UUID, *int64) {
+	if del == nil {
+		return nil, nil
+	}
+	return &del.Titular, &del.ID
+}
+
+func (r *PG) RegistrarAprovacaoDeNivel(ctx context.Context, id int64, nivelEsperado int, concluir bool, ator uuid.UUID, justificativa *string, del *dom.Delegacao) error {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
 		return err
@@ -342,14 +383,15 @@ func (r *PG) RegistrarAprovacaoDeNivel(ctx context.Context, id int64, nivelEsper
 	if concluir {
 		evento = "APROVADA"
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO aprovacao_eventos (enterprise_id, solicitacao_id, evento, nivel, ator, justificativa)
-		VALUES ($1, $2, $3, $4, $5, $6)`, empresa, id, evento, nivelEsperado, ator, justificativa); err != nil {
+	emNomeDe, delID := delegacao(del)
+	if _, err := tx.Exec(ctx, `INSERT INTO aprovacao_eventos (enterprise_id, solicitacao_id, evento, nivel, ator, justificativa, em_nome_de, delegacao_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, empresa, id, evento, nivelEsperado, ator, justificativa, emNomeDe, delID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func (r *PG) RegistrarReprovacao(ctx context.Context, id int64, nivel int, ator uuid.UUID, justificativa string) error {
+func (r *PG) RegistrarReprovacao(ctx context.Context, id int64, nivel int, ator uuid.UUID, justificativa string, del *dom.Delegacao) error {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
 		return err
@@ -367,9 +409,114 @@ func (r *PG) RegistrarReprovacao(ctx context.Context, id int64, nivel int, ator 
 	if tag.RowsAffected() == 0 {
 		return errorsuc.NewConflictError("a solicitação mudou enquanto você reprovava: atualize e confira")
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO aprovacao_eventos (enterprise_id, solicitacao_id, evento, nivel, ator, justificativa)
-		VALUES ($1, $2, 'REPROVADA', $3, $4, $5)`, empresa, id, nivel, ator, justificativa); err != nil {
+	emNomeDe, delID := delegacao(del)
+	if _, err := tx.Exec(ctx, `INSERT INTO aprovacao_eventos (enterprise_id, solicitacao_id, evento, nivel, ator, justificativa, em_nome_de, delegacao_id)
+		VALUES ($1, $2, 'REPROVADA', $3, $4, $5, $6, $7)`, empresa, id, nivel, ator, justificativa, emNomeDe, delID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// ─── delegações ───────────────────────────────────────────────────────────────
+
+func (r *PG) Hoje(ctx context.Context) (time.Time, error) {
+	var d time.Time
+	err := r.pool.QueryRow(ctx, `SELECT CURRENT_DATE`).Scan(&d)
+	return d, err
+}
+
+const colunasDelegacao = `d.id, d.titular, COALESCE(NULLIF(t.name, ''), t.email, ''), d.substituto, COALESCE(NULLIF(s.name, ''), s.email, ''),
+	d.inicio, d.fim, d.motivo, d.absence_id, d.created_by, d.created_at, d.cancelada_at
+	FROM aprovacao_delegacoes d JOIN users t ON t.id = d.titular JOIN users s ON s.id = d.substituto`
+
+func (r *PG) delegacoes(ctx context.Context, where string, args ...any) ([]dom.Delegacao, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(ctx, `SELECT `+colunasDelegacao+` WHERE d.enterprise_id = $1 AND `+where, append([]any{empresa}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("lendo as delegações de aprovação: %w", err)
+	}
+	defer rows.Close()
+	out := []dom.Delegacao{}
+	for rows.Next() {
+		var d dom.Delegacao
+		if err := rows.Scan(&d.ID, &d.Titular, &d.TitularNome, &d.Substituto, &d.SubstitutoNome, &d.Inicio, &d.Fim,
+			&d.Motivo, &d.AusenciaID, &d.CriadaPor, &d.CreatedAt, &d.CanceladaAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (r *PG) DelegacoesAtivas(ctx context.Context, substituto uuid.UUID, dia time.Time) ([]dom.Delegacao, error) {
+	return r.delegacoes(ctx, `d.substituto = $2 AND d.cancelada_at IS NULL AND d.inicio <= $3::date AND d.fim >= $3::date ORDER BY d.id`, substituto, dia)
+}
+
+func (r *PG) ListarDelegacoes(ctx context.Context, usuario *uuid.UUID) ([]dom.Delegacao, error) {
+	return r.delegacoes(ctx, `($2::uuid IS NULL OR d.titular = $2 OR d.substituto = $2)
+		ORDER BY (d.cancelada_at IS NULL AND d.fim >= CURRENT_DATE) DESC, d.inicio DESC LIMIT 300`, usuario)
+}
+
+func (r *PG) BuscarDelegacao(ctx context.Context, id int64) (*dom.Delegacao, error) {
+	l, err := r.delegacoes(ctx, `d.id = $2`, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(l) == 0 {
+		return nil, errorsuc.NewNotFoundError(fmt.Sprintf("delegação %d não encontrada", id))
+	}
+	return &l[0], nil
+}
+
+// CriarDelegacao: o gatilho erp_confere_delegacao recusa (P0001) usuário de
+// fora da empresa e período cruzando outra delegação do mesmo titular.
+func (r *PG) CriarDelegacao(ctx context.Context, d *dom.Delegacao) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.pool.QueryRow(ctx, `INSERT INTO aprovacao_delegacoes (enterprise_id, titular, substituto, inicio, fim, motivo, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, created_at`,
+		empresa, d.Titular, d.Substituto, d.Inicio, d.Fim, d.Motivo, d.CriadaPor).Scan(&d.ID, &d.CreatedAt)
+}
+
+func (r *PG) CancelarDelegacao(ctx context.Context, id int64, por uuid.UUID) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE aprovacao_delegacoes SET cancelada_at = NOW(), cancelada_by = $3
+		WHERE id = $1 AND enterprise_id = $2 AND cancelada_at IS NULL`, id, empresa, por)
+	if err != nil {
+		return fmt.Errorf("cancelando a delegação: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errorsuc.NewConflictError("a delegação já estava cancelada ou não existe")
+	}
+	return nil
+}
+
+func (r *PG) Usuarios(ctx context.Context) ([]dom.Usuario, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(ctx, `SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) FROM users u
+		JOIN user_enterprises ue ON ue.user_id = u.id AND ue.enterprise_id = $1 WHERE u.is_active ORDER BY 2`, empresa)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []dom.Usuario{}
+	for rows.Next() {
+		var u dom.Usuario
+		if err := rows.Scan(&u.ID, &u.Nome); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }

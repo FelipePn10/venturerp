@@ -103,16 +103,18 @@ func (r *FinancialRepositoryPG) ListFinanciamentos(ctx context.Context, filtro r
 	}
 	args := []any{empresa}
 	where := []string{"f.enterprise_id = $1"}
+	// Status efetivo, o mesmo da resposta (entity.StatusEfetivo, que segue os
+	// residuais "/P"): ATIVO e QUITADO saem de contratos ativos e quitados e
+	// são filtrados depois de ler as parcelas.
+	querStatus := ""
 	if filtro.Status != nil && strings.TrimSpace(*filtro.Status) != "" {
-		args = append(args, strings.ToUpper(strings.TrimSpace(*filtro.Status)))
-		// Status efetivo, o mesmo da resposta: ativo com todas as parcelas pagas
-		// (ou canceladas, e ao menos uma paga) já é quitado.
-		where = append(where, fmt.Sprintf(`(CASE WHEN f.status = 'ATIVO'
-			AND EXISTS (SELECT 1 FROM financiamento_parcelas p JOIN contas_pagar cp ON cp.id = p.conta_pagar_id AND cp.enterprise_id = p.enterprise_id
-			             WHERE p.financiamento_id = f.id AND p.enterprise_id = f.enterprise_id AND cp.status = 'PAGO')
-			AND NOT EXISTS (SELECT 1 FROM financiamento_parcelas p LEFT JOIN contas_pagar cp ON cp.id = p.conta_pagar_id AND cp.enterprise_id = p.enterprise_id
-			             WHERE p.financiamento_id = f.id AND p.enterprise_id = f.enterprise_id AND COALESCE(cp.status, '') NOT IN ('PAGO', 'CANCELADO'))
-			THEN 'QUITADO' ELSE f.status END) = $%d`, len(args)))
+		querStatus = strings.ToUpper(strings.TrimSpace(*filtro.Status))
+		gravado := []string{querStatus}
+		if querStatus == string(entity.FinanciamentoAtivo) || querStatus == string(entity.FinanciamentoQuitado) {
+			gravado = []string{string(entity.FinanciamentoAtivo), string(entity.FinanciamentoQuitado)}
+		}
+		args = append(args, gravado)
+		where = append(where, fmt.Sprintf(`f.status = ANY($%d)`, len(args)))
 	}
 	if filtro.Busca != nil && strings.TrimSpace(*filtro.Busca) != "" {
 		args = append(args, "%"+strings.TrimSpace(*filtro.Busca)+"%")
@@ -139,7 +141,19 @@ func (r *FinancialRepositoryPG) ListFinanciamentos(ctx context.Context, filtro r
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return out, r.anexarParcelas(ctx, empresa, out)
+	if err := r.anexarParcelas(ctx, empresa, out); err != nil {
+		return nil, err
+	}
+	if querStatus == "" {
+		return out, nil
+	}
+	filtrados := out[:0]
+	for _, f := range out {
+		if string(f.StatusEfetivo()) == querStatus {
+			filtrados = append(filtrados, f)
+		}
+	}
+	return filtrados, nil
 }
 
 func (r *FinancialRepositoryPG) GetFinanciamento(ctx context.Context, id int64) (*entity.Financiamento, error) {
@@ -170,11 +184,33 @@ func (r *FinancialRepositoryPG) anexarParcelas(ctx context.Context, empresa int6
 		ids[i] = f.ID
 		porID[f.ID] = f
 	}
+	// A parcela é a CADEIA de títulos: o original e os residuais "/P" das
+	// baixas parciais (parcela_pai_id; o mesmo campo liga as parcelas à 1ª,
+	// por isso título de outra parcela fica fora). Em aberto se algum título da cadeia
+	// estiver; pago o que todos pagaram (QA-086).
 	rows, err := r.pool.Query(ctx,
-		`SELECT p.financiamento_id, p.id, p.numero, p.data_vencimento, p.valor, p.principal, p.juros, p.saldo_devedor,
-		        p.conta_pagar_id, cp.status, COALESCE(cp.valor_pago, 0) + COALESCE(cp.valor_adiantamento_abatido, 0), cp.data_pagamento
+		`WITH RECURSIVE cadeia AS (
+		     SELECT p.id AS parcela, cp.id, cp.status, cp.valor_pago, cp.valor_adiantamento_abatido, cp.data_pagamento
+		       FROM financiamento_parcelas p
+		       JOIN contas_pagar cp ON cp.id = p.conta_pagar_id AND cp.enterprise_id = p.enterprise_id
+		      WHERE p.enterprise_id = $1 AND p.financiamento_id = ANY($2)
+		     UNION ALL
+		     SELECT c.parcela, f.id, f.status, f.valor_pago, f.valor_adiantamento_abatido, f.data_pagamento
+		       FROM cadeia c JOIN contas_pagar f ON f.parcela_pai_id = c.id AND f.enterprise_id = $1
+		      -- parcela_pai_id também liga as parcelas à 1ª: título de parcela não é residual.
+		      WHERE NOT EXISTS (SELECT 1 FROM financiamento_parcelas o WHERE o.conta_pagar_id = f.id)
+		 ), situacao AS (
+		     SELECT parcela,
+		            COALESCE((array_agg(status ORDER BY id DESC) FILTER (WHERE status IN ('PENDENTE','APROVADO','VENCIDO')))[1],
+		                     (array_agg(status ORDER BY id))[1]) AS status,
+		            SUM(COALESCE(valor_pago, 0) + COALESCE(valor_adiantamento_abatido, 0)) AS pago,
+		            MAX(data_pagamento) AS data_pagamento
+		       FROM cadeia GROUP BY parcela
+		 )
+		 SELECT p.financiamento_id, p.id, p.numero, p.data_vencimento, p.valor, p.principal, p.juros, p.saldo_devedor,
+		        p.conta_pagar_id, s.status, COALESCE(s.pago, 0), s.data_pagamento
 		   FROM financiamento_parcelas p
-		   LEFT JOIN contas_pagar cp ON cp.id = p.conta_pagar_id AND cp.enterprise_id = p.enterprise_id
+		   LEFT JOIN situacao s ON s.parcela = p.id
 		  WHERE p.enterprise_id = $1 AND p.financiamento_id = ANY($2)
 		  ORDER BY p.financiamento_id, p.numero`, empresa, ids)
 	if err != nil {
@@ -218,22 +254,38 @@ func (r *FinancialRepositoryPG) CancelarFinanciamento(ctx context.Context, id in
 	if status != string(entity.FinanciamentoAtivo) {
 		return 0, errorsuc.NewConflictError(fmt.Sprintf("o financiamento %d já está %s", id, strings.ToLower(status)))
 	}
+	// Os títulos do contrato: os das parcelas e os residuais "/P" delas.
+	const titulos = `WITH RECURSIVE cadeia AS (
+	        SELECT cp.id FROM financiamento_parcelas p JOIN contas_pagar cp ON cp.id = p.conta_pagar_id AND cp.enterprise_id = p.enterprise_id
+	         WHERE p.financiamento_id = $1 AND p.enterprise_id = $2
+	        UNION ALL
+	        SELECT f.id FROM cadeia c JOIN contas_pagar f ON f.parcela_pai_id = c.id AND f.enterprise_id = $2
+	         WHERE NOT EXISTS (SELECT 1 FROM financiamento_parcelas o WHERE o.conta_pagar_id = f.id))`
 	// Mesma regra do cancelamento avulso: só título em aberto, sem baixa e sem
 	// adiantamento abatido (o adiantamento ficaria aplicado num título cancelado).
-	tag, err := tx.Exec(ctx,
-		`UPDATE contas_pagar cp SET status = 'CANCELADO', is_active = false, updated_at = NOW()
-		   FROM financiamento_parcelas p
-		  WHERE p.financiamento_id = $1 AND p.enterprise_id = $2 AND cp.id = p.conta_pagar_id AND cp.enterprise_id = p.enterprise_id
-		    AND cp.status IN ('PENDENTE','APROVADO','VENCIDO') AND cp.valor_pago = 0
-		    AND COALESCE(cp.valor_adiantamento_abatido, 0) = 0`, id, empresa)
+	tag, err := tx.Exec(ctx, titulos+`
+		UPDATE contas_pagar cp SET status = 'CANCELADO', is_active = false, updated_at = NOW()
+		 WHERE cp.id IN (SELECT id FROM cadeia) AND cp.enterprise_id = $2
+		   AND cp.status IN ('PENDENTE','APROVADO','VENCIDO') AND COALESCE(cp.valor_pago, 0) = 0
+		   AND COALESCE(cp.valor_adiantamento_abatido, 0) = 0`, id, empresa)
 	if err != nil {
 		return 0, fmt.Errorf("cancelando títulos do financiamento %d: %w", id, err)
 	}
+	// Sobrou título em aberto (com adiantamento abatido em parte): o contrato
+	// não está quitado nem cancelado — antes virava QUITADO com dívida aberta.
+	var aberto *string
+	if err = tx.QueryRow(ctx, titulos+`
+		SELECT MIN(COALESCE(cp.numero_documento, cp.id::text)) FROM contas_pagar cp
+		 WHERE cp.id IN (SELECT id FROM cadeia) AND cp.enterprise_id = $2 AND cp.status IN ('PENDENTE','APROVADO','VENCIDO')`, id, empresa).Scan(&aberto); err != nil {
+		return 0, err
+	}
+	if aberto != nil {
+		return 0, errorsuc.NewConflictError(fmt.Sprintf("o título %s do financiamento tem baixa ou adiantamento abatido e continua em aberto: quite-o ou estorne o que foi abatido antes de cancelar o contrato", *aberto))
+	}
 	var comBaixa bool
-	if err = tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM financiamento_parcelas p JOIN contas_pagar cp ON cp.id = p.conta_pagar_id AND cp.enterprise_id = p.enterprise_id
-		                 WHERE p.financiamento_id = $1 AND p.enterprise_id = $2
-		                   AND (cp.valor_pago > 0 OR COALESCE(cp.valor_adiantamento_abatido, 0) > 0))`, id, empresa).Scan(&comBaixa); err != nil {
+	if err = tx.QueryRow(ctx, titulos+`
+		SELECT EXISTS (SELECT 1 FROM contas_pagar cp WHERE cp.id IN (SELECT id FROM cadeia) AND cp.enterprise_id = $2
+		                 AND (cp.valor_pago > 0 OR COALESCE(cp.valor_adiantamento_abatido, 0) > 0))`, id, empresa).Scan(&comBaixa); err != nil {
 		return 0, err
 	}
 	novo := entity.FinanciamentoCancelado

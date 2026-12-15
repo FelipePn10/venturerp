@@ -403,3 +403,40 @@ func derefS(s *string) string {
 	}
 	return *s
 }
+
+// QA-081/082: em 2027 com o IBS/CBS embutido, o simulador recalcula sobre o
+// valor reduzido — produto da nota + frete − desconto + IBS + CBS fecha com o
+// que foi combinado, e os impostos são os da nota (não os do preço cheio).
+func TestIntegration_SimuladorComIBSCBSEmbutido(t *testing.T) {
+	pool := testutil.Pool(t)
+	ctx, emp := empresaTributavel(t, "Embutido", "3", 0, false)
+	testutil.Exec(t, pool, `INSERT INTO ibscbs_parametros(enterprise_id,modo,cobranca,updated_by) VALUES($1,'AUTOMATICO','EMBUTIDO',$2)
+		ON CONFLICT (enterprise_id) DO UPDATE SET cobranca='EMBUTIDO'`, emp, testutil.Actor(t, pool))
+	repo := fiscalpg.NewFiscalRepositoryPG(pool)
+	sim := &fiscal_uc.SimularTributacaoUseCase{
+		Tributador: &fiscal_uc.Tributador{Repo: repo, Parametros: fiscalpg.NewParametroICMSIPIPG(pool), Cadastro: fiscalpg.NewCadastroTributarioPG(pool)},
+		Auth:       &infraauth.AuthService{}, Reforma: fiscalpg.NewReformaPG(pool),
+	}
+	data := "2027-03-10"
+	for _, c := range []struct{ frete, desconto float64 }{{0, 0}, {0, 200}, {500, 0}} {
+		out, err := sim.Execute(ctx, fiscal_uc.SimularTributacaoDTO{UFDestino: strPtr("SC"), DataFatoGerador: &data,
+			ValorFrete: decimal.NewFromFloat(c.frete), ValorDesconto: decimal.NewFromFloat(c.desconto),
+			Itens: []fiscal_uc.SimularTributacaoItemDTO{{Ncm: strPtr("73269090"), Quantidade: decimal.NewFromFloat(1), ValorUnitario: decimal.NewFromFloat(1000)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := out.Itens[0]
+		if out.CobrancaIBSCBS != "EMBUTIDO" || l.ValorProdutosSemIBSCBS == nil || !perto(l.ValorProdutos, 1000) {
+			t.Fatalf("frete %v desconto %v: sem o valor reduzido: %+v", c.frete, c.desconto, l)
+		}
+		combinado := 1000 + c.frete - c.desconto
+		if !perto(out.ValorTotalCobrado, combinado) {
+			t.Fatalf("frete %v desconto %v: cobrado %.2f, combinado %.2f (vProd %.2f IBS %.2f CBS %.2f)",
+				c.frete, c.desconto, out.ValorTotalCobrado, combinado, *l.ValorProdutosSemIBSCBS, out.Totais.ValorIBS, out.Totais.ValorCBS)
+		}
+		// O ICMS é o da nota: alíquota sobre o valor reduzido (+ frete − desconto).
+		if quer := (*l.ValorProdutosSemIBSCBS + c.frete - c.desconto) * l.AliqICMSPct / 100; math.Abs(out.Totais.ValorICMS-quer) > 0.02 {
+			t.Fatalf("ICMS %.2f, quer %.2f sobre o valor reduzido", out.Totais.ValorICMS, quer)
+		}
+	}
+}

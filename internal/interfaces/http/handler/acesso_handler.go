@@ -41,6 +41,8 @@ type minhasPermissoesResponse struct {
 	Perfis     []string                   `json:"perfis"`
 	Permissoes []acesso_uc.PermissaoDTO   `json:"permissoes"`
 	Modulos    []acesso_uc.ModuloResponse `json:"modulos"`
+	// Telas: dentro de um módulo, só estas aparecem (módulo sem tela listada = todas).
+	Telas []string `json:"telas"`
 }
 
 func (h *AcessoHandler) MinhasPermissoes(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +59,10 @@ func (h *AcessoHandler) MinhasPermissoes(w http.ResponseWriter, r *http.Request)
 	out := minhasPermissoesResponse{Papel: user.Role, Restrito: a.Restrito, Perfis: a.Perfis, Permissoes: []acesso_uc.PermissaoDTO{}, Modulos: acesso_uc.Catalogo()}
 	if out.Perfis == nil {
 		out.Perfis = []string{}
+	}
+	out.Telas = a.Telas
+	if out.Telas == nil {
+		out.Telas = []string{}
 	}
 	for _, p := range a.Permissoes.Lista() {
 		out.Permissoes = append(out.Permissoes, acesso_uc.PermissaoDTO{Modulo: string(p.Modulo), Acao: string(p.Acao)})
@@ -126,6 +132,28 @@ func (h *AcessoHandler) ListarUsuarios(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sec.RespondJSON(w, http.StatusOK, out)
+}
+
+func (h *AcessoHandler) AcessoDaPessoa(w http.ResponseWriter, r *http.Request) {
+	out, err := h.uc.AcessoDaPessoa(r.Context(), chi.URLParam(r, "userId"))
+	if err != nil {
+		sec.RespondUseCaseError(w, err)
+		return
+	}
+	sec.RespondJSON(w, http.StatusOK, out)
+}
+
+func (h *AcessoHandler) DefinirAcessoDaPessoa(w http.ResponseWriter, r *http.Request) {
+	var dto acesso_uc.AcessoDaPessoaDTO
+	if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {
+		sec.RespondError(w, http.StatusBadRequest, "conteúdo da requisição inválido")
+		return
+	}
+	if err := h.uc.DefinirAcessoDaPessoa(r.Context(), chi.URLParam(r, "userId"), dto); err != nil {
+		sec.RespondUseCaseError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *AcessoHandler) DefinirPerfisDoUsuario(w http.ResponseWriter, r *http.Request) {

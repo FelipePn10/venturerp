@@ -19,6 +19,9 @@ type MaintenanceRepository interface {
 	// Orders
 	CreateOrder(ctx context.Context, o *entity.MaintenanceOrder) (*entity.MaintenanceOrder, error)
 	UpdateOrder(ctx context.Context, o *entity.MaintenanceOrder) (*entity.MaintenanceOrder, error)
+	// AvancarOrdem grava a ordem só se ela ainda estiver em `de`; com proxima,
+	// na mesma transação o plano registra a execução e a próxima data.
+	AvancarOrdem(ctx context.Context, o *entity.MaintenanceOrder, de entity.OrderStatus, proxima *time.Time) error
 	GetOrderByID(ctx context.Context, id int64) (*entity.MaintenanceOrder, error)
 	ListOrdersByPlan(ctx context.Context, planID int64) ([]*entity.MaintenanceOrder, error)
 	ListOrdersByWorkCenter(ctx context.Context, workCenterID int64, from, to time.Time) ([]*entity.MaintenanceOrder, error)

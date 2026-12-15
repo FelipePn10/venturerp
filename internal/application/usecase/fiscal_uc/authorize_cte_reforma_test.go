@@ -75,12 +75,20 @@ func TestCTeFormatoFocusEIBSCBS(t *testing.T) {
 		t.Errorf("IBS/CBS do CT-e: %s / %s", cte27.ValorIBS, cte27.ValorCBS)
 	}
 	m = p.CamposFocus()
-	// 880 × 10,4% = 91,52; IBS 0,1% = 0,88 → 1.092,40.
+	// 880 × 10,4% = 91,52; IBS 0,1% = 0,88 → vTotDFe 1.092,40. O vRec fica no
+	// vTPrest: maior que ele é a rejeição 531 da SEFAZ (QA-070).
 	for k, v := range map[string]string{"cbs_aliquota": "10.4000", "cbs_valor": "91.52", "ibs_valor_total": "0.88",
-		"valor_total_dfe": "1092.40", "valor_receber": "1092.40", "valor_total": "1000.00"} {
+		"valor_total_dfe": "1092.40", "valor_receber": "1000.00", "valor_total": "1000.00"} {
 		if m[k] != v {
 			t.Errorf("2027 %s = %v, esperado %s", k, m[k], v)
 		}
+	}
+
+	// Valor a receber digitado acima da prestação: recusa antes da Focus.
+	p = detalheCTe()
+	p.ValorReceber = 1092.40
+	if err := uc.montarPayload(context.Background(), cteDeTeste(time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC)), cfg, &p); err == nil {
+		t.Error("vRec > vTPrest aceito")
 	}
 
 	// Simples Nacional: sem grupo.

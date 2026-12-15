@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/google/uuid"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,6 +36,22 @@ func scan(row pgx.Row) (*dom.Instrumento, error) {
 	return &i, nil
 }
 
+func (r *PG) Baixar(ctx context.Context, id int64, motivo string, por *uuid.UUID) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE quality_instruments SET status = 'BAIXADO', motivo_status = $3, updated_by = $4, updated_at = NOW()
+		WHERE enterprise_id = $1 AND id = $2 AND status <> 'BAIXADO'`, empresa, id, motivo, por)
+	if err != nil {
+		return fmt.Errorf("baixando o instrumento: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errorsuc.NewNotFoundError(fmt.Sprintf("instrumento %d (ou já baixado)", id))
+	}
+	return nil
+}
+
 func (r *PG) Salvar(ctx context.Context, i *dom.Instrumento) error {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
@@ -48,11 +66,16 @@ func (r *PG) Salvar(ctx context.Context, i *dom.Instrumento) error {
 	} else {
 		// A frequência nova vale para a próxima calibração; a data já
 		// calculada não muda aqui (ela vem de uma calibração registrada).
+		// A situação (ativo/bloqueado/baixado) NÃO é regravada: ela muda só
+		// pelas ações próprias, e regravar a lida antes desfazia um bloqueio
+		// feito ao mesmo tempo (QA-090).
 		err = r.pool.QueryRow(ctx, `UPDATE quality_instruments SET codigo=$2, descricao=$3, grupo=$4, fabricante=$5, numero_serie=$6, faixa=$7,
-				resolucao=$8, ema=$9, unidade=$10, localizacao=$11, frequencia_dias=$12, status=$13, motivo_status=$14, updated_by=$15, updated_at=NOW()
-			 WHERE enterprise_id=$1 AND id=$16 RETURNING updated_at`, append(args, i.ID)...).Scan(&i.UpdatedAt)
+				resolucao=$8, ema=$9, unidade=$10, localizacao=$11, frequencia_dias=$12, updated_by=$13, updated_at=NOW()
+			 WHERE enterprise_id=$1 AND id=$14 AND status <> 'BAIXADO' RETURNING updated_at`,
+			empresa, i.Codigo, i.Descricao, i.Grupo, i.Fabricante, i.NumeroSerie, i.Faixa, i.Resolucao, i.EMA, i.Unidade, i.Localizacao,
+			i.FrequenciaDias, i.UpdatedBy, i.ID).Scan(&i.UpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errorsuc.NewNotFoundError(fmt.Sprintf("instrumento %d", i.ID))
+			return errorsuc.NewNotFoundError(fmt.Sprintf("instrumento %d (ou já baixado)", i.ID))
 		}
 	}
 	var pg *pgconn.PgError

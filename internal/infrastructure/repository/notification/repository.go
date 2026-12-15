@@ -655,6 +655,10 @@ func (r *Repository) ScheduleOperationalAlerts(ctx context.Context) error {
 	statements = append(statements, cadastroItemStatements...)
 	statements = append(statements, contratoVendaStatements...)
 	statements = append(statements, centroDeCustoStatements...)
+	statements = append(statements, epiStatements...)
+	statements = append(statements, exigenciaSetorStatements...)
+	statements = append(statements, asoStatements...)
+	statements = append(statements, feriasStatements...)
 	for _, statement := range statements {
 		if _, err = tx.Exec(ctx, statement); err != nil {
 			return err
@@ -678,6 +682,119 @@ const minimoDoAlmoxarifadoSQL = `SELECT p.minimum_qty minimo, p.safety_qty segur
 		 WHERE p.enterprise_id=b.enterprise_id AND p.item_code=b.item_code AND p.warehouse_id=b.warehouse_id AND p.is_active
 		   AND (p.mask=b.mask OR (p.mask='' AND NOT EXISTS (SELECT 1 FROM stock_replenishment_policies o
 		        WHERE o.enterprise_id=b.enterprise_id AND o.item_code=b.item_code AND o.warehouse_id=b.warehouse_id AND o.mask=b.mask AND o.is_active)))`
+
+// epiStatements: EPI em uso por funcionário ativo com a troca vencida vira
+// pendência; resolve quando é devolvido, o funcionário sai ou o prazo muda.
+var epiStatements = []string{
+	`INSERT INTO notification_outbox(enterprise_id,event_key,event_version,aggregate_type,aggregate_internal_id,aggregate_public_id,payload,deduplication_key)
+	 SELECT d.enterprise_id,'RH_EPI_TROCA_VENCIDA',1,'EPI_ENTREGA',d.id::text,e.code::text,
+	        jsonb_build_object('descricao','O EPI ' || COALESCE(NULLIF(i.name,''),i.business_code) || ' (CA ' || d.ca_number || ') de ' || e.name || ' passou do prazo de troca.',
+	                           'funcionario',jsonb_build_object('codigo',e.code,'nome',e.name),
+	                           'epi',jsonb_build_object('item',i.business_code,'descricao',i.name,'ca',d.ca_number),
+	                           'entregue_em',d.delivered_on,'trocar_ate',d.replace_by),
+	        'epi:' || d.id::text || ':' || d.replace_by::text
+	   FROM epi_deliveries d
+	   JOIN employees e ON e.id = d.employee_id AND e.situation = 'ACTIVE'
+	   JOIN items i ON i.code = d.item_code
+	   JOIN enterprise_notification_subscriptions s ON s.enterprise_id = d.enterprise_id AND s.event_key = 'RH_EPI_TROCA_VENCIDA' AND s.enabled
+	  WHERE d.returned_on IS NULL AND d.replace_by < CURRENT_DATE
+	 ON CONFLICT(enterprise_id,event_key,deduplication_key) DO NOTHING`,
+	`UPDATE notification_alerts a SET state='RESOLVIDO',resolved_at=NOW(),
+	        resolution_reason = CASE WHEN d.id IS NULL OR d.returned_on IS NOT NULL THEN 'EPI devolvido' ELSE 'Funcionário inativo' END
+	   FROM notification_alerts x LEFT JOIN epi_deliveries d ON d.id::text = x.aggregate_internal_id
+	   LEFT JOIN employees e ON e.id = d.employee_id
+	  WHERE a.id = x.id AND a.state = 'ABERTO' AND a.event_key = 'RH_EPI_TROCA_VENCIDA'
+	    AND (d.id IS NULL OR d.returned_on IS NOT NULL OR e.situation <> 'ACTIVE' OR d.replace_by >= CURRENT_DATE)`,
+}
+
+// feriasStatements: período aquisitivo completo com saldo cujo prazo para gozo
+// termina em 60 dias (ou já terminou: o saldo vai em dobro) vira pendência;
+// resolve quando o saldo é lançado (gozado ou programado) ou a pessoa sai. O
+// período entra na chave: cada período alerta uma vez.
+var feriasStatements = []string{
+	`INSERT INTO notification_outbox(enterprise_id,event_key,event_version,aggregate_type,aggregate_internal_id,aggregate_public_id,payload,deduplication_key)
+	 SELECT e.enterprise_id,'RH_FERIAS_A_VENCER',1,'FUNCIONARIO_FERIAS',e.id::text || ':' || p.inicio::text,e.code::text,
+	        jsonb_build_object('descricao',e.name || ' tem ' || (p.direito - p.gozados) || ' dia(s) de férias do período '
+	                                       || to_char(p.inicio,'DD/MM/YYYY') || ' a ' || to_char(p.fim,'DD/MM/YYYY')
+	                                       || CASE WHEN p.limite < CURRENT_DATE THEN ' com o prazo vencido em ' ELSE ' para gozar até ' END
+	                                       || to_char(p.limite,'DD/MM/YYYY') || '.',
+	                           'funcionario',jsonb_build_object('codigo',e.code,'nome',e.name),
+	                           'periodo',jsonb_build_object('inicio',p.inicio,'fim',p.fim,'limite',p.limite),'saldo',p.direito - p.gozados),
+	        'ferias:' || e.id::text || ':' || p.inicio::text
+	   FROM employees e
+	   JOIN enterprise_notification_subscriptions s ON s.enterprise_id = e.enterprise_id AND s.event_key = 'RH_FERIAS_A_VENCER' AND s.enabled
+	  CROSS JOIN LATERAL erp_periodos_aquisitivos(e.enterprise_id, e.id, CURRENT_DATE) p
+	  WHERE e.situation = 'ACTIVE' AND (e.termination_date IS NULL OR e.termination_date > CURRENT_DATE)
+	    AND p.fim < CURRENT_DATE AND p.gozados < p.direito AND p.limite <= CURRENT_DATE + 60
+	 ON CONFLICT(enterprise_id,event_key,deduplication_key) DO NOTHING`,
+	`UPDATE notification_alerts a SET state='RESOLVIDO',resolved_at=NOW(),
+	        resolution_reason = CASE WHEN e.id IS NULL OR e.situation <> 'ACTIVE' THEN 'Funcionário inativo' ELSE 'Férias lançadas' END
+	   FROM notification_alerts x
+	   LEFT JOIN employees e ON e.id::text = split_part(x.aggregate_internal_id, ':', 1) AND e.enterprise_id = x.enterprise_id
+	  WHERE a.id = x.id AND a.state = 'ABERTO' AND a.event_key = 'RH_FERIAS_A_VENCER'
+	    AND (e.id IS NULL OR e.situation <> 'ACTIVE' OR NOT EXISTS (
+	         SELECT 1 FROM erp_periodos_aquisitivos(e.enterprise_id, e.id, CURRENT_DATE) p
+	          WHERE p.inicio::text = split_part(x.aggregate_internal_id, ':', 2) AND p.gozados < p.direito))`,
+}
+
+// asoStatements: o último ASO de funcionário ativo vencido ou vencendo em 30
+// dias vira pendência; resolve com ASO novo (em dia) ou quando a pessoa sai. A
+// validade entra na chave: renovar e vencer de novo alerta de novo.
+var asoStatements = []string{
+	`INSERT INTO notification_outbox(enterprise_id,event_key,event_version,aggregate_type,aggregate_internal_id,aggregate_public_id,payload,deduplication_key)
+	 SELECT e.enterprise_id,'RH_ASO_VENCENDO',1,'FUNCIONARIO_ASO',e.id::text,e.code::text,
+	        jsonb_build_object('descricao','O ASO de ' || e.name || CASE WHEN x.valid_until < CURRENT_DATE THEN ' venceu em ' ELSE ' vence em ' END
+	                                       || to_char(x.valid_until,'DD/MM/YYYY') || '.',
+	                           'funcionario',jsonb_build_object('codigo',e.code,'nome',e.name),
+	                           'exame',x.kind,'validade',x.valid_until),
+	        'aso:' || e.id::text || ':' || x.valid_until::text
+	   FROM employees e
+	   JOIN LATERAL (SELECT o.kind, o.valid_until FROM occupational_exams o WHERE o.enterprise_id = e.enterprise_id AND o.employee_id = e.id
+	                  ORDER BY o.exam_date DESC, o.id DESC LIMIT 1) x ON TRUE
+	   JOIN enterprise_notification_subscriptions s ON s.enterprise_id = e.enterprise_id AND s.event_key = 'RH_ASO_VENCENDO' AND s.enabled
+	  WHERE e.situation = 'ACTIVE' AND x.kind <> 'DEMISSIONAL' AND x.valid_until <= CURRENT_DATE + 30
+	 ON CONFLICT(enterprise_id,event_key,deduplication_key) DO NOTHING`,
+	`UPDATE notification_alerts a SET state='RESOLVIDO',resolved_at=NOW(),
+	        resolution_reason = CASE WHEN e.id IS NULL OR e.situation <> 'ACTIVE' THEN 'Funcionário inativo' ELSE 'ASO renovado' END
+	   FROM notification_alerts x LEFT JOIN employees e ON e.id::text = x.aggregate_internal_id AND e.enterprise_id = x.enterprise_id
+	  WHERE a.id = x.id AND a.state = 'ABERTO' AND a.event_key = 'RH_ASO_VENCENDO'
+	    AND (e.id IS NULL OR e.situation <> 'ACTIVE' OR NOT EXISTS (
+	         SELECT 1 FROM (SELECT o.kind, o.valid_until FROM occupational_exams o WHERE o.enterprise_id = e.enterprise_id AND o.employee_id = e.id
+	                         ORDER BY o.exam_date DESC, o.id DESC LIMIT 1) u
+	          WHERE u.kind <> 'DEMISSIONAL' AND u.valid_until <= CURRENT_DATE + 30))`,
+}
+
+// exigenciaSetorStatements: funcionário ativo de setor que exige uma
+// habilitação sem tê-la válida vira pendência; resolve quando a habilitação é
+// concedida/renovada, a pessoa sai do setor ou da empresa, ou o setor deixa de
+// exigir. A validade entra na chave: renovar e vencer de novo alerta de novo.
+var exigenciaSetorStatements = []string{
+	`INSERT INTO notification_outbox(enterprise_id,event_key,event_version,aggregate_type,aggregate_internal_id,aggregate_public_id,payload,deduplication_key)
+	 SELECT e.enterprise_id,'RH_HABILITACAO_EXIGIDA_IRREGULAR',1,'FUNCIONARIO_HABILITACAO',e.id::text || ':' || q.id::text,e.code::text,
+	        jsonb_build_object('descricao', e.name || CASE WHEN eq.id IS NULL THEN ' não tem ' ELSE ' está com vencida ' END
+	                                       || 'a habilitação ' || q.name || ', exigida pelo setor ' || d.name || '.',
+	                           'funcionario',jsonb_build_object('codigo',e.code,'nome',e.name),
+	                           'habilitacao',jsonb_build_object('codigo',q.code,'nome',q.name),
+	                           'setor',d.name,'vencida_em',eq.valid_until),
+	        'exig:' || e.id::text || ':' || q.id::text || ':' || COALESCE(eq.valid_until::text, 'falta')
+	   FROM employees e
+	   JOIN enterprise_departments d ON d.id = e.department_id AND d.enterprise_id = e.enterprise_id
+	   JOIN department_qualifications dq ON dq.department_id = d.id AND dq.enterprise_id = e.enterprise_id
+	   JOIN qualifications q ON q.id = dq.qualification_id AND q.enterprise_id = e.enterprise_id
+	   LEFT JOIN employee_qualifications eq ON eq.employee_id = e.id AND eq.qualification_id = q.id
+	   JOIN enterprise_notification_subscriptions s ON s.enterprise_id = e.enterprise_id AND s.event_key = 'RH_HABILITACAO_EXIGIDA_IRREGULAR' AND s.enabled
+	  WHERE e.situation = 'ACTIVE' AND (eq.id IS NULL OR eq.valid_until < CURRENT_DATE)
+	 ON CONFLICT(enterprise_id,event_key,deduplication_key) DO NOTHING`,
+	`UPDATE notification_alerts a SET state='RESOLVIDO',resolved_at=NOW(),resolution_reason='Habilitação regularizada ou deixou de ser exigida'
+	  WHERE a.state = 'ABERTO' AND a.event_key = 'RH_HABILITACAO_EXIGIDA_IRREGULAR'
+	    AND NOT EXISTS (
+	        SELECT 1 FROM employees e
+	          JOIN department_qualifications dq ON dq.department_id = e.department_id AND dq.enterprise_id = e.enterprise_id
+	          LEFT JOIN employee_qualifications eq ON eq.employee_id = e.id AND eq.qualification_id = dq.qualification_id
+	         WHERE e.enterprise_id = a.enterprise_id AND e.situation = 'ACTIVE'
+	           AND e.id::text || ':' || dq.qualification_id::text = a.aggregate_internal_id
+	           AND (eq.id IS NULL OR eq.valid_until < CURRENT_DATE))`,
+}
 
 // slaAssistenciaStatements: cada prazo do chamado (primeira resposta e
 // solução) vira pendência "em risco" no momento de risco gravado no chamado

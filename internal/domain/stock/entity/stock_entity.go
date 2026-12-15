@@ -54,6 +54,8 @@ const (
 	ReferenceTypeOSTerceiro = "OS_TERCEIRO"
 	// Saldo que entrou sem lote e recebeu um depois.
 	ReferenceTypeLotImplant = "IMPLANTACAO_LOTE"
+	// Entrega e devolução de EPI ao funcionário (reference_code = id da entrega).
+	ReferenceTypeEPI = "EPI"
 )
 
 // SignedQuantity returns the delta that a movement of the given type applies to

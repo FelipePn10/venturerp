@@ -71,17 +71,17 @@ func TestAprovacaoPorEmpresaEmDoisNiveis(t *testing.T) {
 	if _, err := repo.BuscarSolicitacao(b.Ctx, s.ID); err == nil {
 		t.Fatal("B leu a solicitação de A")
 	}
-	if err := repo.RegistrarAprovacaoDeNivel(b.Ctx, s.ID, 1, false, actor, nil); err == nil {
+	if err := repo.RegistrarAprovacaoDeNivel(b.Ctx, s.ID, 1, false, actor, nil, nil); err == nil {
 		t.Fatal("B aprovou a solicitação de A")
 	}
 
-	if err := repo.RegistrarAprovacaoDeNivel(a.Ctx, s.ID, 1, false, actor, nil); err != nil {
+	if err := repo.RegistrarAprovacaoDeNivel(a.Ctx, s.ID, 1, false, actor, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.RegistrarAprovacaoDeNivel(a.Ctx, s.ID, 1, false, actor, nil); err == nil {
+	if err := repo.RegistrarAprovacaoDeNivel(a.Ctx, s.ID, 1, false, actor, nil, nil); err == nil {
 		t.Fatal("o mesmo nível não se aprova duas vezes (aprovação concorrente)")
 	}
-	if err := repo.RegistrarAprovacaoDeNivel(a.Ctx, s.ID, 2, true, actor, nil); err != nil {
+	if err := repo.RegistrarAprovacaoDeNivel(a.Ctx, s.ID, 2, true, actor, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	final, err := repo.BuscarSolicitacao(a.Ctx, s.ID)

@@ -192,7 +192,13 @@ func ConferirLotes(item int64, quantidade, jaCertificado decimal.Decimal, lotes 
 		return domainerr.NewValidation("não há lote de inspeção decidido e aproveitado para este item/lote: o certificado declara uma inspeção que precisa existir")
 	}
 	total := decimal.Zero
+	vistos := map[int64]bool{}
 	for _, l := range lotes {
+		// O mesmo lote duas vezes somava o aprovado duas vezes (QA-078).
+		if vistos[l.ID] {
+			return domainerr.NewValidation(fmt.Sprintf("o lote de inspeção %d foi informado mais de uma vez", l.Numero))
+		}
+		vistos[l.ID] = true
 		if l.ItemCode != item {
 			return domainerr.NewValidation(fmt.Sprintf("o lote de inspeção %d é de outro item", l.Numero))
 		}

@@ -37,6 +37,7 @@ func toPurchaseOrderResponse(o *entity.PurchaseOrder) *response.PurchaseOrderRes
 		CarrierCode:                 o.CarrierCode,
 		ShippingCarrierID:           o.ShippingCarrierID,
 		RedispatchShippingCarrierID: o.RedispatchShippingCarrierID,
+		BuyerEmployeeCode:           o.BuyerEmployeeCode,
 		RedispatchCarrierCode:       o.RedispatchCarrierCode,
 		RedispatchFreightType:       o.RedispatchFreightType,
 		RedispatchFreightValue:      o.RedispatchFreightValue.InexactFloat64(),

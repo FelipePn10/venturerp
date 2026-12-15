@@ -62,6 +62,22 @@ type AddAppointmentDTO struct {
 	// components are auto-consumed (OUT) from this warehouse in proportion to the
 	// produced quantity. Omit to disable backflush for this appointment.
 	BackflushWarehouseID *int64 `json:"backflush_warehouse_id,omitempty"`
+
+	// Chão de fábrica: a etapa da OF apontada, o crachá/PIN do operador, as
+	// horas dele e o resto da equipe. Sem horas, vale o intervalo início–fim.
+	OperationID *int64           `json:"operation_id,omitempty"`
+	Badge       string           `json:"badge,omitempty"`
+	PIN         string           `json:"pin,omitempty"`
+	Hours       *decimal.Decimal `json:"hours,omitempty"`
+	Crew        []CrewMemberDTO  `json:"crew,omitempty"`
+}
+
+// CrewMemberDTO é mais uma pessoa no apontamento, pelo código ou pelo crachá.
+type CrewMemberDTO struct {
+	EmployeeID *int64           `json:"employee_id,omitempty"`
+	Badge      string           `json:"badge,omitempty"`
+	PIN        string           `json:"pin,omitempty"`
+	Hours      *decimal.Decimal `json:"hours,omitempty"`
 }
 
 type AddConsumptionDTO struct {

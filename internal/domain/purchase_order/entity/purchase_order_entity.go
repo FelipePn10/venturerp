@@ -70,6 +70,8 @@ type PurchaseOrder struct {
 	ShippingCarrierID *int64
 	// RedispatchShippingCarrierID: a transportadora do redespacho.
 	RedispatchShippingCarrierID *int64
+	// BuyerEmployeeCode: o comprador responsável (funcionário com a função Comprador).
+	BuyerEmployeeCode *int64
 	// Redespacho
 	RedispatchCarrierCode  *int64
 	RedispatchFreightType  *string

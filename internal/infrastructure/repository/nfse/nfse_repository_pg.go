@@ -161,7 +161,10 @@ func (r *NFSeRepositoryPG) ReservarTransmissao(ctx context.Context, id int64, re
 	tag, err := r.pool.Exec(ctx,
 		`UPDATE public.nfse SET status = 'PROCESSANDO', focus_ref = $1, updated_at = NOW()
 		  WHERE id = $2 AND enterprise_id = $3
-		    AND (status IN ('RASCUNHO','REJEITADA') OR (status = 'PROCESSANDO' AND focus_ref = $4))`,
+		    AND (status IN ('RASCUNHO','REJEITADA')
+		         -- QA-039: a referência recém-reservada pode ainda não ter chegado à
+		         -- Focus (o GET dá 404): só depois de 2 minutos ela é dada como perdida.
+		         OR (status = 'PROCESSANDO' AND focus_ref = $4 AND updated_at < NOW() - interval '2 minutes'))`,
 		ref, id, empresa, refAnterior)
 	if err != nil {
 		return nil, fmt.Errorf("reservando a transmissão da NFS-e: %w", err)

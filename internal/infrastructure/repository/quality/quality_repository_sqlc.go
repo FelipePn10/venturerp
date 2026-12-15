@@ -41,7 +41,7 @@ func (r *QualityRepositorySQLC) CreatePlan(ctx context.Context, plan *entity.Ins
 		SampleSize:       pgutil.ToPgNumericFromDecimal(plan.SampleSize),
 		AcceptanceLevel:  pgutil.ToPgNumericFromDecimal(plan.AcceptanceLevel),
 		Instructions:     pgutil.ToPgTextFromPtr(plan.Instructions),
-		CreatedBy:        pgutil.ToPgUUID(plan.CreatedBy),
+		CreatedBy:        pgutil.ToPgUUID(atorDaSessao(ctx, plan.CreatedBy)),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("creating inspection plan: %w", err)
@@ -146,7 +146,7 @@ func (r *QualityRepositorySQLC) CreateRecord(ctx context.Context, rec *entity.Qu
 		Result:            sqlc.InspectionResultEnum(rec.Result),
 		InspectorID:       pgutil.ToPgInt8Ptr(rec.InspectorID),
 		Notes:             pgutil.ToPgTextFromPtr(rec.Notes),
-		CreatedBy:         pgutil.ToPgUUID(rec.CreatedBy),
+		CreatedBy:         pgutil.ToPgUUID(atorDaSessao(ctx, rec.CreatedBy)),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("creating quality record: %w", err)
@@ -229,7 +229,7 @@ func (r *QualityRepositorySQLC) CreateNC(ctx context.Context, nc *entity.NonConf
 		NonConformQty:     pgutil.ToPgNumericFromDecimal(nc.NonConformQty),
 		Description:       nc.Description,
 		Severity:          sqlc.NcSeverityEnum(nc.Severity),
-		CreatedBy:         pgutil.ToPgUUID(nc.CreatedBy),
+		CreatedBy:         pgutil.ToPgUUID(atorDaSessao(ctx, nc.CreatedBy)),
 		LotID:             pgutil.ToPgInt8Ptr(nc.LotID),
 	})
 	if err != nil {
@@ -289,14 +289,27 @@ func (r *QualityRepositorySQLC) DispositionNC(ctx context.Context, id int64, dis
 	}
 	uid, err := uuid.Parse(disposedBy)
 	if err != nil {
-		return fmt.Errorf("usuário responsável pelo descarte inválido: %w", err)
+		uid = uuid.Nil
 	}
-	return r.q.DispositionNC(ctx, sqlc.DispositionNCParams{
+	err = r.q.DispositionNC(ctx, sqlc.DispositionNCParams{
 		EnterpriseID: e,
 		ID:           id,
 		Disposition:  sqlc.NcDispositionEnum(disposition),
-		DisposedBy:   pgutil.ToPgUUID(uid),
+		DisposedBy:   pgutil.ToPgUUID(atorDaSessao(ctx, uid)),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorsuc.NewConflictError("a não conformidade não existe nesta empresa ou já foi encerrada")
+	}
+	return err
+}
+
+// atorDaSessao: quem grava é o usuário da sessão, não o id que veio no corpo
+// da requisição (QA-091: o autor era forjável). Sem sessão vale o informado.
+func atorDaSessao(ctx context.Context, informado uuid.UUID) uuid.UUID {
+	if id, err := uuid.Parse(tenant.Ator(ctx)); err == nil {
+		return id
+	}
+	return informado
 }
 
 func (r *QualityRepositorySQLC) NextNCCode(ctx context.Context) (int64, error) {

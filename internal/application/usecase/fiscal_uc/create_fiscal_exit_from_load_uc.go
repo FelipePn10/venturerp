@@ -196,10 +196,23 @@ func (uc *CreateFiscalExitFromLoadUseCase) itemsFromLoad(
 	// Bloqueios do faturamento de cada pedido, soltos depois de a nota existir:
 	// dois romaneios do mesmo pedido faturados ao mesmo tempo leriam o mesmo saldo.
 	var travas []func()
+	fimDaSessao := func() {}
 	liberar = func() {
 		for _, f := range travas {
 			f()
 		}
+		fimDaSessao()
+	}
+	// Todas as travas desta nota numa conexão só (QA-042).
+	ctxTrava := ctx
+	if s, ok := uc.Faturamento.(interface {
+		SessaoDeTravas(context.Context) (context.Context, func(), error)
+	}); ok {
+		c, fim, errSessao := s.SessaoDeTravas(ctx)
+		if errSessao != nil {
+			return nil, nil, liberar, errSessao
+		}
+		ctxTrava, fimDaSessao = c, fim
 	}
 	// saldo é o que cada linha do pedido ainda pode faturar (pedido − cancelado
 	// − atendido − já em outra nota), consumido conforme a carga usa.
@@ -212,7 +225,7 @@ func (uc *CreateFiscalExitFromLoadUseCase) itemsFromLoad(
 		if t, ok := uc.Faturamento.(interface {
 			TravarRomaneio(ctx context.Context, shipmentCode int64) (func(), error)
 		}); ok && uc.Faturamento != nil {
-			solta, errTrava := t.TravarRomaneio(ctx, link.ShipmentCode)
+			solta, errTrava := t.TravarRomaneio(ctxTrava, link.ShipmentCode)
 			if errTrava != nil {
 				return nil, nil, liberar, errTrava
 			}
@@ -255,7 +268,7 @@ func (uc *CreateFiscalExitFromLoadUseCase) itemsFromLoad(
 			}
 			if uc.Faturamento != nil && !lidos[*ship.SalesOrderCode] {
 				lidos[*ship.SalesOrderCode] = true
-				f, err := uc.Faturamento.TravarPedido(ctx, *ship.SalesOrderCode)
+				f, err := uc.Faturamento.TravarPedido(ctxTrava, *ship.SalesOrderCode)
 				if err != nil {
 					return nil, nil, liberar, err
 				}

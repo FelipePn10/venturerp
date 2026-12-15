@@ -117,3 +117,20 @@ func NewMaintenanceOrder(
 		IsActive:       true,
 	}, nil
 }
+
+// transicoes: PLANNED → IN_PROGRESS/DONE/CANCELLED; IN_PROGRESS → DONE/CANCELLED.
+// DONE e CANCELLED são finais (QA-077: aceitava DONE → PLANNED e CANCELLED → DONE).
+var transicoes = map[OrderStatus][]OrderStatus{
+	OrderStatusPlanned:    {OrderStatusInProgress, OrderStatusDone, OrderStatusCancelled},
+	OrderStatusInProgress: {OrderStatusDone, OrderStatusCancelled},
+}
+
+// PodeIrPara diz se a ordem pode passar da situação s para a nova.
+func (s OrderStatus) PodeIrPara(nova OrderStatus) bool {
+	for _, p := range transicoes[s] {
+		if p == nova {
+			return true
+		}
+	}
+	return false
+}

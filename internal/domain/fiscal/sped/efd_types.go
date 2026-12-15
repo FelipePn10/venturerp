@@ -42,7 +42,7 @@ type EFDEmpresa struct {
 	IM                string
 	SUFRAMA           string
 	CodigoMunicipio   string
-	RegimeTributario  string // 1=Simples, 2=Normal, 3=MEI
+	RegimeTributario  string // aqui é o PERFIL do 0000 (A, B ou C), não o regime do cadastro
 	CodigoFinalizacao string // 0=regular, 1=extinção, 2=fusão, 3=cisão, 4=transformação
 	// Dados do contabilista
 	ContabilistaNome string

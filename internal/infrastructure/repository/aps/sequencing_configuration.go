@@ -2,10 +2,13 @@ package aps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	domainrepo "github.com/FelipePn10/panossoerp/internal/domain/aps/repository"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
@@ -231,9 +234,6 @@ func (r *APSRepositorySQLC) UpsertEmployeeSequencingProfile(ctx context.Context,
 			return err
 		}
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO employee_credit_limits(enterprise_id,employee_id,credit_limit,valid_until) VALUES($1,$2,$3::numeric,$4) ON CONFLICT(employee_id) DO UPDATE SET credit_limit=$3::numeric,valid_until=$4,updated_at=NOW()`, enterpriseID, id, p.CreditLimit, p.ValidUntil); err != nil {
-		return err
-	}
 	return tx.Commit(ctx)
 }
 func (r *APSRepositorySQLC) UpsertMachineIndustrialProfile(ctx context.Context, id int64, p domainrepo.MachineIndustrialProfile) error {
@@ -274,7 +274,7 @@ func (r *APSRepositorySQLC) UpsertMachineIndustrialProfile(ctx context.Context, 
 			}
 		}
 		for _, employeeID := range s.ResponsibleEmployeeIDs {
-			if _, err = tx.Exec(ctx, `INSERT INTO machine_service_responsibles(machine_service_id,employee_id,enterprise_id) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM employees WHERE id=$2 AND enterprise_id=$3)`, linkID, employeeID, enterpriseID); err != nil {
+			if err = incluirResponsavel(ctx, tx, linkID, employeeID, enterpriseID, false); err != nil {
 				return err
 			}
 		}
@@ -296,8 +296,13 @@ func (r *APSRepositorySQLC) GetEmployeeSequencingProfile(ctx context.Context, id
 	if err != nil {
 		return p, err
 	}
-	if err = r.pool.QueryRow(ctx, `SELECT credit_limit::text,valid_until FROM employee_credit_limits WHERE employee_id=$1 AND enterprise_id=$2`, id, enterpriseID).Scan(&p.CreditLimit, &p.ValidUntil); err != nil {
+	// Sem funcionário na empresa, 404 (o limite de crédito, que fazia esse papel, saiu na migração 530).
+	var exists bool
+	if err = r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM employees WHERE id=$1 AND enterprise_id=$2)`, id, enterpriseID).Scan(&exists); err != nil {
 		return p, err
+	}
+	if !exists {
+		return p, errorsuc.NewNotFoundError("funcionário não encontrado nesta empresa")
 	}
 	rows, err := r.pool.Query(ctx, `SELECT id,contact_type,value,is_primary FROM employee_contacts WHERE employee_id=$1 AND enterprise_id=$2 ORDER BY id`, id, enterpriseID)
 	if err != nil {
@@ -449,15 +454,27 @@ func (r *APSRepositorySQLC) UpdateMachineService(ctx context.Context, machineID,
 	if err = affectedOrNotFound(tag, err, "machine service"); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM machine_service_responsibles WHERE machine_service_id=$1 AND enterprise_id=$2`, linkID, enterpriseID); err != nil {
+	// Quem já era responsável continua aceito mesmo desligado (sai pela passagem de
+	// pendências); responsável novo tem de estar ativo.
+	antes := map[int64]bool{}
+	rows, err := tx.Query(ctx, `DELETE FROM machine_service_responsibles WHERE machine_service_id=$1 AND enterprise_id=$2 RETURNING employee_id`, linkID, enterpriseID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		antes[id] = true
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
 		return err
 	}
 	for _, employeeID := range v.ResponsibleEmployeeIDs {
-		tag, err = tx.Exec(ctx, `INSERT INTO machine_service_responsibles(machine_service_id,employee_id,enterprise_id) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM employees WHERE id=$2 AND enterprise_id=$3) ON CONFLICT DO NOTHING`, linkID, employeeID, enterpriseID)
-		if err != nil || tag.RowsAffected() == 0 {
-			if err == nil {
-				err = errorsuc.NewNotFoundError("funcionário responsável não encontrado nesta empresa")
-			}
+		if err = incluirResponsavel(ctx, tx, linkID, employeeID, enterpriseID, antes[employeeID]); err != nil {
 			return err
 		}
 	}
@@ -542,4 +559,23 @@ func affectedOrNotFound(tag interface{ RowsAffected() int64 }, err error, resour
 		return errorsuc.NewNotFoundError(label + " não encontrado nesta empresa")
 	}
 	return nil
+}
+
+// incluirResponsavel: responsável do serviço da máquina é funcionário desta
+// empresa e ativo (jaEra: já era responsável — passa mesmo desligado). Antes o
+// cadastro do serviço pulava calado o id de fora da empresa.
+func incluirResponsavel(ctx context.Context, tx pgx.Tx, servico, funcionario, empresa int64, jaEra bool) error {
+	var ativo bool
+	err := tx.QueryRow(ctx, `SELECT situation = 'ACTIVE' FROM employees WHERE id = $1 AND enterprise_id = $2`, funcionario, empresa).Scan(&ativo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorsuc.NewNotFoundError("funcionário responsável não encontrado nesta empresa")
+	}
+	if err != nil {
+		return err
+	}
+	if !ativo && !jaEra {
+		return errorsuc.NewValidationError(fmt.Sprintf("o funcionário %d está desligado: escolha um responsável ativo", funcionario))
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO machine_service_responsibles(machine_service_id,employee_id,enterprise_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, servico, funcionario, empresa)
+	return err
 }

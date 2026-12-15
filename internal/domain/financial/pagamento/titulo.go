@@ -1,0 +1,82 @@
+package pagamento
+
+import (
+	"strings"
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+// Titulo é um título do contas a pagar candidato à remessa, com o que se sabe
+// do favorecido. Resolver decide o meio de pagamento ou diz o que falta.
+type Titulo struct {
+	ContaPagarID int64           `json:"conta_pagar_id"`
+	Documento    string          `json:"document"`
+	Vencimento   time.Time       `json:"due_date"`
+	Saldo        decimal.Decimal `json:"amount"`
+	Aprovado     bool            `json:"approved"`
+	Origem       string          `json:"origin"` // FOLHA (líquido de funcionário) ou CONTAS_PAGAR
+	Favorecido   string          `json:"payee"`
+	CPFCNPJ      string          `json:"payee_document,omitempty"`
+	Banco        string          `json:"bank,omitempty"`
+	Agencia      string          `json:"agency,omitempty"`
+	Conta        string          `json:"account,omitempty"`
+	ChavePix     string          `json:"pix_key,omitempty"`
+	CodigoBarras string          `json:"barcode,omitempty"`
+	Meio         Meio            `json:"method,omitempty"`
+	Problema     string          `json:"problem,omitempty"`
+	ValorCodigo  decimal.Decimal `json:"barcode_amount"`
+}
+
+// Resolver escolhe o meio: código de barras (boleto/tributo) primeiro; senão a
+// conta do favorecido (crédito em conta no mesmo banco, TED em outro) e, sem
+// conta, a chave PIX. Sem nada disso, Problema diz o que falta.
+func (t *Titulo) Resolver(bancoEmpresa string) {
+	t.Meio, t.Problema = "", ""
+	t.ValorCodigo = decimal.Zero
+	switch {
+	case !t.Aprovado:
+		t.Problema = "título não aprovado"
+	case t.CodigoBarras != "":
+		t.Meio = Boleto
+		if t.CodigoBarras[0] == '8' {
+			t.Meio = Tributo
+		}
+		t.ValorCodigo = ValorDoCodigo(t.CodigoBarras)
+		if t.ValorCodigo.IsPositive() && !t.ValorCodigo.Equal(t.Saldo) {
+			t.Problema = "o valor do código de barras (" + t.ValorCodigo.StringFixed(2) + ") difere do saldo do título"
+		}
+	case t.Origem != "FOLHA":
+		t.Problema = "informe a linha digitável do boleto ou da guia"
+	case len(digitos(t.CPFCNPJ)) != 11:
+		t.Problema = "funcionário sem CPF no cadastro"
+	case digitos(t.Banco) != "" && digitos(t.Agencia) != "" && digitos(t.Conta) != "":
+		t.Meio = MeioPelaConta(bancoEmpresa, t.Banco)
+	case strings.TrimSpace(t.ChavePix) != "":
+		t.Meio = PIX
+	default:
+		t.Problema = "funcionário sem conta nem chave PIX no cadastro"
+	}
+}
+
+// Pagamento monta o registro da remessa (seu número = id do item).
+func (t Titulo) Pagamento(seuNumero string, data time.Time) Pagamento {
+	p := Pagamento{SeuNumero: seuNumero, Meio: t.Meio, Data: data, Valor: t.Saldo, Salario: t.Origem == "FOLHA",
+		Nome: t.Favorecido, Documento: t.CPFCNPJ, ChavePix: t.ChavePix, CodigoBarras: t.CodigoBarras,
+		Cedente: t.Favorecido, Vencimento: t.Vencimento}
+	if t.Meio == CreditoEmConta || t.Meio == TED {
+		p.Banco = t.Banco
+		p.Agencia, p.AgenciaDV = SepararDV(t.Agencia)
+		p.Conta, p.ContaDV = SepararDV(t.Conta)
+	}
+	return p
+}
+
+// SepararDV: "12345-6" → ("12345", "6"); sem traço, sem DV.
+func SepararDV(s string) (string, string) {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndexAny(s, "-"); i > 0 {
+		return digitos(s[:i]), strings.ToUpper(strings.TrimSpace(s[i+1:]))
+	}
+	return digitos(s), ""
+}
