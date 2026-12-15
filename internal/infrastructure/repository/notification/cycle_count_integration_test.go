@@ -202,6 +202,10 @@ func TestCatalogProducerStatusMatchesConnectedProducers(t *testing.T) {
 		"CADASTRO_ITEM_FABRICADO_SEM_ROTEIRO": true, "CADASTRO_ITEM_INATIVO_COM_DEMANDA_ABERTA": true,
 		"COMERCIAL_CONTRATO_VENCENDO": true, "COMERCIAL_CONTRATO_SALDO_BAIXO": true, "COMERCIAL_PEDIDO_PORTAL": true,
 		"FINANCEIRO_CENTRO_ORCAMENTO_ESTOURADO": true, "COMPRAS_REQUISICAO_AGUARDANDO_CENTRO": true,
+		"RH_EPI_TROCA_VENCIDA":             true,
+		"RH_HABILITACAO_EXIGIDA_IRREGULAR": true,
+		"RH_ASO_VENCENDO":                  true,
+		"RH_FERIAS_A_VENCER":               true,
 	}
 	seen := map[string]bool{}
 	for rows.Next() {

@@ -62,12 +62,14 @@ const (
 )
 
 // Nivel é um degrau da alçada. ValorAte nil = sem teto. O aprovador é um perfil
-// de acesso da empresa OU um usuário.
+// de acesso da empresa OU um usuário OU o gestor de quem pediu (Gestor) — neste
+// caso o perfil, se houver, substitui quando não há gestor com login na cadeia.
 type Nivel struct {
 	Ordem    int
 	ValorAte *decimal.Decimal
 	PerfilID *int64
 	UserID   *uuid.UUID
+	Gestor   bool
 }
 
 // Politica é a alçada da empresa para um tipo de documento.
@@ -98,8 +100,11 @@ func (p *Politica) Validar() error {
 	for i := range p.Niveis {
 		n := &p.Niveis[i]
 		n.Ordem = i + 1
-		if (n.PerfilID == nil) == (n.UserID == nil) {
-			return domainerr.NewValidation(fmt.Sprintf("nível %d: informe o perfil OU o usuário aprovador", n.Ordem))
+		switch {
+		case n.Gestor && n.UserID != nil:
+			return domainerr.NewValidation(fmt.Sprintf("nível %d: o nível do gestor não leva usuário (o perfil, se houver, é o substituto)", n.Ordem))
+		case !n.Gestor && (n.PerfilID == nil) == (n.UserID == nil):
+			return domainerr.NewValidation(fmt.Sprintf("nível %d: informe o perfil, o usuário ou o gestor do solicitante", n.Ordem))
 		}
 		ultimo := i == len(p.Niveis)-1
 		if n.ValorAte == nil && !ultimo {
@@ -149,10 +154,13 @@ func (p Politica) Nivel(ordem int) (Nivel, bool) {
 
 // Evento é o histórico imutável da solicitação.
 type Evento struct {
-	Evento        string
-	Nivel         *int
-	Ator          uuid.UUID
-	AtorNome      string
+	Evento   string
+	Nivel    *int
+	Ator     uuid.UUID
+	AtorNome string
+	// Aprovação de substituto: o titular em nome de quem o ator decidiu.
+	EmNomeDe      *uuid.UUID
+	EmNomeDeNome  string
 	Justificativa *string
 	CreatedAt     time.Time
 }
@@ -181,14 +189,19 @@ func (s Solicitacao) Aprovadores() []uuid.UUID {
 	for _, e := range s.Eventos {
 		if e.Evento == "APROVADA_NIVEL" || e.Evento == "APROVADA" {
 			out = append(out, e.Ator)
+			// O titular "aprovou" pelo substituto: também não aprova outro nível.
+			if e.EmNomeDe != nil {
+				out = append(out, *e.EmNomeDe)
+			}
 		}
 	}
 	return out
 }
 
 // ConferirAprovador decide se o ator pode aprovar o nível atual. temPerfil diz
-// se o ator tem (ativo) o perfil exigido pelo nível.
-func ConferirAprovador(p Politica, s Solicitacao, ator uuid.UUID, temPerfil bool) error {
+// se o ator tem (ativo) o perfil exigido pelo nível; gestor é o login do gestor
+// de quem pediu (nil = ninguém na cadeia com login), usado no nível do gestor.
+func ConferirAprovador(p Politica, s Solicitacao, ator uuid.UUID, temPerfil bool, gestor *uuid.UUID) error {
 	if s.Status != Pendente {
 		return domainerr.NewValidation("esta solicitação já foi concluída")
 	}
@@ -206,6 +219,19 @@ func ConferirAprovador(p Politica, s Solicitacao, ator uuid.UUID, temPerfil bool
 			}
 		}
 	}
+	if n.Gestor {
+		switch {
+		case gestor != nil && *gestor == ator:
+			return nil
+		case gestor != nil:
+			return domainerr.NewValidation(fmt.Sprintf("o nível %d é do gestor de quem pediu", n.Ordem))
+		case n.PerfilID != nil && temPerfil:
+			return nil
+		case n.PerfilID != nil:
+			return domainerr.NewValidation(fmt.Sprintf("nível %d: quem pediu não tem gestor com login; aprova o perfil substituto", n.Ordem))
+		}
+		return domainerr.NewValidation(fmt.Sprintf("nível %d: quem pediu não tem gestor com login no cadastro de funcionário e o nível não tem perfil substituto", n.Ordem))
+	}
 	switch {
 	case n.UserID != nil && *n.UserID == ator:
 		return nil
@@ -213,6 +239,66 @@ func ConferirAprovador(p Politica, s Solicitacao, ator uuid.UUID, temPerfil bool
 		return nil
 	}
 	return domainerr.NewValidation(fmt.Sprintf("você não é aprovador do nível %d desta alçada", n.Ordem))
+}
+
+// Delegacao: entre Inicio e Fim (inclusive) o substituto aprova o que o
+// titular aprovaria, em nome dele. Não é transitiva: o substituto não repassa.
+type Delegacao struct {
+	ID             int64
+	Titular        uuid.UUID
+	TitularNome    string
+	Substituto     uuid.UUID
+	SubstitutoNome string
+	Inicio, Fim    time.Time
+	Motivo         *string
+	AusenciaID     *int64
+	CriadaPor      uuid.UUID
+	CreatedAt      time.Time
+	CanceladaAt    *time.Time
+}
+
+// Validar: outra pessoa, período em ordem, até um ano, sem terminar no passado.
+func (d *Delegacao) Validar(hoje time.Time) error {
+	switch {
+	case d.Titular == d.Substituto:
+		return domainerr.NewValidation("o substituto precisa ser outra pessoa")
+	case d.Inicio.IsZero() || d.Fim.IsZero():
+		return domainerr.NewValidation("informe o início e o fim da delegação")
+	case d.Fim.Before(d.Inicio):
+		return domainerr.NewValidation("o fim da delegação é antes do início")
+	case d.Fim.Before(hoje):
+		return domainerr.NewValidation("a delegação terminaria no passado")
+	case d.Fim.Sub(d.Inicio) > 366*24*time.Hour:
+		return domainerr.NewValidation("delegação de no máximo um ano")
+	}
+	if d.Motivo != nil {
+		if m := strings.TrimSpace(*d.Motivo); m == "" {
+			d.Motivo = nil
+		} else {
+			d.Motivo = &m
+		}
+	}
+	return nil
+}
+
+// ConferirDelegado decide se o substituto (ator) pode aprovar o nível atual em
+// nome do titular: o titular precisa poder aprová-lo, e a segregação vale para
+// o substituto também (não aprova o que pediu nem dois níveis).
+func ConferirDelegado(p Politica, s Solicitacao, ator, titular uuid.UUID, titularTemPerfil bool, gestor *uuid.UUID) error {
+	if err := ConferirAprovador(p, s, titular, titularTemPerfil, gestor); err != nil {
+		return err
+	}
+	if p.Segregacao {
+		if ator == s.Solicitante {
+			return domainerr.NewValidation("segregação de funções: quem pediu a aprovação não pode aprová-la, nem como substituto")
+		}
+		for _, a := range s.Aprovadores() {
+			if a == ator {
+				return domainerr.NewValidation("segregação de funções: você já aprovou um nível desta solicitação")
+			}
+		}
+	}
+	return nil
 }
 
 // Efetivador aplica no documento o resultado da aprovação. Efetivar precisa ser
@@ -237,10 +323,31 @@ type Repository interface {
 	AprovadaDoDocumento(ctx context.Context, t Tipo, documentoCodigo int64) (*Solicitacao, error)
 	ListarSolicitacoes(ctx context.Context, status Status, limite int) ([]Solicitacao, error)
 	UsuarioTemPerfil(ctx context.Context, userID uuid.UUID, perfilID int64) (bool, error)
+	// GestorDoUsuario: o login do gestor do funcionário ligado ao usuário,
+	// subindo a cadeia quando o gestor está desligado ou sem login (nil = ninguém).
+	GestorDoUsuario(ctx context.Context, userID uuid.UUID) (*uuid.UUID, error)
 
 	// RegistrarAprovacaoDeNivel avança o nível (ou conclui) se a solicitação
 	// ainda estiver no nível esperado — duas aprovações simultâneas não pulam
 	// nível.
-	RegistrarAprovacaoDeNivel(ctx context.Context, id int64, nivelEsperado int, concluir bool, ator uuid.UUID, justificativa *string) error
-	RegistrarReprovacao(ctx context.Context, id int64, nivel int, ator uuid.UUID, justificativa string) error
+	// del != nil: o ator decidiu como substituto pela delegação.
+	RegistrarAprovacaoDeNivel(ctx context.Context, id int64, nivelEsperado int, concluir bool, ator uuid.UUID, justificativa *string, del *Delegacao) error
+	RegistrarReprovacao(ctx context.Context, id int64, nivel int, ator uuid.UUID, justificativa string, del *Delegacao) error
+
+	// Delegações da empresa da sessão.
+	Hoje(ctx context.Context) (time.Time, error)
+	DelegacoesAtivas(ctx context.Context, substituto uuid.UUID, dia time.Time) ([]Delegacao, error)
+	// ListarDelegacoes: de/para o usuário (nil = todas da empresa).
+	ListarDelegacoes(ctx context.Context, usuario *uuid.UUID) ([]Delegacao, error)
+	BuscarDelegacao(ctx context.Context, id int64) (*Delegacao, error)
+	CriarDelegacao(ctx context.Context, d *Delegacao) error
+	CancelarDelegacao(ctx context.Context, id int64, por uuid.UUID) error
+	// Usuarios: os usuários ativos da empresa (para escolher o substituto).
+	Usuarios(ctx context.Context) ([]Usuario, error)
+}
+
+// Usuario é um login da empresa.
+type Usuario struct {
+	ID   uuid.UUID
+	Nome string
 }

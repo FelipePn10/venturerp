@@ -149,6 +149,7 @@ func (uc *CreatePurchaseOrderUseCase) Execute(
 		CarrierCode:                 dto.CarrierCode,
 		ShippingCarrierID:           dto.ShippingCarrierID,
 		RedispatchShippingCarrierID: dto.RedispatchShippingCarrierID,
+		BuyerEmployeeCode:           dto.BuyerEmployeeCode,
 		RedispatchCarrierCode:       dto.RedispatchCarrierCode,
 		RedispatchFreightType:       dto.RedispatchFreightType,
 		RedispatchFreightValue:      dto.RedispatchFreightValue,

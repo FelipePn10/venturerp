@@ -115,6 +115,10 @@ func (c *Calibracao) Avaliar(i *Instrumento, hoje time.Time) error {
 	if c.EMA == nil {
 		c.EMA = i.EMA
 	}
+	// EMA zero ou negativo aprovava/reprovava tudo sem sentido (QA-090).
+	if c.EMA != nil && !c.EMA.IsPositive() {
+		return domainerr.NewValidation("o erro máximo admissível precisa ser maior que zero")
+	}
 	if c.Incerteza != nil && c.Incerteza.IsNegative() {
 		return domainerr.NewValidation("a incerteza não pode ser negativa")
 	}
@@ -206,6 +210,8 @@ type Filtro struct {
 
 type Repository interface {
 	Salvar(ctx context.Context, i *Instrumento) error
+	// Baixar retira o instrumento de uso (a situação não passa pelo Salvar).
+	Baixar(ctx context.Context, id int64, motivo string, por *uuid.UUID) error
 	Obter(ctx context.Context, id int64) (*Instrumento, error)
 	Listar(ctx context.Context, f Filtro) ([]Instrumento, error)
 	// RegistrarCalibracao grava a calibração e aplica no instrumento (travado).

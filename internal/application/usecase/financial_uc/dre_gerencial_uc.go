@@ -103,7 +103,9 @@ func MontarDRE(contas []entity.ContaDoResultado, prefixos []string) *DREGerencia
 			continue
 		}
 		out.Linhas = append(out.Linhas, LinhaDaDRE{Numero: c.Numero, Nome: c.Nome, Nivel: nivel(c), Analitica: c.Analitica, Valor: v.Round(2)})
-		if c.ParentID == 0 || porID[c.ParentID] == nil {
+		// Topo da SELEÇÃO soma no resultado: com prefixos que não são raiz
+		// (3.1, 4.1) o pai fica fora e antes o resultado saía zero (QA-088).
+		if pai := porID[c.ParentID]; c.ParentID == 0 || pai == nil || !dentro(pai.Numero) {
 			out.Resultado = out.Resultado.Add(v)
 			if strings.HasPrefix(c.Numero, prefixos[0]) {
 				out.Receita = out.Receita.Add(v)

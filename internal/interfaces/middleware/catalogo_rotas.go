@@ -150,6 +150,7 @@ var rotasPorModulo = []struct {
 	// Cadastros gerais
 	{"/api/enterprise", acesso.Cadastros},
 	{"/api/employee", acesso.Cadastros},
+	{"/api/employee-rh", acesso.RH},
 	{"/api/location", acesso.Cadastros},
 	{"/api/notifications", acesso.Cadastros},
 	{"/api/setores", acesso.Cadastros},
@@ -328,4 +329,48 @@ func ClassificarRota(metodo, caminho string) ClassificacaoDeRota {
 // temPrefixo casa o prefixo por segmento: /api/stock não pega /api/stock-remnants.
 func temPrefixo(caminho, prefixo string) bool {
 	return caminho == prefixo || strings.HasPrefix(caminho, prefixo+"/")
+}
+
+// Catálogo rota → tela, para o módulo em que a tela também é trava do servidor
+// (dado pessoal: RH). Vale o prefixo mais longo. Quem tem alguma tela do mesmo
+// módulo escolhida no acesso só usa as rotas dessas telas (LGPD: quem lança o
+// ponto não lê salário).
+var telasPorRota = []struct{ prefixo, tela string }{
+	{"/api/employee-rh", "VFUN0100"},
+	{"/api/employee-rh/payroll", "VFUN0200"},
+	{"/api/employee-rh/provisions", "VFUN0200"},
+	{"/api/employee-rh/health/labor-charges", "VFUN0200"},
+	{"/api/employee-rh/ponto", "VFUN0300"},
+}
+
+func telaDaRota(caminho string) (string, bool) {
+	tela, melhor := "", -1
+	for _, t := range telasPorRota {
+		if temPrefixo(caminho, t.prefixo) && len(t.prefixo) > melhor {
+			tela, melhor = t.tela, len(t.prefixo)
+		}
+	}
+	return tela, melhor >= 0
+}
+
+// TelaExigida devolve a tela que falta para usar a rota: só quando o acesso
+// escolheu alguma tela do módulo da rota e não escolheu a dela.
+func TelaExigida(caminho string, telas []string) (string, bool) {
+	tela, ok := telaDaRota(strings.TrimRight(caminho, "/"))
+	if !ok || len(telas) == 0 {
+		return "", false
+	}
+	modulo := ClassificarRota(http.MethodGet, caminho).Modulo
+	escolhidas := map[string]bool{}
+	for _, t := range telas {
+		escolhidas[t] = true
+	}
+	limitado := false
+	for _, t := range telasPorRota {
+		if escolhidas[t.tela] && ClassificarRota(http.MethodGet, t.prefixo).Modulo == modulo {
+			limitado = true
+			break
+		}
+	}
+	return tela, limitado && !escolhidas[tela]
 }

@@ -114,11 +114,11 @@ type GetExtratoPorFornecedorUseCase struct {
 	Auth ports.AuthService
 }
 
-func (uc *GetExtratoPorFornecedorUseCase) Execute(ctx context.Context, fornecedorID int64) ([]map[string]interface{}, error) {
+func (uc *GetExtratoPorFornecedorUseCase) Execute(ctx context.Context, fornecedorID int64, inicio, fim time.Time) ([]map[string]interface{}, error) {
 	if !uc.Auth.CanExportRelatorios(ctx) {
 		return nil, errorsuc.ErrUnauthorized
 	}
-	return uc.Repo.GetExtratoPorFornecedor(ctx, fornecedorID)
+	return uc.Repo.GetExtratoPorFornecedor(ctx, fornecedorID, inicio, fim)
 }
 
 // ---------- R12 Extrato por Cliente ----------
@@ -128,11 +128,11 @@ type GetExtratoPorClienteUseCase struct {
 	Auth ports.AuthService
 }
 
-func (uc *GetExtratoPorClienteUseCase) Execute(ctx context.Context, clienteID int64) ([]map[string]interface{}, error) {
+func (uc *GetExtratoPorClienteUseCase) Execute(ctx context.Context, clienteID int64, inicio, fim time.Time) ([]map[string]interface{}, error) {
 	if !uc.Auth.CanExportRelatorios(ctx) {
 		return nil, errorsuc.ErrUnauthorized
 	}
-	return uc.Repo.GetExtratoPorCliente(ctx, clienteID)
+	return uc.Repo.GetExtratoPorCliente(ctx, clienteID, inicio, fim)
 }
 
 // ---------- R13 Produtos Vendidos ----------

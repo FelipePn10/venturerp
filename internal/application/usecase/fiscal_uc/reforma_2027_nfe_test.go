@@ -159,7 +159,7 @@ func TestAjustarPrecosEmbutidosPorLinhaDoPedido(t *testing.T) {
 		{IBS: d("1"), CBS: reforma.Tributo{Valor: d("104")}},
 		{IBS: d("0.5"), CBS: reforma.Tributo{Valor: d("52")}},
 	}
-	total := ajustarPrecosEmbutidos(itens, grupos, func(i int) bool { return itens[i].SalesOrderItemCode != nil })
+	total := ajustarPrecosEmbutidos(itens, grupos, nil, func(i int) bool { return itens[i].SalesOrderItemCode != nil })
 	if !itens[0].TotalPrice.Equal(d("904.98")) || !itens[0].UnitPrice.Equal(d("90.498")) {
 		t.Fatalf("linha do pedido: total %s unitário %s", itens[0].TotalPrice, itens[0].UnitPrice)
 	}

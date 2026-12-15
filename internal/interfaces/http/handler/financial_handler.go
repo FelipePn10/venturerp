@@ -405,6 +405,26 @@ func (h *FinancialHandler) ApproveContaPagar(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// RejectContaPagar: {"motivo_rejeicao": "..."} — recusa o título pendente.
+func (h *FinancialHandler) RejectContaPagar(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		security.RespondError(w, http.StatusBadRequest, "código inválido")
+		return
+	}
+	var body struct {
+		Motivo string `json:"motivo_rejeicao"`
+	}
+	if !security.DecodeBody(w, r, &body) {
+		return
+	}
+	if err := h.approveContaPagarUC.Reject(r.Context(), id, body.Motivo); err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *FinancialHandler) BaixarContaPagar(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -621,7 +641,8 @@ func periodo(w http.ResponseWriter, r *http.Request) (start, end string, ok bool
 	for _, c := range []struct {
 		nome, valor string
 		destino     *string
-	}{{"data inicial", q.Get("start"), &start}, {"data final", q.Get("end"), &end}} {
+	}{{"data inicial", primeiroPreenchido(q.Get("start"), q.Get("start_date")), &start},
+		{"data final", primeiroPreenchido(q.Get("end"), q.Get("end_date")), &end}} {
 		v := c.valor
 		d, msg := datetime.Opcional(c.nome, &v)
 		if msg != "" {
@@ -633,6 +654,17 @@ func periodo(w http.ResponseWriter, r *http.Request) (start, end string, ok bool
 		}
 	}
 	return start, end, true
+}
+
+// primeiroPreenchido: start_date/end_date eram mandados por telas antigas e
+// ignorados — o relatório saía com o histórico inteiro (QA-074).
+func primeiroPreenchido(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func parseTime(s, fallback string) string {
@@ -758,7 +790,12 @@ func (h *FinancialHandler) GetExtratoPorFornecedor(w http.ResponseWriter, r *htt
 		security.RespondError(w, http.StatusBadRequest, "código inválido")
 		return
 	}
-	results, err := h.getExtratoPorFornecedorUC.Execute(r.Context(), id)
+	start, end, ok := periodo(w, r)
+	if !ok {
+		return
+	}
+	results, err := h.getExtratoPorFornecedorUC.Execute(r.Context(), id,
+		mustParseDate(parseTime(start, "2000-01-01")), mustParseDate(parseTime(end, "2099-12-31")))
 	if err != nil {
 		security.RespondUseCaseError(w, err)
 		return
@@ -775,7 +812,12 @@ func (h *FinancialHandler) GetExtratoPorCliente(w http.ResponseWriter, r *http.R
 		security.RespondError(w, http.StatusBadRequest, "código inválido")
 		return
 	}
-	results, err := h.getExtratoPorClienteUC.Execute(r.Context(), id)
+	start, end, ok := periodo(w, r)
+	if !ok {
+		return
+	}
+	results, err := h.getExtratoPorClienteUC.Execute(r.Context(), id,
+		mustParseDate(parseTime(start, "2000-01-01")), mustParseDate(parseTime(end, "2099-12-31")))
 	if err != nil {
 		security.RespondUseCaseError(w, err)
 		return

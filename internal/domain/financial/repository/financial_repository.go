@@ -199,6 +199,7 @@ type FinancialRepository interface {
 	ListContasPagar(ctx context.Context, filters CPFilter) ([]*entity.ContaPagar, error)
 	UpdateContaPagar(ctx context.Context, c *entity.ContaPagar) (*entity.ContaPagar, error)
 	ApproveContaPagar(ctx context.Context, id int64, approvedBy uuid.UUID) error
+	RejectContaPagar(ctx context.Context, id int64, by uuid.UUID, motivo string) error
 	BaixarContaPagar(ctx context.Context, id int64, params BaixaParams) error
 	BaixarContaPagarAtomico(ctx context.Context, id int64, params BaixaParams, fc entity.FluxoCaixa, valorOriginal decimal.Decimal, contaBancariaID int64, lote *contabilizacao.Lote) error
 	CancelContaPagar(ctx context.Context, id int64) error
@@ -222,7 +223,10 @@ type FinancialRepository interface {
 	MarcarConciliado(ctx context.Context, id int64) error
 
 	// Tax Assessment
-	CreateTaxAssessment(ctx context.Context, t *entity.TaxAssessment) (*entity.TaxAssessment, error)
+	// CreateTaxAssessment grava a apuração e, com cp, o título do imposto na
+	// mesma transação. Se a competência já foi apurada (clique duplo, outra
+	// aba), devolve a gravada e não cria título nenhum.
+	CreateTaxAssessment(ctx context.Context, t *entity.TaxAssessment, cp *entity.ContaPagar) (*entity.TaxAssessment, error)
 	UpsertTaxAssessmentCredito(ctx context.Context, t *entity.TaxAssessment) error
 	GetTaxAssessment(ctx context.Context, imposto, competencia string) (*entity.TaxAssessment, error)
 	ListTaxAssessments(ctx context.Context, competencia string) ([]*entity.TaxAssessment, error)
@@ -243,12 +247,11 @@ type FinancialRepository interface {
 	GetLivroSaidas(ctx context.Context, startDate, endDate time.Time) ([]map[string]interface{}, error)
 	GetImpostosSaidas(ctx context.Context, startDate, endDate time.Time) ([]map[string]interface{}, error)
 	GetImpostosEntradas(ctx context.Context, startDate, endDate time.Time) ([]map[string]interface{}, error)
-	GetDRE(ctx context.Context, startDate, endDate time.Time) (map[string]interface{}, error)
 	GetDREComCMV(ctx context.Context, startDate, endDate time.Time) (map[string]interface{}, error)
 	GetAgingReceberDetalhado(ctx context.Context) ([]map[string]interface{}, error)
 	GetAgingPagarDetalhado(ctx context.Context) ([]map[string]interface{}, error)
-	GetExtratoPorFornecedor(ctx context.Context, fornecedorID int64) ([]map[string]interface{}, error)
-	GetExtratoPorCliente(ctx context.Context, clienteID int64) ([]map[string]interface{}, error)
+	GetExtratoPorFornecedor(ctx context.Context, fornecedorID int64, inicio, fim time.Time) ([]map[string]interface{}, error)
+	GetExtratoPorCliente(ctx context.Context, clienteID int64, inicio, fim time.Time) ([]map[string]interface{}, error)
 
 	// Reports R13-R19
 	GetProdutosVendidos(ctx context.Context, startDate, endDate time.Time) ([]map[string]interface{}, error)

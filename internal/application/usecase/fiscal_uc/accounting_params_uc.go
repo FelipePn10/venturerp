@@ -112,7 +112,8 @@ func contasOpcionais(p *repository.AccountingPostingParams) []**int64 {
 		&p.PISRecolherAccountID, &p.COFINSVendasAccountID, &p.COFINSRecolherAccountID, &p.CMVAccountID, &p.EstoqueAccountID,
 		&p.IBSVendasAccountID, &p.IBSRecolherAccountID, &p.CBSVendasAccountID, &p.CBSRecolherAccountID,
 		&p.AdiantamentoFornecedoresAccountID, &p.AdiantamentoClientesAccountID,
-		&p.ProducaoProcessoAccountID, &p.CustosAbsorvidosAccountID, &p.ProvisaoObsoletosAccountID, &p.DespesaProvisaoAccountID}
+		&p.ProducaoProcessoAccountID, &p.CustosAbsorvidosAccountID, &p.ProvisaoObsoletosAccountID, &p.DespesaProvisaoAccountID,
+		&p.DespesaFeriasAccountID, &p.ProvisaoFeriasAccountID, &p.Despesa13AccountID, &p.Provisao13AccountID}
 }
 
 // VincularContaBancaria liga a conta bancária à conta contábil do banco (nil desliga).

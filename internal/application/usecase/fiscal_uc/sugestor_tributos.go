@@ -68,7 +68,7 @@ func (s *SugestorTributos) SugerirTributos(ctx context.Context, q ports.Consulta
 	if q.Finalidade != nil {
 		op.Finalidade = *q.Finalidade
 	}
-	op.DataFatoGerador = time.Now()
+	op.DataFatoGerador = time.Now().In(fusoDaNota) // a virada para 2027 é na hora de Brasília (QA-084)
 	if q.DataPrevista != nil && !q.DataPrevista.IsZero() {
 		op.DataFatoGerador = *q.DataPrevista
 	}

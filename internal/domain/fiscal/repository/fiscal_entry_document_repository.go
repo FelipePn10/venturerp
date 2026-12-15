@@ -404,12 +404,17 @@ type AccountingPostingParams struct {
 	AdiantamentoFornecedoresAccountID *int64 `json:"adiantamento_fornecedores_account_id,omitempty"`
 	AdiantamentoClientesAccountID     *int64 `json:"adiantamento_clientes_account_id,omitempty"`
 	// Fechamento de estoque: produção em processo e provisão de obsoletos.
-	ContabilizarProducao       bool       `json:"contabilizar_producao"`
-	ProducaoProcessoAccountID  *int64     `json:"producao_processo_account_id,omitempty"`
-	CustosAbsorvidosAccountID  *int64     `json:"custos_absorvidos_account_id,omitempty"`
-	ProvisaoObsoletosAccountID *int64     `json:"provisao_obsoletos_account_id,omitempty"`
-	DespesaProvisaoAccountID   *int64     `json:"despesa_provisao_account_id,omitempty"`
-	UpdatedBy                  *uuid.UUID `json:"-"`
+	ContabilizarProducao       bool   `json:"contabilizar_producao"`
+	ProducaoProcessoAccountID  *int64 `json:"producao_processo_account_id,omitempty"`
+	CustosAbsorvidosAccountID  *int64 `json:"custos_absorvidos_account_id,omitempty"`
+	ProvisaoObsoletosAccountID *int64 `json:"provisao_obsoletos_account_id,omitempty"`
+	DespesaProvisaoAccountID   *int64 `json:"despesa_provisao_account_id,omitempty"`
+	// Provisão de férias e 13º (folha, migração 541).
+	DespesaFeriasAccountID  *int64     `json:"despesa_ferias_account_id,omitempty"`
+	ProvisaoFeriasAccountID *int64     `json:"provisao_ferias_account_id,omitempty"`
+	Despesa13AccountID      *int64     `json:"despesa_13_account_id,omitempty"`
+	Provisao13AccountID     *int64     `json:"provisao_13_account_id,omitempty"`
+	UpdatedBy               *uuid.UUID `json:"-"`
 }
 
 // RegraDaEntrada é o que o cadastro do item define para a entrada por nota.

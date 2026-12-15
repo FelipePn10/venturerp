@@ -190,6 +190,7 @@ func (r *APSRepositorySQLC) ListAvailabilityWindows(ctx context.Context, workCen
 		JOIN machines m ON m.enterprise_id=$1 AND m.is_active JOIN machine_types mt ON mt.code=m.machine_type_code AND mt.enterprise_id=m.enterprise_id AND mt.is_active AND mt.id=$2
 		LEFT JOIN machine_calendar_intervals i ON i.calendar_id=m.calendar_id AND i.weekday=EXTRACT(DOW FROM day)::int
 		WHERE ($5::bigint[] IS NULL OR m.id=ANY($5)) AND (i.id IS NOT NULL OR (m.calendar_id IS NULL AND EXTRACT(ISODOW FROM day)<6)) AND NOT EXISTS(SELECT 1 FROM maintenance_plans p JOIN maintenance_orders o ON o.plan_id=p.id WHERE p.machine_id=m.id AND o.is_active AND o.status IN ('PLANNED','IN_PROGRESS') AND o.scheduled_date=day::date)
+		AND NOT erp_maquina_sem_operador($1,m.id,day::date)
 		ORDER BY 1,2`, enterpriseID, workCenterID, from, to, nullIDs(machineIDs))
 	if err != nil {
 		return nil, fmt.Errorf("listing machine availability: %w", err)

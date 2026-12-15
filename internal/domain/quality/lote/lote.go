@@ -141,9 +141,13 @@ type Lote struct {
 	Caracteristicas       []Caracteristica  `json:"caracteristicas"`
 	Resultados            []Resultado       `json:"resultados"`
 	Decisao               *Decisao          `json:"decisao,omitempty"`
-	CreatedAt             time.Time         `json:"created_at"`
-	CreatedBy             *uuid.UUID        `json:"created_by,omitempty"`
-	UpdatedAt             time.Time         `json:"updated_at"`
+	// Inspetor: o funcionário que inspecionou (função Inspetor). Preenchido
+	// com o funcionário do login ao gravar resultados; trocável enquanto aberto.
+	InspectorEmployeeID *int64     `json:"inspector_employee_id,omitempty"`
+	InspectorName       *string    `json:"inspector_name,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	CreatedBy           *uuid.UUID `json:"created_by,omitempty"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 // RetemEstoque: o material espera a decisão no almoxarifado de inspeção.

@@ -164,16 +164,26 @@ func (r *RepositoryItemSQLC) conferirGTINeResponsaveis(ctx context.Context, it *
 			return errorsuc.NewValidationError(fmt.Sprintf("o cliente %d não é desta empresa", *c))
 		}
 	}
-	for rotulo, codigo := range map[string]*int64{"planejador": it.Planning.PlannerEmployeeCode, "comprador": it.Planning.BuyerEmployeeCode} {
-		if codigo == nil {
+	// Responsável novo tem de estar ativo; o que já estava gravado passa (o
+	// desligado sai pela passagem de pendências, não travando a edição do item).
+	for rotulo, c := range map[string]struct {
+		codigo *int64
+		coluna string
+	}{"planejador": {it.Planning.PlannerEmployeeCode, "planner_employee_code"}, "comprador": {it.Planning.BuyerEmployeeCode, "planning_buyer_employee_code"}} {
+		if c.codigo == nil {
 			continue
 		}
-		var existe bool
-		if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM employees WHERE code = $1 AND enterprise_id = $2)`, *codigo, it.EnterpriseID).Scan(&existe); err != nil {
+		var aceito bool
+		err := r.pool.QueryRow(ctx, `SELECT e.situation = 'ACTIVE' OR EXISTS (SELECT 1 FROM items i WHERE i.enterprise_id = $2 AND i.business_code = $3 AND i.`+c.coluna+` = e.code)
+			  FROM employees e WHERE e.code = $1 AND e.enterprise_id = $2`, *c.codigo, it.EnterpriseID, string(it.BusinessCode)).Scan(&aceito)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorsuc.NewValidationError(fmt.Sprintf("o %s %d não é funcionário desta empresa", rotulo, *c.codigo))
+		}
+		if err != nil {
 			return fmt.Errorf("conferindo o %s do item: %w", rotulo, err)
 		}
-		if !existe {
-			return errorsuc.NewValidationError(fmt.Sprintf("o %s %d não é funcionário desta empresa", rotulo, *codigo))
+		if !aceito {
+			return errorsuc.NewValidationError(fmt.Sprintf("o %s %d está desligado: escolha um funcionário ativo", rotulo, *c.codigo))
 		}
 	}
 	return nil

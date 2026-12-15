@@ -12,6 +12,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
+	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/financial_uc"
 	"github.com/FelipePn10/panossoerp/internal/domain/financial/entity"
@@ -141,22 +142,32 @@ func TestFinanciamentoGeraTitulosEIsolaEmpresas(t *testing.T) {
 	}
 
 	// Parcela 1 paga; parcela 2 com adiantamento abatido em parte (continua em
-	// aberto). O encerramento cancela o resto e não toca na que tem adiantamento:
-	// cancelá-la deixaria o adiantamento aplicado num título cancelado.
+	// aberto). Cancelá-la deixaria o adiantamento aplicado num título
+	// cancelado, e encerrar o resto deixava o contrato QUITADO com dívida
+	// aberta (QA-086): o cancelamento é recusado inteiro até o adiantamento
+	// ser estornado ou a parcela quitada.
 	testutil.Exec(t, pool, `UPDATE contas_pagar SET status='PAGO', valor_pago=valor_bruto, data_pagamento=$2::date WHERE id=$1`,
 		*criado.Parcelas[0].ContaPagarID, hoje)
 	testutil.Exec(t, pool, `UPDATE contas_pagar SET valor_adiantamento_abatido=100 WHERE id=$1`, *criado.Parcelas[1].ContaPagarID)
+	if _, err := uc.Cancelar(a.Ctx, criado.ID); !errors.As(err, new(*errorsuc.ConflictError)) {
+		t.Fatalf("cancelou com adiantamento parcial em aberto: %v", err)
+	}
+	var cancelados int
+	linha(t, pool, `SELECT count(*) FROM contas_pagar c JOIN financiamento_parcelas p ON p.conta_pagar_id=c.id WHERE p.financiamento_id=$1 AND c.status='CANCELADO'`, []any{criado.ID}, &cancelados)
+	if cancelados != 0 {
+		t.Fatalf("cancelamento recusado cancelou %d título(s)", cancelados)
+	}
+	testutil.Exec(t, pool, `UPDATE contas_pagar SET valor_adiantamento_abatido=0 WHERE id=$1`, *criado.Parcelas[1].ContaPagarID)
 	cancelado, err := uc.Cancelar(a.Ctx, criado.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cancelado.Status != "QUITADO" || cancelado.ParcelasPagas != 1 || cancelado.ParcelasCanceladas != 138 || cancelado.ParcelasEmAberto != 1 {
+	if cancelado.Status != "QUITADO" || cancelado.ParcelasPagas != 1 || cancelado.ParcelasCanceladas != 139 || cancelado.ParcelasEmAberto != 0 {
 		t.Fatalf("depois do cancelamento: status %s, pagas %d, canceladas %d, em aberto %d",
 			cancelado.Status, cancelado.ParcelasPagas, cancelado.ParcelasCanceladas, cancelado.ParcelasEmAberto)
 	}
-	pagoEsperado := criado.Parcelas[0].Valor.Add(decimal.NewFromInt(100))
-	if !cancelado.TotalPago.Equal(pagoEsperado) {
-		t.Fatalf("total pago %s, quer %s (baixa + adiantamento abatido)", cancelado.TotalPago, pagoEsperado)
+	if !cancelado.TotalPago.Equal(criado.Parcelas[0].Valor) {
+		t.Fatalf("total pago %s, quer %s", cancelado.TotalPago, criado.Parcelas[0].Valor)
 	}
 	if _, err := uc.Cancelar(a.Ctx, criado.ID); !errors.As(err, new(*errorsuc.ConflictError)) {
 		t.Fatalf("cancelar de novo: %v", err)
@@ -272,5 +283,70 @@ func linha(t *testing.T, pool *pgxpool.Pool, sql string, args []any, dest ...any
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), sql, args...).Scan(dest...); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// QA-086: a baixa parcial deixa o residual "/P" em aberto — a parcela segue
+// em aberto e o contrato não é quitado; o cancelamento leva o "/P" junto; e
+// adiantamento abatido em parte impede cancelar (antes virava QUITADO).
+func TestFinanciamentoSegueOResidualDaBaixaParcial(t *testing.T) {
+	pool := testutil.Pool(t)
+	a, _ := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		testutil.Exec(t, pool, `DELETE FROM financiamento_parcelas WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `DELETE FROM financiamentos WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `DELETE FROM contas_pagar_rateios WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `UPDATE contas_pagar SET parcela_pai_id=NULL WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `DELETE FROM contas_pagar WHERE enterprise_id=$1`, a.ID)
+		testutil.Exec(t, pool, `DELETE FROM plano_contas WHERE enterprise_id=$1`, a.ID)
+	})
+	fin := financialrepo.NewFinancialRepositoryPG(pool)
+	uc := &financial_uc.FinanciamentoUseCase{Repo: fin, Financ: financialrepo.NewFinanciamentoRepositoryPG(pool), Auth: &infraauth.AuthService{}}
+	plano, err := fin.CreatePlanoContas(a.Ctx, &entity.PlanoContas{Codigo: "2.1.5", Descricao: "Empréstimos", Tipo: "PASSIVO", Natureza: "CREDITO", Nivel: 3, IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hoje := time.Now().UTC().Truncate(24 * time.Hour)
+	credor := "Banco"
+	novo := func(numero string) *response.FinanciamentoResponse {
+		t.Helper()
+		f, err := uc.Criar(a.Ctx, request.FinanciamentoDTO{NumeroContrato: numero, Descricao: "Máquina", Tipo: "PARCELAMENTO", Sistema: "PRICE", Credor: &credor,
+			DataContratacao: hoje.Format("2006-01-02"), PrimeiroVencimento: hoje.AddDate(0, 1, 0).Format("2006-01-02"),
+			QuantidadeParcelas: 2, ValorFinanciado: decimal.NewFromInt(2000), TaxaMensal: decimal.NewFromInt(1), PlanoContasPrincipalID: plano.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	f := novo("FIN-P")
+	// Parcela 1 paga em parte: o original fecha e o saldo vai num residual "/P".
+	p1 := *f.Parcelas[0].ContaPagarID
+	testutil.Exec(t, pool, `UPDATE contas_pagar SET status='PAGO', valor_pago=100, data_pagamento=$2::date WHERE id=$1`, p1, hoje)
+	testutil.Exec(t, pool, `INSERT INTO contas_pagar(numero_documento,data_emissao,data_vencimento,valor_bruto,status,plano_contas_id,criado_por,enterprise_id,parcela_pai_id,is_active)
+		SELECT numero_documento||'/P',data_emissao,data_vencimento,valor_bruto-100,'PENDENTE',plano_contas_id,criado_por,enterprise_id,id,TRUE FROM contas_pagar WHERE id=$1`, p1)
+	// A parcela 2 paga inteira.
+	testutil.Exec(t, pool, `UPDATE contas_pagar SET status='PAGO', valor_pago=valor_bruto, data_pagamento=$2::date WHERE id=$1`, *f.Parcelas[1].ContaPagarID, hoje)
+	det, err := uc.Detalhar(a.Ctx, f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if det.Status != "ATIVO" || det.ParcelasEmAberto != 1 || *det.Parcelas[0].StatusTitulo != "PENDENTE" {
+		t.Fatalf("residual em aberto e o contrato saiu %s com %d em aberto", det.Status, det.ParcelasEmAberto)
+	}
+	if q, _ := uc.Listar(a.Ctx, strPtr("QUITADO"), nil); len(q) != 0 {
+		t.Fatal("contrato com residual em aberto no filtro Quitados")
+	}
+	if _, err := uc.Cancelar(a.Ctx, f.ID); err != nil {
+		t.Fatal(err)
+	}
+	var abertos int
+	linha(t, pool, `SELECT count(*) FROM contas_pagar WHERE parcela_pai_id=$1 AND numero_documento LIKE '%/P' AND status<>'CANCELADO'`, []any{p1}, &abertos)
+	if abertos != 0 {
+		t.Fatal("o cancelamento deixou o residual /P em aberto")
+	}
+
+	g := novo("FIN-ADT")
+	testutil.Exec(t, pool, `UPDATE contas_pagar SET valor_adiantamento_abatido=50 WHERE id=$1`, *g.Parcelas[0].ContaPagarID)
+	if _, err := uc.Cancelar(a.Ctx, g.ID); !errors.As(err, new(*errorsuc.ConflictError)) {
+		t.Fatalf("cancelou contrato com adiantamento parcial em aberto: %v", err)
 	}
 }

@@ -38,13 +38,16 @@ func SomaNoTotalDoItem(data time.Time) bool { return data.Year() >= 2027 }
 
 // ValorSemTributoEmbutido: com o preço já contendo o IBS/CBS (cobrança
 // EMBUTIDO), o valor do produto é o que, somado ao IBS/CBS calculado sobre
-// ele, dá o preço negociado. O tributo é proporcional ao valor (a base é o
-// valor menos o ICMS, também proporcional), então, com T o IBS/CBS calculado
-// sobre o próprio preço P: vProd = P × P / (P + T). Fica a diferença de
-// arredondamento de centavos.
-func ValorSemTributoEmbutido(preco, tributoSobrePreco decimal.Decimal) decimal.Decimal {
-	if !preco.IsPositive() || !tributoSobrePreco.IsPositive() {
+// ele, dá o preço negociado. O tributo é proporcional à BASE da linha
+// B = P + outros (outros = frete + seguro − desconto rateados, que também
+// são base); com T o IBS/CBS calculado sobre B: a base sem o tributo é
+// B' = B × B / (B + T) e vProd = B' − outros. Antes a conta ignorava os
+// outros e o total cobrado errava em reais com frete ou desconto (QA-081).
+// Fica a diferença de arredondamento de centavos.
+func ValorSemTributoEmbutido(preco, outros, tributoSobreBase decimal.Decimal) decimal.Decimal {
+	base := preco.Add(outros)
+	if !preco.IsPositive() || !base.IsPositive() || !tributoSobreBase.IsPositive() {
 		return preco
 	}
-	return preco.Mul(preco).Div(preco.Add(tributoSobrePreco))
+	return base.Mul(base).Div(base.Add(tributoSobreBase)).Sub(outros)
 }

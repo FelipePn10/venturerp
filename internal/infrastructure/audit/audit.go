@@ -30,6 +30,8 @@ type Event struct {
 	IP           string
 	UserAgent    string
 	LatencyMS    int64
+	// SubjectEmployeeCode: funcionário (código) de quem a leitura de RH expôs dados (LGPD).
+	SubjectEmployeeCode int64
 }
 
 // Sink receives audit events. Implementations must be non-blocking and safe for
@@ -87,13 +89,13 @@ func (s *PgSink) insert(e Event) {
 
 	const q = `
 		INSERT INTO public.audit_log
-			(occurred_at, request_id, user_id, user_role, method, route, path, query, status, ip, user_agent, latency_ms, enterprise_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`
+			(occurred_at, request_id, user_id, user_role, method, route, path, query, status, ip, user_agent, latency_ms, enterprise_id, subject_employee_code)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`
 
 	if _, err := s.pool.Exec(ctx, q,
 		e.OccurredAt, nullable(e.RequestID), nullable(e.UserID), nullable(e.UserRole),
 		e.Method, e.Route, e.Path, nullable(e.Query), e.Status, nullable(e.IP),
-		nullable(e.UserAgent), e.LatencyMS, nullableID(e.EnterpriseID),
+		nullable(e.UserAgent), e.LatencyMS, nullableID(e.EnterpriseID), nullableID(e.SubjectEmployeeCode),
 	); err != nil {
 		s.log.Error("audit insert failed", "error", err, "route", e.Route)
 	}

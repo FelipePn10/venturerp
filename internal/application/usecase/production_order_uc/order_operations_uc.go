@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
+	employeeuc "github.com/FelipePn10/panossoerp/internal/application/usecase/employee"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
+	employeeentity "github.com/FelipePn10/panossoerp/internal/domain/employee/entity"
 	orderentity "github.com/FelipePn10/panossoerp/internal/domain/production_order/entity"
 	routingrepo "github.com/FelipePn10/panossoerp/internal/domain/routing/repository"
 	"github.com/shopspring/decimal"
@@ -44,6 +46,16 @@ type OrderOperationsUseCase struct {
 	// Documentos exige a ciência dos documentos da OF antes de a etapa
 	// entrar em andamento (opcional).
 	Documentos cienciaDaEtapa
+	// Equipe identifica quem executa a etapa e confere as habilitações;
+	// Pessoas grava as horas por pessoa na transação da etapa. Opcionais.
+	Equipe  EquipeDaEtapa
+	Pessoas func(q *sqlc.Queries) LaborRecorder
+}
+
+// EquipeDaEtapa: além de conferir a equipe, sabe quem é o funcionário do login.
+type EquipeDaEtapa interface {
+	EquipePreparer
+	SelfID(ctx context.Context) (int64, bool)
 }
 
 type cienciaDaEtapa interface {
@@ -448,6 +460,10 @@ func (uc *OrderOperationsUseCase) AdvanceOperation(ctx context.Context, dto requ
 	if uc.WithinTransaction == nil {
 		return nil, errorsuc.NewValidationError("execução transacional de etapas não configurada")
 	}
+	equipe, horasProprias, err := uc.equipeDaEtapa(ctx, dto)
+	if err != nil {
+		return nil, err
+	}
 	var result *response.ProductionOrderOperationResponse
 	var ordemDaEtapa int64
 	err = uc.WithinTransaction(ctx, func(q *sqlc.Queries) error {
@@ -534,11 +550,28 @@ func (uc *OrderOperationsUseCase) AdvanceOperation(ctx context.Context, dto requ
 		if err := q.UpdateOperationExecution(ctx, sqlc.UpdateOperationExecutionParams{ID: dto.OperationID, Status: dto.Status, Hours: pgutil.ToPgNumericFromFloat64(horas), Reason: reason}); err != nil {
 			return err
 		}
+		// Horas por pessoa: cada um da equipe recebe as horas do trecho (ou as
+		// que informou), com o custo-hora de hoje.
+		if equipe != nil && uc.Pessoas != nil && horas > 0 && orderentity.FechaTrecho(prior.Status, dto.Status) {
+			for i := range equipe.Members {
+				if !horasProprias[i] {
+					equipe.Members[i].Hours = decimal.NewFromFloat(horas).Round(4)
+				}
+			}
+			etapa := dto.OperationID
+			if err := uc.Pessoas(q).RecordLabor(ctx, equipe.Entries(prior.ProductionOrderID, &etapa, nil, time.Now(),
+				employeeentity.LaborFromOperation, actor)); err != nil {
+				return err
+			}
+		}
 		op, err := q.GetProductionOrderOperation(ctx, dto.OperationID)
 		if err != nil {
 			return err
 		}
 		result = pooToResponse(op)
+		if equipe != nil {
+			result.QualificationAlerts = equipe.Warnings
+		}
 		if orderentity.FechaTrecho(prior.Status, dto.Status) {
 			result.RecordedHours, result.HoursFromClock = horas, cronometrado
 		}
@@ -569,6 +602,36 @@ func (uc *OrderOperationsUseCase) AdvanceOperation(ctx context.Context, dto requ
 		uc.CustoAutomatico.Atualizar(ctx, ordemDaEtapa)
 	}
 	return result, err
+}
+
+// equipeDaEtapa confere quem executa a etapa. Pular a etapa não tem quem
+// execute; sem pessoa informada vale o funcionário do login, e sem ele a etapa
+// anda como antes (horas só na etapa, custo pela taxa do centro).
+func (uc *OrderOperationsUseCase) equipeDaEtapa(ctx context.Context, dto request.AdvanceOperationDTO) (*employeeuc.Crew, []bool, error) {
+	if uc.Equipe == nil || dto.Status == "SKIPPED" {
+		return nil, nil, nil
+	}
+	var membros []employeeuc.CrewMemberInput
+	var proprias []bool
+	if (dto.EmployeeID != nil && *dto.EmployeeID > 0) || strings.TrimSpace(dto.Badge) != "" {
+		membros = append(membros, employeeuc.CrewMemberInput{CodeOrID: dto.EmployeeID, Badge: dto.Badge, PIN: dto.PIN})
+		proprias = append(proprias, false)
+	}
+	for _, m := range dto.Crew {
+		membros = append(membros, employeeuc.CrewMemberInput{CodeOrID: m.EmployeeID, Badge: m.Badge, PIN: m.PIN, Hours: m.Hours})
+		proprias = append(proprias, m.Hours != nil)
+	}
+	if len(membros) == 0 {
+		eu, ok := uc.Equipe.SelfID(ctx)
+		if !ok {
+			return nil, nil, nil
+		}
+		membros = append(membros, employeeuc.CrewMemberInput{CodeOrID: &eu})
+		proprias = append(proprias, false)
+	}
+	etapa := dto.OperationID
+	equipe, err := uc.Equipe.PrepareCrew(ctx, employeeuc.CrewInput{Members: membros, OrderOperationID: &etapa, Day: time.Now()})
+	return equipe, proprias, err
 }
 
 // inicioDoTrechoEmAndamento: o instante da última entrada em andamento da

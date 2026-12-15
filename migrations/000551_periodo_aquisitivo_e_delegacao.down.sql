@@ -1,0 +1,13 @@
+ALTER TABLE aprovacao_eventos DROP COLUMN IF EXISTS delegacao_id;
+ALTER TABLE aprovacao_eventos DROP COLUMN IF EXISTS em_nome_de;
+DROP TABLE IF EXISTS aprovacao_delegacoes;
+DROP FUNCTION IF EXISTS erp_confere_delegacao();
+DELETE FROM notification_alerts WHERE event_key = 'RH_FERIAS_A_VENCER';
+DELETE FROM notification_outbox WHERE event_key = 'RH_FERIAS_A_VENCER';
+DELETE FROM enterprise_notification_subscriptions WHERE event_key = 'RH_FERIAS_A_VENCER';
+DELETE FROM notification_event_catalog WHERE event_key = 'RH_FERIAS_A_VENCER';
+DROP FUNCTION IF EXISTS erp_periodos_aquisitivos(BIGINT, BIGINT, DATE);
+DROP INDEX IF EXISTS idx_employee_absences_periodo_aquisitivo;
+ALTER TABLE employee_absences DROP CONSTRAINT IF EXISTS ck_employee_absences_periodo_so_ferias;
+ALTER TABLE employee_absences DROP COLUMN IF EXISTS acquisition_start;
+SELECT instalar_conferencia_de_empresa();

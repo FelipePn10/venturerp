@@ -13,6 +13,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/setor_uc"
 	productionentity "github.com/FelipePn10/panossoerp/internal/domain/production_order/entity"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/custoof"
+	"github.com/FelipePn10/panossoerp/internal/infrastructure/export/pdfcorte"
 	pedidocompraExport "github.com/FelipePn10/panossoerp/internal/infrastructure/export/pedidocompra"
 	freteRapidoAdapter "github.com/FelipePn10/panossoerp/internal/infrastructure/integracoes/freterapido"
 	interAdapter "github.com/FelipePn10/panossoerp/internal/infrastructure/integracoes/inter"
@@ -480,14 +481,36 @@ func (app *application) mount() chi.Router {
 	)
 
 	// employee
-	employeeRepo := employee.NewRepositoryEmployeeSQLC(queries)
+	employeeRepo := employee.NewRepository(app.db.Pool)
 	createEmployeeUc := &employeeUC.CreateEmployeeUseCase{Repo: employeeRepo, Auth: authService}
 	listEmployeesUC := &employeeUC.ListEmployeesUseCase{Repo: employeeRepo, Auth: authService}
 	getEmployeeUC := &employeeUC.GetEmployeeUseCase{Repo: employeeRepo, Auth: authService}
 	updateEmployeeUC := &employeeUC.UpdateEmployeeUseCase{Repo: employeeRepo, Auth: authService}
 	deactivateEmployeeUC := &employeeUC.DeactivateEmployeeUseCase{Repo: employeeRepo, Auth: authService}
 	listEmployeesByRoleUC := &employeeUC.ListEmployeesByRoleUseCase{Repo: employeeRepo, Auth: authService}
-	employeeHandler := handler.NewEmployeeHandler(createEmployeeUc, listEmployeesUC, listEmployeesByRoleUC, getEmployeeUC, updateEmployeeUC, deactivateEmployeeUC)
+	employeePersonalUC := &employeeUC.PersonalDataUseCase{Repo: employeeRepo, Auth: authService} // Acesso: ligado com o controle de acesso, abaixo
+	employeeHandler := handler.NewEmployeeHandler(createEmployeeUc, listEmployeesUC, listEmployeesByRoleUC, getEmployeeUC, updateEmployeeUC, deactivateEmployeeUC).
+		ComExtras(&employeeUC.MyEmployeeUseCase{Repo: employeeRepo, Auth: authService},
+			&employeeUC.EmployeeHistoryUseCase{Repo: employeeRepo, Auth: authService},
+			employeePersonalUC, &employeeUC.JobPositionUseCase{Repo: employeeRepo, Auth: authService})
+	// Chão de fábrica: crachá/PIN, habilitações e horas por pessoa (apontamento,
+	// leitura do posto e etapa da OF).
+	shopFloorUC := &employeeUC.ShopFloorUseCase{Repo: employee.NewShopFloor(app.db.Pool), Employees: employeeRepo, Auth: authService}
+	employeeHandler.ComChaoDeFabrica(shopFloorUC)
+	employeeHandler.ComDesligamento(&employeeUC.HandoverUseCase{Store: employee.NewHandover(app.db.Pool), Employees: employeeRepo, Auth: authService})
+	employeeSafetyUC := &employeeUC.SafetyUseCase{Store: employee.NewSafety(app.db.Pool), Employees: employeeRepo, Auth: authService, PIN: employee.NewShopFloor(app.db.Pool)} // Arquivos: ligado com o arquivoUC, abaixo
+	employeeHandler.ComSeguranca(employeeSafetyUC)
+	employeeHandler.ComFoto(&employeeUC.PhotoUseCase{Store: employeeRepo, Employees: employeeRepo, Auth: authService})
+	employeeHealthUC := &employeeUC.HealthUseCase{Store: employee.NewHealth(app.db.Pool), Employees: employeeRepo, Auth: authService} // Acesso e Arquivos: ligados abaixo
+	employeeHealthHandler := &handler.EmployeeHealthHandler{UC: employeeHealthUC}
+	employeeProvisionUC := &employeeUC.ProvisionUseCase{Store: employee.NewProvisions(app.db.Pool), Auth: authService} // Acesso: ligado abaixo
+	employeeProvisionHandler := &handler.EmployeeProvisionHandler{UC: employeeProvisionUC}
+	employeePontoUC := &employeeUC.PontoUseCase{Store: employee.NewPonto(app.db.Pool), Auth: authService} // Acesso: ligado abaixo
+	employeePontoHandler := &handler.EmployeePontoHandler{UC: employeePontoUC}
+	employeeLGPDUC := &employeeUC.LGPDUseCase{Store: employee.NewLGPD(app.db.Pool), Auth: authService} // Acesso: ligado abaixo
+	employeeLGPDHandler := &handler.EmployeeLGPDHandler{UC: employeeLGPDUC}
+	employeePayrollUC := &employeeUC.PayrollUseCase{Store: employee.NewSafety(app.db.Pool), Auth: authService, Employees: employeeRepo, PDF: pdfcorte.Cortador{}} // Acesso: ligado com o controle de acesso, abaixo
+	employeeHandler.ComFolha(employeePayrollUC)
 
 	// planning params
 	planningParamsRepo := planningParams.NewPlanningParamRepositorySQLC(queries)
@@ -755,6 +778,9 @@ func (app *application) mount() chi.Router {
 	// ARQUIVOS_DIR o envio responde que não está configurado.
 	arquivoRepository := arquivoRepo.New(app.db.Pool)
 	arquivoUC := &arquivo_uc.UseCase{Repo: arquivoRepository, Auth: authService}
+	employeeSafetyUC.Arquivos = arquivoUC
+	employeePayrollUC.Arquivos = arquivoUC
+	employeeHealthUC.Arquivos = arquivoUC
 	if app.config.ArquivosDir != "" {
 		if disco, err := armazenamento.NovoDisco(app.config.ArquivosDir); err != nil {
 			app.logger.Error("armazenamento de arquivos indisponível", "error", err)
@@ -912,7 +938,8 @@ func (app *application) mount() chi.Router {
 	ofDocumentoUC := &of_documento_uc.UseCase{Repo: ofDocumentoRepo.New(app.db.Pool), Auth: authService, Arquivos: arquivoUC}
 	ofDocumentoHandler := handler.NewOFDocumentoHandler(ofDocumentoUC)
 	prodOrderStartUC := &productionOrderUc.StartProductionOrderUseCase{Repo: prodOrderRepo, Auth: authService, Documentos: ofDocumentoUC}
-	prodOrderAddAppointmentUC := &productionOrderUc.AddAppointmentUseCase{Repo: prodOrderRepo, Auth: authService, Employees: employeeRepo}
+	prodOrderAddAppointmentUC := &productionOrderUc.AddAppointmentUseCase{Repo: prodOrderRepo, Auth: authService, Employees: employeeRepo,
+		Equipe: shopFloorUC, Pessoas: employee.NewShopFloor(app.db.Pool)}
 	prodOrderAddConsumptionUC := &productionOrderUc.AddConsumptionUseCase{Repo: prodOrderRepo, Auth: authService}
 	prodOrderCompleteUC := &productionOrderUc.CompleteProductionOrderUseCase{Perdas: mrpRepo, Repo: prodOrderRepo, Auth: authService}
 	prodOrderCloseUC := &productionOrderUc.CloseProductionOrderUseCase{Repo: prodOrderRepo, Auth: authService}
@@ -933,6 +960,10 @@ func (app *application) mount() chi.Router {
 	// Scrap return (sucata valorizada). StockRepo is wired below once available.
 	prodOrderReturnScrapUC := &productionOrderUc.ReturnScrapUseCase{Repo: prodOrderRepo, Auth: authService}
 	orderOpsUC := &productionOrderUc.OrderOperationsUseCase{Q: queries, MachinePlanning: mrpRepo, Auth: authService, Routing: rRepo, Lotes: loteUC, CustoAutomatico: prodOrderSettleCostUC, Documentos: ofDocumentoUC,
+		Equipe: shopFloorUC,
+		Pessoas: func(q *sqlc.Queries) productionOrderUc.LaborRecorder {
+			return employee.NewShopFloor(q.Executor())
+		},
 		WithinTransaction: func(ctx context.Context, fn func(*sqlc.Queries) error) error {
 			tx, err := app.db.Pool.Begin(ctx)
 			if err != nil {
@@ -967,7 +998,7 @@ func (app *application) mount() chi.Router {
 	prodOrderMaterialControlUC := &productionOrderUc.ProductionMaterialControlUseCase{Repo: prodOrderRepo, Auth: authService, Items: itemRepo}
 	prodOrderMaintainUC := &productionOrderUc.MaintainProductionOrderUseCase{Repo: prodOrderRepo, Auth: authService}
 	prodOrderDeliveryCandidatesUC := &productionOrderUc.ListDeliveryCandidatesUseCase{Reader: prodOrderRepo, Auth: authService}
-	prodOrderScannerUC := &productionOrderUc.ProductionScannerUseCase{Repo: prodOrderRepo, Auth: authService, CustoAutomatico: prodOrderSettleCostUC}
+	prodOrderScannerUC := &productionOrderUc.ProductionScannerUseCase{Repo: prodOrderRepo, Auth: authService, CustoAutomatico: prodOrderSettleCostUC, Equipe: shopFloorUC}
 	prodOrderHandler := handler.NewProductionOrderHandler(
 		prodOrderCreateUC, prodOrderGetByCodeUC, prodOrderListUC,
 		prodOrderStartUC, prodOrderAddAppointmentUC, prodOrderAddConsumptionUC,
@@ -1317,6 +1348,7 @@ func (app *application) mount() chi.Router {
 		if err := fn(productionOrderUc.ApontamentoRepos{
 			Ordens:  productionOrderRepo.NewProductionOrderRepositoryPGX(tx),
 			Estoque: stockRepo.NewStockRepositoryTx(tx),
+			Pessoas: employee.NewShopFloor(tx),
 		}); err != nil {
 			return err
 		}
@@ -1440,9 +1472,11 @@ func (app *application) mount() chi.Router {
 		Enricher:     nil,
 	}
 	// Documentos impressos: cada rotina com o layout próprio.
-	impressaoHandler := &handler.ImpressaoHandler{UC: &impressao_uc.UseCase{
-		Consultas: impressaoRepo.New(app.db.Pool), Gerador: documentosExport.Gerador{}, Auth: authService,
-	}}
+	impressaoUC := &impressao_uc.UseCase{Consultas: impressaoRepo.New(app.db.Pool), Gerador: documentosExport.Gerador{}, Auth: authService}
+	impressaoHandler := &handler.ImpressaoHandler{UC: impressaoUC}
+	// Documentos do RH com o timbre da empresa.
+	employeePontoUC.Timbre, employeePontoUC.Desenho = impressaoUC, documentosExport.RH{}
+	employeeLGPDUC.Timbre, employeeLGPDUC.Desenho = impressaoUC, documentosExport.RH{}
 	shipmentHandler := handler.NewShipmentHandler(shipmentBaseUC).
 		WithAutoFill(shipmentAutoFillUC).
 		WithExport(shipmentExportUC)
@@ -1467,8 +1501,11 @@ func (app *application) mount() chi.Router {
 		KeyFile: app.config.InterKeyFile, ContaCorrente: app.config.InterContaCorrente, Sandbox: app.config.InterSandbox}); externas && cfg.Configurado() {
 		if c, err := interAdapter.New(cfg); err != nil {
 			slog.Error("Banco Inter não configurado: certificado inválido", "erro", err)
+		} else if app.config.InterEmpresaID == 0 {
+			slog.Error("Banco Inter não ligado: defina INTER_EMPRESA_ID, a empresa dona da conta")
 		} else {
-			cobrancaBancaria = c
+			// A conta é de UMA empresa: as outras da base veem a integração desligada.
+			cobrancaBancaria = integracoes.CobrancaDaEmpresa{Inner: c, Empresa: app.config.InterEmpresaID}
 		}
 	}
 	var mensageiro ports.Mensageiro = integracoes.MensageiroDesligado{}
@@ -1485,17 +1522,22 @@ func (app *application) mount() chi.Router {
 	// Cobrança (melhoria 10): retorno CNAB com baixa automática e PIX pela porta
 	// (adaptador desligado até haver PSP contratado).
 	fRepoPG := fRepo.(*financialRepo.FinancialRepositoryPG)
+	cnabHandler.Registrar = fRepoPG
 	cobrancaHandler := &handler.CobrancaHandler{
 		Retorno: &financial_uc.RetornoBancarioUseCase{Titulos: fRepoPG, Baixa: &financial_uc.BaixarContaReceberUseCase{Repo: fRepo, Auth: authService, FiscalRepo: fiscalRepository, Contabil: saidaContabil}},
 		Pix:     &financial_uc.CobrancaPixUseCase{Repo: fRepo, Auth: authService, Cobranca: cobrancaBancaria, Gravar: fRepoPG},
 		Fluxo:   &financial_uc.FluxoComPedidosUseCase{Repo: fRepoPG},
 		DRE:     &financial_uc.DREGerencialUseCase{Repo: fRepoPG},
 	}
+	// Pagamento pelo banco (migração 542): remessa CNAB 240 de pagamento e baixa pelo retorno.
+	pagamentoBancoHandler := &handler.PagamentoBancoHandler{UC: &financial_uc.PagamentoBancoUseCase{
+		Store: financialRepo.NewPagamentosBanco(app.db.Pool), Auth: authService,
+		Baixa: &financial_uc.BaixarContaPagarUseCase{Repo: fRepo, Auth: authService, FiscalRepo: fiscalRepository, Contabil: saidaContabil}}}
 	cobrancaNoBanco := &financial_uc.CobrancaNoBanco{Cobranca: cobrancaBancaria, Titulos: fRepoPG}
 	_, bancoLigado := cobrancaBancaria.(integracoes.CobrancaDesligada)
 	_, zapLigado := mensageiro.(integracoes.MensageiroDesligado)
 	_, freteLigado := cotacaoDeFrete.(integracoes.CotacaoDesligada)
-	integracoesHandler := &handler.IntegracoesHandler{Banco: !bancoLigado, WhatsApp: !zapLigado, Frete: !freteLigado, Portal: app.config.PortalBaseURL != "",
+	integracoesHandler := &handler.IntegracoesHandler{BancoDaEmpresa: integracoes.CobrancaDaEmpresa{Empresa: app.config.InterEmpresaID}.Atende, Banco: !bancoLigado, WhatsApp: !zapLigado, Frete: !freteLigado, Portal: app.config.PortalBaseURL != "",
 		Treino: app.config.IsTraining(), WebhookToken: app.config.InterWebhookToken, Cobranca: cobrancaBancaria}
 	interWebhookHandler := &handler.InterWebhookHandler{Token: app.config.InterWebhookToken, EmpresaID: app.config.InterEmpresaID, Sessao: fRepoPG.SessaoDoSistema,
 		UC: &financial_uc.AvisoDoBancoUseCase{Cobranca: cobrancaBancaria, Titulos: fRepoPG, ContaBancariaID: app.config.InterContaBancariaID,
@@ -2007,6 +2049,12 @@ func (app *application) mount() chi.Router {
 	// já permite. Usuário sem perfil segue só com o papel.
 	acessoRepository := acessoRepo.New(app.db.Pool)
 	controleDeAcesso := httpmw.NewControleDeAcesso(acessoRepository)
+	employeePersonalUC.Acesso = controleDeAcesso
+	employeePayrollUC.Acesso = controleDeAcesso
+	employeeHealthUC.Acesso = controleDeAcesso
+	employeeProvisionUC.Acesso = controleDeAcesso
+	employeePontoUC.Acesso = controleDeAcesso
+	employeeLGPDUC.Acesso = controleDeAcesso
 	indicadoresHandler := &handler.IndicadoresHandler{UC: &indicadores_uc.UseCase{Repo: indicadoresRepo.New(app.db.Pool), Acesso: controleDeAcesso}}
 	pendenciasHandler := &handler.PendenciasHandler{Central: &pendencias_uc.CentralUseCase{Repo: pendenciasRepo.New(app.db.Pool),
 		Terceiros: thirdPartyServiceRepository.(*thirdPartyServiceRepo.Repo), Acesso: controleDeAcesso}}
@@ -2048,6 +2096,8 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN")).Delete("/perfis/{id}", acessoHandler.ExcluirPerfil)
 			r.With(httpmw.RequireRole("ADMIN")).Get("/usuarios", acessoHandler.ListarUsuarios)
 			r.With(httpmw.RequireRole("ADMIN")).Put("/usuarios/{userId}/perfis", acessoHandler.DefinirPerfisDoUsuario)
+			r.With(httpmw.RequireRole("ADMIN")).Get("/usuarios/{userId}/acesso", acessoHandler.AcessoDaPessoa)
+			r.With(httpmw.RequireRole("ADMIN")).Put("/usuarios/{userId}/acesso", acessoHandler.DefinirAcessoDaPessoa)
 		})
 		// Aprovações: quem aprova é decidido pela alçada (perfil/usuário do
 		// nível), não pela rota; políticas são configuração (ADMIN).
@@ -2056,6 +2106,11 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/solicitacoes/{id}", aprovacaoHandler.Obter)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/solicitacoes/{id}/aprovar", aprovacaoHandler.Aprovar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/solicitacoes/{id}/reprovar", aprovacaoHandler.Reprovar)
+			// Delegação: o titular passa as aprovações a um substituto por um período.
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/delegacoes", aprovacaoHandler.ListarDelegacoes)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/usuarios", aprovacaoHandler.Usuarios)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/delegacoes", aprovacaoHandler.CriarDelegacao)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/delegacoes/{id}/cancelar", aprovacaoHandler.CancelarDelegacao)
 			r.With(httpmw.RequireRole("ADMIN")).Get("/politicas", aprovacaoHandler.ListarPoliticas)
 			r.With(httpmw.RequireRole("ADMIN")).Put("/politicas/{tipo}", aprovacaoHandler.SalvarPolitica)
 		})
@@ -2253,6 +2308,9 @@ func (app *application) mount() chi.Router {
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/{code}", machineHandler.UpdateType)
 				r.With(httpmw.RequireRole("ADMIN")).Delete("/{code}", machineHandler.DeleteType)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/machines", machineHandler.ListMachinesByType)
+				// Equipe do posto (migração 539): operadores por máquina e quem opera.
+				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/crew", employeeHealthHandler.Crew)
+				r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/{code}/crew", employeeHealthHandler.SaveCrew)
 			})
 			r.Route("/time", func(r chi.Router) {
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/create", machineHandler.CreateItemTime)
@@ -2429,6 +2487,136 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}", employeeHandler.GetEmployee)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/update", employeeHandler.UpdateEmployee)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/{code}/deactivate", employeeHandler.DeactivateEmployee)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/history", employeeHandler.History)
+			// O funcionário do usuário logado: qualquer papel (o operador também usa).
+			r.Get("/me", employeeHandler.Me)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/users", employeeHandler.CompanyUsers)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/job-positions", employeeHandler.ListJobPositions)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/job-positions", employeeHandler.SaveJobPosition)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/job-positions/{id}", employeeHandler.SaveJobPosition)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/job-positions/{id}", employeeHandler.DeleteJobPosition)
+			// Chão de fábrica. As regras e o catálogo de habilitações são lidos
+			// por qualquer perfil (o posto precisa saber se pede PIN).
+			r.Get("/shop-floor/settings", employeeHandler.ShopFloorSettings)
+			r.With(httpmw.RequireRole("ADMIN")).Put("/shop-floor/settings", employeeHandler.SaveShopFloorSettings)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/qualifications", employeeHandler.ListQualifications)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/qualifications", employeeHandler.SaveQualification)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/qualifications/{id}", employeeHandler.SaveQualification)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/qualifications/{id}", employeeHandler.DeleteQualification)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/qualifications", employeeHandler.ListEmployeeQualifications)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/qualifications", employeeHandler.GrantQualification)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/{code}/qualifications/{id}", employeeHandler.RevokeQualification)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/{code}/badge", employeeHandler.SetBadge)
+			// O próprio funcionário troca o PIN (o caso de uso confere o vínculo).
+			r.Put("/{code}/pin", employeeHandler.SetPIN)
+			// Desligamento assistido: o que está com a pessoa e a passagem em lote.
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/photo", employeeHandler.GetPhoto)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/{code}/photo", employeeHandler.SavePhoto)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/{code}/photo", employeeHandler.DeletePhoto)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/leavers/pending", employeeHandler.Leavers)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/pendencies", employeeHandler.Pendencies)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/handover", employeeHandler.TransferPendencies)
+			// EPI (NR-6), ferramentas em posse, treinamentos e matriz de competências.
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/epi-items", employeeHandler.ListEpiItems)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/epi-items", employeeHandler.SaveEpiItem)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/epi-items/{id}", employeeHandler.SaveEpiItem)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/epi-overdue", employeeHandler.OverdueEpi)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/epi-deliveries/{id}/return", employeeHandler.ReturnEpi)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/epi-deliveries/{id}/sign", employeeHandler.SignEpi)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/epi", employeeHandler.ListEpiDeliveries)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/epi", employeeHandler.DeliverEpi)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/tools-available", employeeHandler.AvailableTools)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/tool-custody/{id}/return", employeeHandler.ReturnTool)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/tools", employeeHandler.ListToolCustody)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/tools", employeeHandler.CheckOutTool)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/training-courses", employeeHandler.ListTrainingCourses)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/training-courses", employeeHandler.SaveTrainingCourse)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/training-courses/{id}", employeeHandler.SaveTrainingCourse)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/trainings", employeeHandler.ListEmployeeTrainings)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/trainings", employeeHandler.RecordTraining)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/{code}/trainings/{id}/certificate", employeeHandler.SetTrainingCertificate)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/trainings/{id}/certificate", employeeHandler.TrainingCertificate)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/competency-matrix", employeeHandler.CompetencyMatrix)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/departments/{department}/qualifications", employeeHandler.SetDepartmentQualifications)
+		})
+		// Dados pessoais, salário, conta e dependentes: módulo RH (LGPD).
+		r.Route("/api/employee-rh/payroll", func(r chi.Router) {
+			r.Use(httpmw.RequireRole("ADMIN", "USER"))
+			r.Get("/", employeeHandler.ListPayrolls)
+			r.Get("/suggestion", employeeHandler.PayrollSuggestion)
+			r.Post("/", employeeHandler.PostPayroll)
+			r.Get("/{id}", employeeHandler.GetPayroll)
+			r.Get("/{id}/files/{arquivo}", employeeHandler.PayrollFile)
+			r.Post("/{id}/cancel", employeeHandler.CancelPayroll)
+		})
+		r.Route("/api/employee-rh/{code}", func(r chi.Router) {
+			r.Use(httpmw.RequireRole("ADMIN", "USER"))
+			r.Get("/personal", employeeHandler.GetPersonalData)
+			r.Put("/personal", employeeHandler.SavePersonalData)
+			r.Get("/dependents", employeeHandler.ListDependents)
+			r.Post("/dependents", employeeHandler.SaveDependent)
+			r.Put("/dependents/{id}", employeeHandler.SaveDependent)
+			r.Delete("/dependents/{id}", employeeHandler.DeleteDependent)
+			// Ausências e ASO (migração 539): dado de RH/saúde.
+			r.Get("/absences", employeeHealthHandler.Absences)
+			r.Get("/absences/impact", employeeHealthHandler.AbsenceImpact)
+			r.Get("/vacation-periods", employeeHealthHandler.VacationPeriods)
+			r.Post("/absences", employeeHealthHandler.AddAbsence)
+			r.Delete("/absences/{id}", employeeHealthHandler.DeleteAbsence)
+			r.Get("/absences/{id}/file", employeeHealthHandler.AbsenceFile)
+			r.Get("/exams", employeeHealthHandler.Exams)
+			r.Post("/exams", employeeHealthHandler.AddExam)
+			r.Delete("/exams/{id}", employeeHealthHandler.DeleteExam)
+			r.Get("/exams/{id}/file", employeeHealthHandler.ExamFile)
+			// LGPD (migração 544): acessos, relatório do titular e anonimização.
+			r.Get("/payslips", employeeHandler.Payslips)
+			r.Get("/payslips/{run}", employeeHandler.Payslip)
+			r.Get("/lgpd", employeeLGPDHandler.Situacao)
+			r.Get("/lgpd/report", employeeLGPDHandler.Relatorio)
+			r.Get("/lgpd/report/pdf", employeeLGPDHandler.RelatorioPDF)
+			r.Post("/lgpd/anonymize", employeeLGPDHandler.Anonimizar)
+		})
+		// Provisão mensal de férias e 13º (migração 541).
+		r.Route("/api/employee-rh/provisions", func(r chi.Router) {
+			r.Use(httpmw.RequireRole("ADMIN", "USER"))
+			r.Get("/", employeeProvisionHandler.List)
+			r.Get("/preview", employeeProvisionHandler.Preview)
+			r.Post("/", employeeProvisionHandler.Post)
+			r.Get("/{id}", employeeProvisionHandler.Get)
+			r.Post("/{id}/cancel", employeeProvisionHandler.Cancel)
+		})
+		// Ponto (AFD do relógio) e banco de horas (migração 543).
+		r.Route("/api/employee-rh/ponto", func(r chi.Router) {
+			r.Use(httpmw.RequireRole("ADMIN", "USER"))
+			r.Get("/settings", employeePontoHandler.Configuracao)
+			r.Put("/settings", employeePontoHandler.SalvarConfiguracao)
+			r.Get("/schedules", employeePontoHandler.Jornadas)
+			r.Post("/schedules", employeePontoHandler.IncluirJornada)
+			r.Put("/schedules/{id}", employeePontoHandler.AlterarJornada)
+			r.Delete("/schedules/{id}", employeePontoHandler.ExcluirJornada)
+			r.Put("/employees/{code}/schedule", employeePontoHandler.AtribuirJornada)
+			r.Get("/imports", employeePontoHandler.Importacoes)
+			r.Post("/imports", employeePontoHandler.Importar)
+			r.Get("/month", employeePontoHandler.Mes)
+			r.Get("/month/{code}", employeePontoHandler.Espelho)
+			r.Get("/month/{code}/pdf", employeePontoHandler.EspelhoPDF)
+			r.Post("/punches", employeePontoHandler.IncluirBatida)
+			r.Post("/punches/{id}/disregard", employeePontoHandler.DesconsiderarBatida)
+			r.Get("/closings", employeePontoHandler.Fechamentos)
+			r.Post("/closings", employeePontoHandler.Fechar)
+			r.Get("/closings/{id}", employeePontoHandler.Fechamento)
+			r.Post("/closings/{id}/reopen", employeePontoHandler.Reabrir)
+			r.Get("/closings/{id}/csv", employeePontoHandler.CSV)
+			r.Get("/closings/{id}/accountant", employeePontoHandler.Variaveis)
+			r.Get("/accountant-layout", employeePontoHandler.LayoutContador)
+			r.Put("/accountant-layout", employeePontoHandler.SalvarLayoutContador)
+		})
+		r.Route("/api/employee-rh/health", func(r chi.Router) {
+			r.Use(httpmw.RequireRole("ADMIN", "USER"))
+			r.Get("/absences", employeeHealthHandler.AbsencesBetween)
+			r.Get("/exams-due", employeeHealthHandler.ExamsDue)
+			r.Get("/labor-charges", employeeHealthHandler.LaborCharges)
+			r.Put("/labor-charges", employeeHealthHandler.SaveLaborCharges)
 		})
 		r.Route("/api/planning-policy", func(r chi.Router) {
 			r.Use(httpmw.RequireRole("ADMIN", "USER"))
@@ -3286,6 +3474,18 @@ func (app *application) mount() chi.Router {
 		})
 		r.Route("/api/financial", func(r chi.Router) {
 			r.With(httpmw.RequirePermission(httpmw.PermFinancialManage)).Post("/cnab/remessa-240", cnabHandler.GenerateRemessa240)
+			// Pagamento pelo banco (CNAB 240): folha e fornecedores.
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/pagamentos-banco/titulos", pagamentoBancoHandler.Titulos)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/pagamentos-banco/titulos/{id}/codigo-barras", pagamentoBancoHandler.CodigoBarras)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/pagamentos-banco/contas/{id}/cnab", pagamentoBancoHandler.ConfigCNAB)
+			r.With(httpmw.RequirePermission(httpmw.PermFinancialManage)).Put("/pagamentos-banco/contas/{id}/cnab", pagamentoBancoHandler.SalvarConfigCNAB)
+			r.With(httpmw.RequirePermission(httpmw.PermFinancialManage)).Post("/pagamentos-banco/contas/{id}/cnab/nsa", pagamentoBancoHandler.ReservarNSA)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/pagamentos-banco/remessas", pagamentoBancoHandler.Remessas)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/pagamentos-banco/remessas", pagamentoBancoHandler.Gerar)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/pagamentos-banco/remessas/{id}", pagamentoBancoHandler.Remessa)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/pagamentos-banco/remessas/{id}/arquivo", pagamentoBancoHandler.Arquivo)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/pagamentos-banco/remessas/{id}/cancelar", pagamentoBancoHandler.Cancelar)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/pagamentos-banco/retorno", pagamentoBancoHandler.Retorno)
 			// Adiantamentos (advance payments)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/adiantamentos/create", adiantamentoHandler.Create)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/adiantamentos/list", adiantamentoHandler.List)
@@ -3317,6 +3517,7 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/contas-pagar/list", financialHandler.ListContasPagar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/contas-pagar/{id}", financialHandler.GetContaPagar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/contas-pagar/{id}/approve", financialHandler.ApproveContaPagar)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/contas-pagar/{id}/reject", financialHandler.RejectContaPagar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/contas-pagar/{id}/baixar", financialHandler.BaixarContaPagar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/contas-pagar/{id}/cancel", financialHandler.CancelContaPagar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/contas-pagar/aging", financialHandler.GetAgingPagar)
@@ -3893,6 +4094,7 @@ func (app *application) mount() chi.Router {
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{id}", loteHandler.Obter)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{id}/resultados", loteHandler.GravarResultados)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{id}/decisao", loteHandler.Decidir)
+				r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/{id}/inspetor", loteHandler.DefinirInspetor)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{id}/cancelar", loteHandler.Cancelar)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{id}/laudos", loteHandler.VincularLaudo)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/{id}/laudos/{laudo}", loteHandler.DesvincularLaudo)

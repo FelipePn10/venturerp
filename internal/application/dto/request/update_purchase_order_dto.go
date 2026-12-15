@@ -31,6 +31,7 @@ type UpdatePurchaseOrderDTO struct {
 	CarrierCode                 *int64          `json:"carrier_code,omitempty"`
 	ShippingCarrierID           *int64          `json:"shipping_carrier_id,omitempty"`
 	RedispatchShippingCarrierID *int64          `json:"redispatch_shipping_carrier_id,omitempty"`
+	BuyerEmployeeCode           *int64          `json:"buyer_employee_code,omitempty"`
 	RedispatchCarrierCode       *int64          `json:"redispatch_carrier_code,omitempty"`
 	RedispatchFreightType       *string         `json:"redispatch_freight_type,omitempty"`
 	RedispatchFreightValue      decimal.Decimal `json:"redispatch_freight_value,omitempty"`

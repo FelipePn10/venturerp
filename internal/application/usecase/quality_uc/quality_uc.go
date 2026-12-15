@@ -2,8 +2,11 @@ package quality_uc
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
+	"github.com/jackc/pgx/v5/pgconn"
 	"strings"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
@@ -118,24 +121,36 @@ func (uc *QualityUseCase) AddCharacteristic(ctx context.Context, dto request.Add
 // ─── non-conformances ─────────────────────────────────────────────────────────
 
 func (uc *QualityUseCase) CreateNC(ctx context.Context, dto request.CreateNCDTO) (*response.NonConformanceResponse, error) {
-	code, err := uc.repo.NextNCCode(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("generating NC code: %w", err)
-	}
-	nc, err := entity.NewNonConformance(code, dto.ItemCode, dto.Description, dto.NonConformQty,
-		entity.NCSeverity(dto.Severity), dto.CreatedBy)
+	legado, lote, err := uc.loteDaNC(ctx, dto.QualityRecordID)
 	if err != nil {
 		return nil, err
 	}
-	nc.QualityRecordID, nc.LotID = uc.loteDaNC(ctx, dto.QualityRecordID)
-	nc.ProductionOrderID = dto.ProductionOrderID
-	nc.Lot = dto.Lot
+	// O código é MAX+1: duas NCs ao mesmo tempo pegam o mesmo e a segunda bate
+	// na chave única. Tenta de novo com o próximo (QA-091).
+	for tentativa := 0; ; tentativa++ {
+		code, err := uc.repo.NextNCCode(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("generating NC code: %w", err)
+		}
+		nc, err := entity.NewNonConformance(code, dto.ItemCode, dto.Description, dto.NonConformQty,
+			entity.NCSeverity(dto.Severity), dto.CreatedBy)
+		if err != nil {
+			return nil, err
+		}
+		nc.QualityRecordID, nc.LotID = legado, lote
+		nc.ProductionOrderID = dto.ProductionOrderID
+		nc.Lot = dto.Lot
 
-	created, err := uc.repo.CreateNC(ctx, nc)
-	if err != nil {
-		return nil, fmt.Errorf("creating NC: %w", err)
+		created, err := uc.repo.CreateNC(ctx, nc)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && tentativa < 5 {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("creating NC: %w", err)
+		}
+		return toNCResponse(created), nil
 	}
-	return toNCResponse(created), nil
 }
 
 func (uc *QualityUseCase) GetNC(ctx context.Context, id int64) (*response.NonConformanceResponse, error) {
@@ -163,6 +178,11 @@ func (uc *QualityUseCase) ListNCsByItem(ctx context.Context, itemCode int64) ([]
 }
 
 func (uc *QualityUseCase) DispositionNC(ctx context.Context, id int64, dto request.DispositionNCDTO) error {
+	switch entity.NCDisposition(dto.Disposition) {
+	case entity.DispositionScrap, entity.DispositionRework, entity.DispositionConditional, entity.DispositionReturn:
+	default:
+		return errorsuc.NewValidationError("destinação inválida: use SUCATA, RETRABALHO, APROVADO_CONDICIONAL ou DEVOLVIDO")
+	}
 	return uc.repo.DispositionNC(ctx, id, entity.NCDisposition(dto.Disposition), dto.DisposedBy)
 }
 

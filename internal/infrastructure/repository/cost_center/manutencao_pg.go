@@ -38,6 +38,7 @@ type referencia struct {
 var usosCentroIndustrial = []referencia{
 	{"production_orders", "cost_center_id", "ordens de produção", false},
 	{"employee_functions", "cost_center_id", "funções de funcionários", false},
+	{"employees", "cost_center_id", "funcionários", false},
 	{"machine_types", "labor_cost_center_id", "tipos de máquina (mão de obra)", false},
 	{"machine_types", "machine_cost_center_id", "tipos de máquina (máquina)", false},
 	{"overhead_allocation_targets", "cost_center_id", "destinos de rateio", false},

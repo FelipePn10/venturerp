@@ -17,7 +17,7 @@ func NewLoteHandler(uc *lote_uc.UseCase) *LoteHandler { return &LoteHandler{uc: 
 
 func (h *LoteHandler) Listar(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	item, ok1 := inteiroDaConsulta(r, "item")
+	item, ok1 := itemDaConsulta(r)
 	fornecedor, ok2 := inteiroDaConsulta(r, "fornecedor")
 	ordem, ok3 := inteiroDaConsulta(r, "ordem")
 	if !ok1 || !ok2 || !ok3 {
@@ -74,6 +74,27 @@ func (h *LoteHandler) GravarResultados(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.uc.GravarResultados(r.Context(), id, dto.Resultados)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, out)
+}
+
+func (h *LoteHandler) DefinirInspetor(w http.ResponseWriter, r *http.Request) {
+	id, ok := idDaRota(r, "id")
+	if !ok {
+		security.RespondError(w, http.StatusBadRequest, "lote inválido")
+		return
+	}
+	var dto struct {
+		EmployeeID *int64 `json:"inspector_employee_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {
+		security.RespondError(w, http.StatusBadRequest, "conteúdo da requisição inválido")
+		return
+	}
+	out, err := h.uc.DefinirInspetor(r.Context(), id, dto.EmployeeID)
 	if err != nil {
 		security.RespondUseCaseError(w, err)
 		return

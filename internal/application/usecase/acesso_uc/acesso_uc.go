@@ -60,6 +60,16 @@ type UsuarioResponse struct {
 	Papel  string  `json:"papel"`
 	Ativo  bool    `json:"ativo"`
 	Perfis []int64 `json:"perfis"`
+	// Quantas permissões e telas a pessoa recebeu fora dos perfis.
+	Diretas int `json:"diretas"`
+	Telas   int `json:"telas"`
+}
+
+// AcessoDaPessoaDTO: perfis (modelos) + permissões diretas + telas.
+type AcessoDaPessoaDTO struct {
+	Perfis     []int64        `json:"perfis"`
+	Permissoes []PermissaoDTO `json:"permissoes"`
+	Telas      []string       `json:"telas"`
 }
 
 type PerfisDoUsuarioDTO struct {
@@ -187,7 +197,8 @@ func (uc *UseCase) ListarUsuarios(ctx context.Context) ([]UsuarioResponse, error
 		if perfis == nil {
 			perfis = []int64{}
 		}
-		out = append(out, UsuarioResponse{UserID: u.UserID.String(), Nome: u.Nome, Email: u.Email, Papel: u.Papel, Ativo: u.Ativo, Perfis: perfis})
+		out = append(out, UsuarioResponse{UserID: u.UserID.String(), Nome: u.Nome, Email: u.Email, Papel: u.Papel, Ativo: u.Ativo, Perfis: perfis,
+			Diretas: u.Diretas, Telas: u.Telas})
 	}
 	return out, nil
 }
@@ -213,6 +224,58 @@ func (uc *UseCase) DefinirPerfisDoUsuario(ctx context.Context, userID string, dt
 		}
 	}
 	if err := uc.Repo.DefinirPerfisDoUsuario(ctx, uid, perfis, actor); err != nil {
+		return err
+	}
+	uc.invalidar()
+	return nil
+}
+
+// AcessoDaPessoa devolve o que foi definido para o usuário.
+func (uc *UseCase) AcessoDaPessoa(ctx context.Context, userID string) (*AcessoDaPessoaDTO, error) {
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return nil, errorsuc.NewValidationError("usuário inválido")
+	}
+	a, err := uc.Repo.AcessoDaPessoa(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	return &AcessoDaPessoaDTO{Perfis: a.Perfis, Permissoes: permissoesDTO(a.Permissoes), Telas: a.Telas}, nil
+}
+
+// DefinirAcessoDaPessoa grava perfis, permissões diretas e telas de uma vez.
+func (uc *UseCase) DefinirAcessoDaPessoa(ctx context.Context, userID string, dto AcessoDaPessoaDTO) error {
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return errorsuc.NewValidationError("usuário inválido")
+	}
+	actor, err := uc.Auth.UserID(ctx)
+	if err != nil {
+		return err
+	}
+	lista := make([]acesso.Permissao, 0, len(dto.Permissoes))
+	for _, p := range dto.Permissoes {
+		lista = append(lista, acesso.Permissao{Modulo: acesso.Modulo(p.Modulo), Acao: acesso.Acao(p.Acao)})
+	}
+	perms, err := acesso.NovasPermissoes(lista)
+	if err != nil {
+		return err
+	}
+	telas, err := acesso.NovasTelas(dto.Telas)
+	if err != nil {
+		return err
+	}
+	perfis, vistos := []int64{}, map[int64]bool{}
+	for _, id := range dto.Perfis {
+		if id <= 0 {
+			return errorsuc.NewValidationError("perfil inválido")
+		}
+		if !vistos[id] {
+			vistos[id] = true
+			perfis = append(perfis, id)
+		}
+	}
+	if err := uc.Repo.DefinirAcessoDaPessoa(ctx, uid, acesso.AcessoDaPessoa{Perfis: perfis, Permissoes: perms, Telas: telas}, actor); err != nil {
 		return err
 	}
 	uc.invalidar()

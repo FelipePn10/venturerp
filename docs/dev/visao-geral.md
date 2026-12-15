@@ -953,6 +953,13 @@ Todos os endpoints sob `/api/*` exigem:
      seus perfis permite; sem perfil segue só com o papel; `ADMIN` nunca é
      restringido. O acesso de cada usuário fica 15 s em cache e é descartado a
      cada gravação de perfil ou vínculo.
+   - **Acesso por pessoa (migration 000537, VADM0200):** além dos perfis
+     (modelos), o administrador dá módulo × ação direto ao usuário
+     (`acesso_usuario_permissoes`, somada aos perfis) e pode limitar as telas
+     de um módulo (`acesso_usuario_telas`; módulo sem tela listada = todas).
+     Qualquer um dos três torna o usuário restrito. A trava do servidor é
+     módulo × ação; a de tela é do desktop (menu e abertura da rotina), porque
+     o servidor não sabe qual rota é de qual tela. ADMIN é recusado (409).
    - Módulos (`internal/domain/acesso`): comercial, suprimentos, qualidade,
      estoque, engenharia, planejamento, producao, manutencao, assistencia,
      fiscal, financeiro, contabilidade, custos, cadastros, administracao. Ações:

@@ -431,7 +431,8 @@ func (r *FinancialRepositoryPG) ContasPagarPorPlano(ctx context.Context, f repos
 		conds = append(conds, fmt.Sprintf("cp.fornecedor_id = $%d", len(args)))
 	}
 	q := `WITH titulos AS (
-	        SELECT cp.id, cp.valor_bruto, COALESCE(cp.valor_pago,0) AS valor_pago, UPPER(cp.status) AS status,
+	        -- liquidado: pago + adiantamento abatido + desconto (o saldo de verdade; QA-088)
+	        SELECT cp.id, cp.valor_bruto, COALESCE(cp.valor_pago,0) + COALESCE(cp.valor_adiantamento_abatido,0) + COALESCE(cp.desconto,0) AS valor_pago, UPPER(cp.status) AS status,
 	               cp.data_vencimento, cp.plano_contas_id, cp.centro_custo_id
 	          FROM contas_pagar cp WHERE ` + strings.Join(conds, " AND ") + `
 	      ), partes AS (
@@ -651,12 +652,33 @@ func (r *FinancialRepositoryPG) ApproveContaPagar(ctx context.Context, id int64,
 		`UPDATE contas_pagar SET
 			status_aprovacao = 'APROVADO',
 			status = 'APROVADO',
+			motivo_rejeicao = NULL,
 			aprovado_por = $1,
 			data_aprovacao = NOW(),
 			updated_at = NOW()
 		 WHERE id = $2 AND enterprise_id = $3 AND status IN ('PENDENTE','VENCIDO')`, approvedBy, id, empresa)
 	if err != nil {
 		return fmt.Errorf("approving conta pagar %d: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errorsuc.NewConflictError(fmt.Sprintf("o título %d não está mais pendente: atualize a tela", id))
+	}
+	return nil
+}
+
+// RejectContaPagar recusa o título que aguarda aprovação: fica em aberto, mas
+// marcado como rejeitado, com o motivo e quem rejeitou — nenhuma baixa o paga.
+func (r *FinancialRepositoryPG) RejectContaPagar(ctx context.Context, id int64, by uuid.UUID, motivo string) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE contas_pagar SET status_aprovacao = 'REJEITADO', motivo_rejeicao = $1, aprovado_por = $2,
+		        data_aprovacao = NOW(), updated_at = NOW()
+		  WHERE id = $3 AND enterprise_id = $4 AND status IN ('PENDENTE','VENCIDO')`, motivo, by, id, empresa)
+	if err != nil {
+		return fmt.Errorf("rejeitando conta pagar %d: %w", id, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return errorsuc.NewConflictError(fmt.Sprintf("o título %d não está mais pendente: atualize a tela", id))
@@ -726,7 +748,8 @@ func (r *FinancialRepositoryPG) GetAgingContasPagar(ctx context.Context) ([]*rep
 				WHEN data_vencimento <= NOW() + INTERVAL '60 days' THEN '60 dias'
 				ELSE '60+ dias'
 			END AS period,
-			COALESCE(SUM(valor_bruto - COALESCE(valor_pago, 0)), 0) AS total
+			-- saldo de verdade: sem o desconto e o adiantamento abatido (QA-088)
+			COALESCE(SUM(valor_bruto - COALESCE(valor_pago, 0) - COALESCE(desconto, 0) - COALESCE(valor_adiantamento_abatido, 0)), 0) AS total
 		 FROM contas_pagar
 		 WHERE is_active = true AND status IN ('PENDENTE', 'APROVADO', 'VENCIDO') AND enterprise_id = $1
 		 GROUP BY period
@@ -942,7 +965,7 @@ func (r *FinancialRepositoryPG) GetAgingContasReceber(ctx context.Context) ([]*r
 				WHEN data_vencimento <= NOW() + INTERVAL '60 days' THEN '60 dias'
 				ELSE '60+ dias'
 			END AS period,
-			COALESCE(SUM(valor_bruto - COALESCE(valor_recebido, 0)), 0) AS total
+			COALESCE(SUM(valor_bruto - COALESCE(valor_recebido, 0) - COALESCE(desconto, 0)), 0) AS total
 		 FROM contas_receber
 		 WHERE is_active = true AND status IN ('PENDENTE', 'APROVADO', 'VENCIDO') AND enterprise_id = $1
 		 GROUP BY period
@@ -1023,11 +1046,12 @@ func (r *FinancialRepositoryPG) GetFluxoProjetado(ctx context.Context, startDate
 	}
 	rows, err := r.pool.Query(ctx,
 		`WITH projected AS (
-			SELECT data_vencimento AS data, valor_bruto - COALESCE(valor_pago, 0) AS valor, 'SAIDA' AS tipo
+			SELECT data_vencimento AS data,
+			       valor_bruto - COALESCE(valor_pago, 0) - COALESCE(desconto, 0) - COALESCE(valor_adiantamento_abatido, 0) AS valor, 'SAIDA' AS tipo
 			FROM contas_pagar
 			WHERE is_active = true AND status IN ('PENDENTE', 'APROVADO', 'VENCIDO') AND enterprise_id = $2
 			UNION ALL
-			SELECT data_vencimento AS data, valor_bruto - COALESCE(valor_recebido, 0) AS valor, 'ENTRADA' AS tipo
+			SELECT data_vencimento AS data, valor_bruto - COALESCE(valor_recebido, 0) - COALESCE(desconto, 0) AS valor, 'ENTRADA' AS tipo
 			FROM contas_receber
 			WHERE is_active = true AND status IN ('PENDENTE', 'APROVADO', 'VENCIDO') AND enterprise_id = $2
 		)
@@ -1114,23 +1138,47 @@ func (r *FinancialRepositoryPG) MarcarConciliado(ctx context.Context, id int64) 
 
 // ---------- Tax Assessment ----------
 
-func (r *FinancialRepositoryPG) CreateTaxAssessment(ctx context.Context, t *entity.TaxAssessment) (*entity.TaxAssessment, error) {
+func (r *FinancialRepositoryPG) CreateTaxAssessment(ctx context.Context, t *entity.TaxAssessment, cp *entity.ContaPagar) (*entity.TaxAssessment, error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	err = r.pool.QueryRow(ctx,
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// A chave única (empresa, imposto, competência) decide quem apura: o
+	// segundo clique não cria um segundo título no contas a pagar.
+	err = tx.QueryRow(ctx,
 		`INSERT INTO tax_assessments
-			(imposto, competencia, debitos, creditos, saldo_devedor, saldo_credor, status, cp_id, data_vencimento, enterprise_id)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+			(imposto, competencia, debitos, creditos, saldo_devedor, saldo_credor, status, data_vencimento, enterprise_id)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		 ON CONFLICT (enterprise_id, imposto, competencia) DO NOTHING
 		 RETURNING id, created_at, updated_at`,
 		t.Imposto, t.Competencia,
 		t.Debitos, t.Creditos,
 		t.SaldoDevedor, t.SaldoCredor,
-		string(t.Status), t.CpID, t.DataVencimento, empresa,
+		string(t.Status), t.DataVencimento, empresa,
 	).Scan(&t.ID, &t.CreatedAt, &t.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_ = tx.Rollback(ctx)
+		return r.GetTaxAssessment(ctx, t.Imposto, t.Competencia)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("creating tax assessment: %w", err)
+	}
+	if cp != nil {
+		if err = inserirContaPagar(ctx, tx, empresa, cp); err != nil {
+			return nil, fmt.Errorf("criando o título do %s da competência %s: %w", t.Imposto, t.Competencia, err)
+		}
+		if _, err = tx.Exec(ctx, `UPDATE tax_assessments SET cp_id = $1 WHERE id = $2`, cp.ID, t.ID); err != nil {
+			return nil, err
+		}
+		t.CpID = &cp.ID
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 	return t, nil
 }
@@ -1290,8 +1338,10 @@ func (r *FinancialRepositoryPG) GetFiscalCredits(ctx context.Context, competenci
 		        COALESCE(SUM(CASE WHEN fi.gera_credito_ipi THEN fi.valor_ipi ELSE 0 END),0),
 		        COALESCE(SUM(CASE WHEN fi.gera_credito_pis THEN fi.valor_pis ELSE 0 END),0),
 		        COALESCE(SUM(CASE WHEN fi.gera_credito_cofins THEN fi.valor_cofins ELSE 0 END),0),
-		        COALESCE(SUM(CASE WHEN fi.gera_credito_ibscbs THEN fi.valor_ibs ELSE 0 END),0),
-		        COALESCE(SUM(CASE WHEN fi.gera_credito_ibscbs THEN fi.valor_cbs ELSE 0 END),0)
+		        -- Só nota emitida de 2027 em diante dá crédito: o destaque de 2026 é
+		        -- informativo, mesmo escriturado em 2027 (QA-083).
+		        COALESCE(SUM(CASE WHEN fi.gera_credito_ibscbs AND fe.data_emissao >= DATE '2027-01-01' THEN fi.valor_ibs ELSE 0 END),0),
+		        COALESCE(SUM(CASE WHEN fi.gera_credito_ibscbs AND fe.data_emissao >= DATE '2027-01-01' THEN fi.valor_cbs ELSE 0 END),0)
 		   FROM fiscal_entry_items fi
 		   JOIN fiscal_entries fe ON fe.id = fi.fiscal_entry_id
 		  WHERE fe.enterprise_id = $2 AND fe.is_active AND fe.status IN ('APPROVED','WRITTEN_OFF')
@@ -1564,41 +1614,6 @@ func (r *FinancialRepositoryPG) GetImpostosEntradas(ctx context.Context, startDa
 	return scanToMaps(rows, []string{"numero_nf", "data", "fornecedor", "cfop", "base_icms", "valor_icms", "base_ipi", "valor_ipi", "valor_pis", "valor_cofins"})
 }
 
-func (r *FinancialRepositoryPG) GetDRE(ctx context.Context, startDate, endDate time.Time) (map[string]interface{}, error) {
-	empresa, err := tenant.ID(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var receitaBruta, impostosVendas decimal.Decimal
-	if err := r.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(valor_produtos),0), COALESCE(SUM(valor_icms + valor_ipi + valor_pis + valor_cofins),0)
-		 FROM fiscal_exits WHERE data_emissao BETWEEN $1 AND $2 AND status = 'AUTHORIZED' AND enterprise_id = $3`,
-		startDate, endDate, empresa).Scan(&receitaBruta, &impostosVendas); err != nil {
-		return nil, fmt.Errorf("DRE receita: %w", err)
-	}
-
-	var despesas decimal.Decimal
-	if err := r.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(valor_bruto - COALESCE(valor_pago,0)),0)
-		 FROM contas_pagar WHERE data_vencimento BETWEEN $1 AND $2 AND status IN ('PAGO','CANCELADO') AND enterprise_id = $3`,
-		startDate, endDate, empresa).Scan(&despesas); err != nil {
-		return nil, fmt.Errorf("DRE despesas: %w", err)
-	}
-
-	receitaLiquida := receitaBruta.Sub(impostosVendas)
-	resultado := receitaLiquida.Sub(despesas)
-
-	return map[string]interface{}{
-		"receita_bruta":     receitaBruta.InexactFloat64(),
-		"impostos_vendas":   impostosVendas.InexactFloat64(),
-		"receita_liquida":   receitaLiquida.InexactFloat64(),
-		"despesas":          despesas.InexactFloat64(),
-		"resultado_liquido": resultado.InexactFloat64(),
-		"periodo_inicio":    startDate.Format("2006-01-02"),
-		"periodo_fim":       endDate.Format("2006-01-02"),
-	}, nil
-}
-
 func (r *FinancialRepositoryPG) GetAgingReceberDetalhado(ctx context.Context) ([]map[string]interface{}, error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
@@ -1606,6 +1621,7 @@ func (r *FinancialRepositoryPG) GetAgingReceberDetalhado(ctx context.Context) ([
 	}
 	rows, err := r.pool.Query(ctx,
 		`SELECT id, numero_documento, cliente_id, data_vencimento, valor_bruto,
+		        valor_bruto - COALESCE(valor_recebido, 0) - COALESCE(desconto, 0) AS saldo,
 		 CASE
 		     WHEN data_vencimento >= CURRENT_DATE THEN 'A vencer'
 		     WHEN data_vencimento >= CURRENT_DATE - 30 THEN '1-30 dias'
@@ -1615,13 +1631,13 @@ func (r *FinancialRepositoryPG) GetAgingReceberDetalhado(ctx context.Context) ([
 		     ELSE '+180 dias'
 		 END AS faixa
 		 FROM contas_receber
-		 WHERE status IN ('PENDENTE','VENCIDO') AND is_active = true AND enterprise_id = $1
+		 WHERE status IN ('PENDENTE','APROVADO','VENCIDO') AND is_active = true AND enterprise_id = $1
 		 ORDER BY data_vencimento`, empresa)
 	if err != nil {
 		return nil, fmt.Errorf("aging receber: %w", err)
 	}
 	defer rows.Close()
-	return scanToMaps(rows, []string{"id", "numero_documento", "cliente_id", "data_vencimento", "valor_bruto", "faixa"})
+	return scanToMaps(rows, []string{"id", "numero_documento", "cliente_id", "data_vencimento", "valor_bruto", "saldo", "faixa"})
 }
 
 func (r *FinancialRepositoryPG) GetAgingPagarDetalhado(ctx context.Context) ([]map[string]interface{}, error) {
@@ -1631,6 +1647,7 @@ func (r *FinancialRepositoryPG) GetAgingPagarDetalhado(ctx context.Context) ([]m
 	}
 	rows, err := r.pool.Query(ctx,
 		`SELECT id, numero_documento, fornecedor_id, data_vencimento, valor_bruto,
+		        valor_bruto - COALESCE(valor_pago, 0) - COALESCE(desconto, 0) - COALESCE(valor_adiantamento_abatido, 0) AS saldo,
 		 CASE
 		     WHEN data_vencimento >= CURRENT_DATE THEN 'A vencer'
 		     WHEN data_vencimento >= CURRENT_DATE - 30 THEN '1-30 dias'
@@ -1646,10 +1663,12 @@ func (r *FinancialRepositoryPG) GetAgingPagarDetalhado(ctx context.Context) ([]m
 		return nil, fmt.Errorf("aging pagar: %w", err)
 	}
 	defer rows.Close()
-	return scanToMaps(rows, []string{"id", "numero_documento", "fornecedor_id", "data_vencimento", "valor_bruto", "faixa"})
+	return scanToMaps(rows, []string{"id", "numero_documento", "fornecedor_id", "data_vencimento", "valor_bruto", "saldo", "faixa"})
 }
 
-func (r *FinancialRepositoryPG) GetExtratoPorFornecedor(ctx context.Context, fornecedorID int64) ([]map[string]interface{}, error) {
+// Extratos R11/R12: o período (emissão) que a tela mostra e imprime; antes
+// vinha o histórico inteiro com o rótulo do período (QA-088).
+func (r *FinancialRepositoryPG) GetExtratoPorFornecedor(ctx context.Context, fornecedorID int64, inicio, fim time.Time) ([]map[string]interface{}, error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
 		return nil, err
@@ -1657,7 +1676,8 @@ func (r *FinancialRepositoryPG) GetExtratoPorFornecedor(ctx context.Context, for
 	rows, err := r.pool.Query(ctx,
 		`SELECT numero_documento, data_emissao, data_vencimento, data_pagamento,
 		        valor_bruto, desconto, juros, multa, COALESCE(valor_pago,0) as valor_pago, status
-		 FROM contas_pagar WHERE fornecedor_id = $1 AND is_active = true AND enterprise_id = $2 ORDER BY data_emissao`, fornecedorID, empresa)
+		 FROM contas_pagar WHERE fornecedor_id = $1 AND is_active = true AND enterprise_id = $2
+		  AND data_emissao BETWEEN $3 AND $4 ORDER BY data_emissao`, fornecedorID, empresa, inicio, fim)
 	if err != nil {
 		return nil, fmt.Errorf("extrato fornecedor: %w", err)
 	}
@@ -1665,7 +1685,7 @@ func (r *FinancialRepositoryPG) GetExtratoPorFornecedor(ctx context.Context, for
 	return scanToMaps(rows, []string{"numero_documento", "data_emissao", "data_vencimento", "data_pagamento", "valor_bruto", "desconto", "juros", "multa", "valor_pago", "status"})
 }
 
-func (r *FinancialRepositoryPG) GetExtratoPorCliente(ctx context.Context, clienteID int64) ([]map[string]interface{}, error) {
+func (r *FinancialRepositoryPG) GetExtratoPorCliente(ctx context.Context, clienteID int64, inicio, fim time.Time) ([]map[string]interface{}, error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
 		return nil, err
@@ -1673,7 +1693,8 @@ func (r *FinancialRepositoryPG) GetExtratoPorCliente(ctx context.Context, client
 	rows, err := r.pool.Query(ctx,
 		`SELECT numero_documento, data_emissao, data_vencimento, data_recebimento,
 		        valor_bruto, desconto, juros, multa, COALESCE(valor_recebido,0) as valor_recebido, status
-		 FROM contas_receber WHERE cliente_id = $1 AND is_active = true AND enterprise_id = $2 ORDER BY data_emissao`, clienteID, empresa)
+		 FROM contas_receber WHERE cliente_id = $1 AND is_active = true AND enterprise_id = $2
+		  AND data_emissao BETWEEN $3 AND $4 ORDER BY data_emissao`, clienteID, empresa, inicio, fim)
 	if err != nil {
 		return nil, fmt.Errorf("extrato cliente: %w", err)
 	}
@@ -1717,6 +1738,11 @@ type ladoBaixa struct {
 	statusAbertos                                                          []string
 	copiaSaldo                                                             string // colunas copiadas para o título do saldo
 	temRateio                                                              bool
+	// aprovacao: a expressão da aprovação do título ('' onde não há aprovação).
+	aprovacao string
+	// abatido: adiantamento abatido em coluna própria (no receber ele já está
+	// no valor recebido).
+	abatido string
 }
 
 var (
@@ -1727,12 +1753,16 @@ var (
 		             parcela_numero, parcela_total, forma_pagamento, plano_contas_id, centro_custo_id, observacao, retencao_tipo,
 		             status_aprovacao, criado_por, enterprise_id`,
 		temRateio: true,
+		aprovacao: "COALESCE(status_aprovacao, '')",
+		abatido:   "COALESCE(valor_adiantamento_abatido, 0)",
 	}
 	ladoReceber = ladoBaixa{
 		tabela: "contas_receber", colunaPago: "valor_recebido", colunaData: "data_recebimento", statusQuitado: "RECEBIDO",
 		colunaFluxo: "contas_receber_id", sinalSaldo: "+", statusAbertos: []string{"PENDENTE", "APROVADO", "VENCIDO"},
 		copiaSaldo: `cliente_id, fiscal_exit_id, sales_order_id, data_emissao, data_vencimento, parcela_numero, parcela_total,
 		             forma_pagamento, plano_contas_id, centro_custo_id, condicao_pagamento_id, criado_por, enterprise_id`,
+		aprovacao: "''",
+		abatido:   "0",
 	}
 )
 
@@ -1742,7 +1772,7 @@ var (
 // proporcional — antes o INSERT não levava a empresa e a baixa parcial falhava),
 // lança o fluxo de caixa, movimenta o saldo bancário e, se configurado, grava
 // a contabilização na mesma transação.
-func (r *FinancialRepositoryPG) baixarAtomico(ctx context.Context, lado ladoBaixa, id int64, params repository.BaixaParams, fc entity.FluxoCaixa, valorOriginal decimal.Decimal, contaBancariaID int64, lote *contabilizacao.Lote) error {
+func (r *FinancialRepositoryPG) baixarAtomico(ctx context.Context, lado ladoBaixa, id int64, params repository.BaixaParams, fc entity.FluxoCaixa, _ decimal.Decimal, contaBancariaID int64, lote *contabilizacao.Lote) error {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
 		return err
@@ -1753,9 +1783,10 @@ func (r *FinancialRepositoryPG) baixarAtomico(ctx context.Context, lado ladoBaix
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var status string
-	var bruto decimal.Decimal
-	err = tx.QueryRow(ctx, `SELECT status, valor_bruto FROM `+lado.tabela+` WHERE id=$1 AND enterprise_id=$2 FOR UPDATE`, id, empresa).Scan(&status, &bruto)
+	var status, aprovacao string
+	var bruto, pagoAntes, descontoAntes, abatido decimal.Decimal
+	err = tx.QueryRow(ctx, `SELECT status, valor_bruto, `+lado.aprovacao+`, COALESCE(`+lado.colunaPago+`,0), COALESCE(desconto,0), `+lado.abatido+`
+		  FROM `+lado.tabela+` WHERE id=$1 AND enterprise_id=$2 FOR UPDATE`, id, empresa).Scan(&status, &bruto, &aprovacao, &pagoAntes, &descontoAntes, &abatido)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errorsuc.NewNotFoundError(fmt.Sprintf("título %d não encontrado", id))
 	}
@@ -1771,11 +1802,22 @@ func (r *FinancialRepositoryPG) baixarAtomico(ctx context.Context, lado ladoBaix
 	if !aberto {
 		return errorsuc.NewConflictError(fmt.Sprintf("o título %d já está %s", id, status))
 	}
+	// Título rejeitado pelo aprovador não se paga (QA-065): conferido com ele travado.
+	if aprovacao == "REJEITADO" {
+		return errorsuc.NewValidationError(fmt.Sprintf("o título %d foi rejeitado na aprovação e não pode ser pago", id))
+	}
 
 	principal := params.ValorPago.Round(2)
 	desconto := params.Desconto.Round(2)
 	quitado := principal.Add(desconto)
-	saldo := valorOriginal.Sub(quitado).Round(2)
+	// QA-073: o saldo em aberto é relido com o título travado — o que o caso de
+	// uso leu antes pode ter mudado (adiantamento aplicado no meio do caminho).
+	emAberto := bruto.Sub(pagoAntes).Sub(descontoAntes).Sub(abatido).Round(2)
+	if quitado.GreaterThan(emAberto.Add(decimal.New(5, -3))) {
+		return errorsuc.NewConflictError(fmt.Sprintf("o valor (%s) passa do saldo do título %d (%s): ele mudou enquanto a baixa era feita; atualize a tela",
+			quitado.StringFixed(2), id, emAberto.StringFixed(2)))
+	}
+	saldo := emAberto.Sub(quitado).Round(2)
 	parcial := saldo.IsPositive()
 
 	if parcial {
@@ -1801,7 +1843,7 @@ func (r *FinancialRepositoryPG) baixarAtomico(ctx context.Context, lado ladoBaix
 		`UPDATE `+lado.tabela+` SET status=$1, `+lado.colunaData+`=$2, `+lado.colunaPago+`=$3, juros=$4, multa=$5,
 		     desconto=COALESCE(desconto,0)+$6, valor_bruto=$7, conta_bancaria_id=$8, baixado_por=$9, updated_at=NOW()
 		  WHERE id=$10 AND enterprise_id=$11`,
-		lado.statusQuitado, params.DataPagamento, principal, params.Juros, params.Multa, desconto, novoBruto,
+		lado.statusQuitado, params.DataPagamento, pagoAntes.Add(principal), params.Juros, params.Multa, desconto, novoBruto,
 		params.ContaBancariaID, params.BaixadoPor, id, empresa); err != nil {
 		return fmt.Errorf("baixando o título: %w", err)
 	}
@@ -2228,6 +2270,42 @@ func (r *FinancialRepositoryPG) RecebiveisDoPedidoDeVenda(ctx context.Context, p
 // boleto (sem os zeros à esquerda) na conta do arquivo de retorno — título de
 // OUTRA conta não entra (o mesmo número pode existir em dois bancos) — e diz se
 // ele ainda está em aberto. Título sem conta definida vale para qualquer conta.
+// RegistrarNossoNumero grava, na geração da remessa de cobrança, o nosso
+// número e a conta de cada título — é por eles que o retorno do banco acha o
+// título (QA-076: a remessa não gravava nada e o retorno dava "não encontrado").
+// Tudo ou nada: título de outra empresa, quitado ou cancelado recusa a remessa.
+func (r *FinancialRepositoryPG) RegistrarNossoNumero(ctx context.Context, conta int64, titulos map[int64]string) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var daEmpresa bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM contas_bancarias WHERE id=$1 AND enterprise_id=$2)`, conta, empresa).Scan(&daEmpresa); err != nil {
+		return err
+	}
+	if !daEmpresa {
+		return errorsuc.NewNotFoundError(fmt.Sprintf("conta bancária %d não encontrada", conta))
+	}
+	for id, nosso := range titulos {
+		tag, err := tx.Exec(ctx,
+			`UPDATE contas_receber SET nosso_numero = $1, conta_bancaria_id = $2, updated_at = NOW()
+			  WHERE id = $3 AND enterprise_id = $4 AND is_active AND status IN ('PENDENTE','APROVADO','VENCIDO')`,
+			nosso, conta, id, empresa)
+		if err != nil {
+			return fmt.Errorf("gravando o nosso número do título %d: %w", id, err)
+		}
+		if tag.RowsAffected() == 0 {
+			return errorsuc.NewConflictError(fmt.Sprintf("o título %d não está mais em aberto nesta empresa: atualize a tela", id))
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 func (r *FinancialRepositoryPG) ContaReceberPorNossoNumero(ctx context.Context, nossoNumero string, conta int64) (int64, bool, decimal.Decimal, error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {

@@ -384,9 +384,7 @@ func financiamentoResponse(f *entity.Financiamento, comParcelas bool) *response.
 		}
 	}
 	// Todas pagas: o contrato está quitado, mesmo que ninguém o tenha encerrado.
-	if f.Status == entity.FinanciamentoAtivo && len(f.Parcelas) > 0 && r.ParcelasEmAberto == 0 && r.ParcelasPagas > 0 {
-		r.Status = string(entity.FinanciamentoQuitado)
-	}
+	r.Status = string(f.StatusEfetivo())
 	if comParcelas {
 		r.Parcelas = parcelasResponse(f.Parcelas)
 	}

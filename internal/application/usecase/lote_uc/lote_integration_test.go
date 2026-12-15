@@ -163,6 +163,23 @@ func TestLoteDeInspecaoDoRecebimentoADecisao(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Inspetor: funcionário da empresa do lote; o da B é recusado.
+	var inspetora, daOutra int64
+	if err := pool.QueryRow(ctx, `INSERT INTO employees(code,name,created_by,enterprise_id) VALUES($1,'INSPETORA',$2,$3) RETURNING id`, testutil.UniqueCode(), actor, a.ID).Scan(&inspetora); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO employees(code,name,created_by,enterprise_id) VALUES($1,'DA OUTRA',$2,$3) RETURNING id`, testutil.UniqueCode(), actor, b.ID).Scan(&daOutra); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uc.DefinirInspetor(ctx, id, &daOutra); err == nil {
+		t.Fatal("inspetor da empresa B aceito")
+	}
+	if li, err := uc.DefinirInspetor(ctx, id, &inspetora); err != nil || li.InspectorName == nil || *li.InspectorName != "INSPETORA" {
+		t.Fatalf("inspetor: %+v %v", li, err)
+	}
+	if _, err := uc.DefinirInspetor(b.Ctx, id, nil); err == nil {
+		t.Fatal("a empresa B trocou o inspetor do lote da A")
+	}
 	if l.Avaliacao.NaoConformes != 3 || l.Avaliacao.AceitoPelaAmostragem || !l.Avaliacao.Completa {
 		t.Fatalf("avaliação: %+v", l.Avaliacao)
 	}
@@ -175,6 +192,9 @@ func TestLoteDeInspecaoDoRecebimentoADecisao(t *testing.T) {
 		Tratamento: sp("selecionar"), Motivo: sp("triagem 100% do diâmetro")})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := uc.DefinirInspetor(ctx, id, nil); err == nil {
+		t.Fatal("lote decidido não troca de inspetor")
 	}
 	if l.Status != dom.Decidido || l.Decisao.Tipo != dom.DecisaoParcial || !saldo(insp).IsZero() || !saldo(alm).Equal(dd("950")) || !saldo(rej).Equal(dd("50")) {
 		t.Fatalf("decisão parcial: %+v | insp %s alm %s rej %s", l.Decisao, saldo(insp), saldo(alm), saldo(rej))

@@ -423,3 +423,26 @@ func taxaImplicita(p, pmt decimal.Decimal, n int) decimal.Decimal {
 	}
 	return decimal.NewFromFloat((lo + hi) / 2 * 100).Round(casasDaTaxa)
 }
+
+// StatusEfetivo: ativo com todas as parcelas pagas (ou canceladas, e ao menos
+// uma paga) já é quitado. A situação da parcela é a da cadeia de títulos dela
+// — o residual "/P" da baixa parcial em aberto mantém a parcela em aberto.
+func (f *Financiamento) StatusEfetivo() FinanciamentoStatus {
+	if f.Status != FinanciamentoAtivo || len(f.Parcelas) == 0 {
+		return f.Status
+	}
+	pagas := 0
+	for _, p := range f.Parcelas {
+		switch {
+		case p.StatusTitulo != nil && *p.StatusTitulo == string(ContaPagarStatusPago):
+			pagas++
+		case p.StatusTitulo != nil && *p.StatusTitulo == string(ContaPagarStatusCancelado):
+		default:
+			return f.Status
+		}
+	}
+	if pagas == 0 {
+		return f.Status
+	}
+	return FinanciamentoQuitado
+}

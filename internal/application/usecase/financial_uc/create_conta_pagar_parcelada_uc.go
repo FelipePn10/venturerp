@@ -75,8 +75,10 @@ func (uc *CreateContaPagarParceladaUseCase) Execute(ctx context.Context, dto req
 		return nil, err
 	}
 	criador := CreateContaPagarUseCase{Repo: uc.Repo, Auth: uc.Auth}
-	if err := criador.conferirPlanosDaEmpresa(ctx, titulos[0]); err != nil {
-		return nil, err
+	for _, titulo := range titulos { // cada parcela leva o seu rateio (QA-085)
+		if err := criador.conferirPlanosDaEmpresa(ctx, titulo); err != nil {
+			return nil, err
+		}
 	}
 	return uc.Repo.CreateContasPagar(ctx, titulos)
 }

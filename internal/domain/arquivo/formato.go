@@ -77,7 +77,10 @@ var permitidos = map[string]tipoPermitido{
 	".ods":    {Office, "application/vnd.oasis.opendocument.spreadsheet", zip},
 	".txt":    {Texto, "text/plain; charset=utf-8", textoPuro},
 	".csv":    {Texto, "text/csv; charset=utf-8", textoPuro},
-	".zip":    {Compacto, "application/zip", zip},
+	// Remessa e retorno CNAB do banco (texto em linhas de 240/400 posições).
+	".rem": {Texto, "text/plain; charset=iso-8859-1", textoLatin1},
+	".ret": {Texto, "text/plain; charset=iso-8859-1", textoLatin1},
+	".zip": {Compacto, "application/zip", zip},
 }
 
 // ExtensoesPermitidas, para o seletor de arquivo da tela.
@@ -163,6 +166,9 @@ func ole(c []byte, _ int64) bool {
 
 // textoPuro: UTF-8 válido (o corte do cabeçalho pode partir uma runa no fim) e
 // sem byte nulo.
+// textoLatin1: arquivo de banco em ISO-8859-1 (qualquer byte vale, menos o nulo).
+func textoLatin1(c []byte, _ int64) bool { return len(c) > 0 && bytes.IndexByte(c, 0) < 0 }
+
 func textoPuro(c []byte, _ int64) bool {
 	if bytes.IndexByte(c, 0) >= 0 {
 		return false

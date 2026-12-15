@@ -292,6 +292,14 @@ func (uc *UseCase) GravarResultados(ctx context.Context, id int64, dtos []Result
 	return uc.Obter(ctx, id)
 }
 
+// DefinirInspetor troca o inspetor do lote aberto (nil tira).
+func (uc *UseCase) DefinirInspetor(ctx context.Context, id int64, employeeID *int64) (*LoteResponse, error) {
+	if err := uc.Repo.DefinirInspetor(ctx, id, employeeID); err != nil {
+		return nil, err
+	}
+	return uc.Obter(ctx, id)
+}
+
 // ─── decisão ──────────────────────────────────────────────────────────────────
 
 func (uc *UseCase) Decidir(ctx context.Context, id int64, dto DecisaoDTO) (*LoteResponse, error) {

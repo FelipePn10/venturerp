@@ -6,6 +6,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
+	"github.com/FelipePn10/panossoerp/internal/domain/employee/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/employee/repository"
 )
 
@@ -34,7 +35,11 @@ func (uc *ListEmployeesByRoleUseCase) Execute(ctx context.Context, role string) 
 	if !uc.Auth.CanCreateEmployee(ctx) {
 		return nil, errorsuc.ErrUnauthorized
 	}
-	list, err := uc.Repo.ListByRole(ctx, role)
+	canonical, err := entity.CanonicalRole(role)
+	if err != nil {
+		return nil, err
+	}
+	list, err := uc.Repo.ListByRole(ctx, canonical)
 	if err != nil {
 		return nil, err
 	}

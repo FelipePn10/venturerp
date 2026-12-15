@@ -139,15 +139,18 @@ func (r *repositoryEnterpriseSQLC) Identificacao(ctx context.Context) (*entity.D
 	var d entity.DadosFiscais
 	err = r.pool.QueryRow(ctx, `SELECT cnpj_empresa, razao_social, COALESCE(trade_name,''), COALESCE(ie_empresa,''), regime_tributario, uf_empresa,
 			COALESCE(municipio,''), COALESCE(codigo_municipio,''), COALESCE(cep,''), COALESCE(logradouro,''), COALESCE(numero,''),
-			COALESCE(complemento,''), COALESCE(bairro,''), COALESCE(telefone,''), COALESCE(email,''), inscricao_municipal
+			COALESCE(complemento,''), COALESCE(bairro,''), COALESCE(telefone,''), COALESCE(email,''), inscricao_municipal,
+			erp_empresa_tem_movimento_fiscal(enterprise_id)
 		  FROM fiscal_configs WHERE enterprise_id = $1`, empresa).Scan(&d.CNPJ, &d.RazaoSocial, &d.NomeFantasia, &d.IE, &d.RegimeTributario, &d.UF,
-		&d.Municipio, &d.CodigoMunicipio, &d.CEP, &d.Logradouro, &d.Numero, &d.Complemento, &d.Bairro, &d.Telefone, &d.Email, &d.InscricaoMunicipal)
+		&d.Municipio, &d.CodigoMunicipio, &d.CEP, &d.Logradouro, &d.Numero, &d.Complemento, &d.Bairro, &d.Telefone, &d.Email, &d.InscricaoMunicipal,
+		&d.RegimeTravado)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lendo a identificação da empresa: %w", err)
 	}
+	d.RegimeTributario = entity.CodigoDoRegime(d.RegimeTributario)
 	return &d, nil
 }
 

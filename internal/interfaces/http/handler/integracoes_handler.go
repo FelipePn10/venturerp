@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -16,6 +17,12 @@ type IntegracoesHandler struct {
 	Treino                         bool
 	WebhookToken                   string
 	Cobranca                       ports.CobrancaBancaria
+	// BancoDaEmpresa: a conta de cobrança é desta empresa (nil = de todas).
+	BancoDaEmpresa func(context.Context) bool
+}
+
+func (h *IntegracoesHandler) bancoAqui(r *http.Request) bool {
+	return h.Banco && (h.BancoDaEmpresa == nil || h.BancoDaEmpresa(r.Context()))
 }
 
 // Status: GET /api/integracoes/status.
@@ -27,7 +34,7 @@ func (h *IntegracoesHandler) Status(w http.ResponseWriter, r *http.Request) {
 		Portal           bool `json:"portal"`
 		BankWebhookReady bool `json:"bank_webhook_ready"`
 		Training         bool `json:"training"`
-	}{h.Banco, h.WhatsApp, h.Frete, h.Portal, h.Banco && h.WebhookToken != "", h.Treino})
+	}{h.bancoAqui(r), h.WhatsApp, h.Frete, h.Portal, h.bancoAqui(r) && h.WebhookToken != "", h.Treino})
 }
 
 // RegistrarWebhookInter: POST /api/integracoes/inter/webhook-registrar {base_url}
@@ -37,6 +44,10 @@ func (h *IntegracoesHandler) RegistrarWebhookInter(w http.ResponseWriter, r *htt
 		BaseURL string `json:"base_url"`
 	}
 	if !security.DecodeBody(w, r, &dto) {
+		return
+	}
+	if !h.bancoAqui(r) {
+		jsonError(w, http.StatusUnprocessableEntity, "a integração com o Banco Inter não está ligada para esta empresa")
 		return
 	}
 	if h.WebhookToken == "" {

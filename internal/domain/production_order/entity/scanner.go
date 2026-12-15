@@ -1,6 +1,7 @@
 package entity
 
 import (
+	employeeentity "github.com/FelipePn10/panossoerp/internal/domain/employee/entity"
 	"time"
 
 	"github.com/google/uuid"
@@ -36,6 +37,9 @@ type ScanCommand struct {
 	GoodQuantity, ScrapQuantity, Hours decimal.Decimal
 	ScrapReason                        *string
 	CompleteOperation                  bool
+	// Labor: as horas por pessoa do apontamento; Hours zero = as horas que a
+	// leitura gravar na etapa (informadas ou do cronômetro).
+	Labor []employeeentity.LaborEntry
 }
 
 type ScanResult struct {
@@ -47,6 +51,8 @@ type ScanResult struct {
 	Status            string  `json:"status"`
 	OperationStatus   *string `json:"operation_status,omitempty"`
 	Replayed          bool    `json:"replayed"`
+	// Warnings: avisos de habilitação da equipe (política "avisar").
+	Warnings []string `json:"warnings,omitempty"`
 	// Baixas: o material que a leitura baixou do estoque (baixa automática),
 	// para o operador ver na hora.
 	Baixas []BaixaDaLeitura `json:"auto_issues,omitempty"`

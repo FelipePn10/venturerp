@@ -111,9 +111,6 @@ func TestIntegration_RelatoriosIsolamPorEmpresa(t *testing.T) {
 			t.Fatalf("%s: %v", nome, err)
 		}
 	}
-	if _, err := repo.GetDRE(minha, inicio, fim); err != nil {
-		t.Fatalf("DRE: %v", err)
-	}
 	if _, err := repo.GetDREComCMV(minha, inicio, fim); err != nil {
 		t.Fatalf("DRE com CMV: %v", err)
 	}

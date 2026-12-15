@@ -2,6 +2,7 @@ package technical_assistance_uc
 
 import (
 	"context"
+	"errors"
 	"github.com/shopspring/decimal"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ type fakeTARepo struct {
 	notes    []*entity.ReturnNote
 	tenantID int64
 	links    []*entity.OrderLink
+	// falhaVinculo: AddOrderLink falha (QA-045).
+	falhaVinculo bool
 }
 
 func (f *fakeTARepo) NextCallNumber(context.Context, int64) (int64, error) { return 1, nil }
@@ -111,6 +114,9 @@ func (f *fakeTARepo) ListReturnNotes(context.Context, int64, int64) ([]*entity.R
 	return f.notes, nil
 }
 func (f *fakeTARepo) AddOrderLink(_ context.Context, _ int64, l *entity.OrderLink) (*entity.OrderLink, error) {
+	if f.falhaVinculo {
+		return nil, errors.New("vínculo recusado")
+	}
 	f.links = append(f.links, l)
 	return l, nil
 }

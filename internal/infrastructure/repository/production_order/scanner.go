@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
+	employeeentity "github.com/FelipePn10/panossoerp/internal/domain/employee/entity"
+	employeerepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/employee"
 	"log/slog"
 	"strings"
 	"time"
@@ -40,6 +42,18 @@ func (r *ProductionOrderRepositoryPGX) CreateScanToken(ctx context.Context, toke
 func (r *ProductionOrderRepositoryPGX) RevokeScanToken(ctx context.Context, enterpriseID int64, hash []byte, at time.Time) error {
 	_, err := r.pool.Exec(ctx, `UPDATE production_scan_tokens SET active=FALSE,revoked_at=$3 WHERE enterprise_id=$1 AND token_hash=$2`, enterpriseID, hash, at)
 	return err
+}
+
+func (r *ProductionOrderRepositoryPGX) ScanTarget(ctx context.Context, enterpriseID int64, tokenHash []byte) (int64, *int64, error) {
+	var ordem int64
+	var etapa *int64
+	err := r.pool.QueryRow(ctx, `SELECT production_order_id, operation_id FROM production_scan_tokens
+		WHERE enterprise_id = $1 AND token_hash = $2 AND active AND valid_from <= NOW() AND (valid_until IS NULL OR valid_until >= NOW())`,
+		enterpriseID, tokenHash).Scan(&ordem, &etapa)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil, errorsuc.NewValidationError("código de barras inválido, vencido ou revogado")
+	}
+	return ordem, etapa, err
 }
 
 func (r *ProductionOrderRepositoryPGX) ExecuteScan(ctx context.Context, command entity.ScanCommand) (result *entity.ScanResult, retErr error) {
@@ -167,6 +181,7 @@ func (r *ProductionOrderRepositoryPGX) ExecuteScan(ctx context.Context, command 
 		}
 
 		var apontamento int64
+		var horasAntes, horasDepois decimal.Decimal
 		err = tx.QueryRow(ctx, `INSERT INTO production_appointments(production_order_id,operation_id,employee_id,machine_id,appointment_date,produced_qty,scrapped_qty,scrap_reason,created_by) VALUES($1,$2,$3,$8,CURRENT_DATE,$4::numeric,$5::numeric,$6,$7) RETURNING id`, orderID, operationID, command.EmployeeID, command.GoodQuantity.String(), command.ScrapQuantity.String(), command.ScrapReason, command.UserID, command.MachineID).Scan(&apontamento)
 		if err != nil {
 			return nil, err
@@ -225,20 +240,42 @@ func (r *ProductionOrderRepositoryPGX) ExecuteScan(ctx context.Context, command 
 					return nil, errorsuc.NewValidationError("a etapa está em andamento há " + entity.HorasPorExtenso(corridas) + " — parece que ficou aberta: informe as horas trabalhadas na leitura ou conclua pela tela")
 				}
 			}
+			if err := tx.QueryRow(ctx, `SELECT actual_hours FROM production_order_operations WHERE id = $1 AND enterprise_id = $2`, *operationID, command.EnterpriseID).Scan(&horasAntes); err != nil {
+				return nil, err
+			}
 			// Concluir pela leitura sem informar horas grava o tempo corrido desde
 			// a última entrada em andamento (o cronômetro da etapa, como na tela).
 			// No SET, "status" ainda é o valor de antes da leitura.
-			_, err = tx.Exec(ctx, `UPDATE production_order_operations SET status=$3::text,started_at=COALESCE(started_at,NOW()),completed_at=CASE WHEN $3::text='DONE' THEN NOW() ELSE completed_at END,
+			err = tx.QueryRow(ctx, `UPDATE production_order_operations SET status=$3::text,started_at=COALESCE(started_at,NOW()),completed_at=CASE WHEN $3::text='DONE' THEN NOW() ELSE completed_at END,
 				actual_hours=COALESCE(actual_hours,0)+CASE WHEN $4::numeric = 0 AND $3::text = 'DONE' AND status = 'IN_PROGRESS'
 					THEN GREATEST(0, round((EXTRACT(EPOCH FROM (clock_timestamp() - COALESCE(
 						(SELECT max(e.occurred_at) FROM production_operation_execution_events e WHERE e.operation_id = production_order_operations.id AND e.enterprise_id = production_order_operations.enterprise_id AND e.new_status = 'IN_PROGRESS'),
 						started_at, clock_timestamp()))) / 3600)::numeric, 4))
 					ELSE $4::numeric END,
-				updated_at=NOW() WHERE id=$1 AND enterprise_id=$2`, *operationID, command.EnterpriseID, dbStatus, command.Hours.String())
+				updated_at=NOW() WHERE id=$1 AND enterprise_id=$2 RETURNING actual_hours`, *operationID, command.EnterpriseID, dbStatus, command.Hours.String()).Scan(&horasDepois)
 			if err != nil {
 				return nil, err
 			}
 			operationStatus = &publicStatus
+		}
+		// Horas por pessoa: quem não informou horas recebe as que a leitura
+		// gravou na etapa (informadas ou do cronômetro).
+		if len(command.Labor) > 0 {
+			gravadas := command.Hours
+			if gravadas.IsZero() {
+				gravadas = horasDepois.Sub(horasAntes)
+			}
+			entradas := make([]employeeentity.LaborEntry, 0, len(command.Labor))
+			for _, l := range command.Labor {
+				l.ProductionOrderID, l.OrderOperationID, l.AppointmentID = orderID, operationID, &apontamento
+				if l.Hours.IsZero() {
+					l.Hours = gravadas
+				}
+				entradas = append(entradas, l)
+			}
+			if err := employeerepo.NewShopFloor(tx).RecordLabor(ctx, entradas); err != nil {
+				return nil, err
+			}
 		}
 		status = "EM_ANDAMENTO"
 	case entity.ScanComplete:

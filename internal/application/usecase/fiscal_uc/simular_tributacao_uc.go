@@ -58,6 +58,9 @@ type SimularTributacaoDTO struct {
 	// IBS/CBS somado ao total.
 	DataFatoGerador *string                    `json:"data_fato_gerador,omitempty"`
 	Itens           []SimularTributacaoItemDTO `json:"itens"`
+
+	// semIBSCBSEmbutido: preços já sem o IBS/CBS embutido (2ª passada interna).
+	semIBSCBSEmbutido []decimal.Decimal
 }
 
 type SimularTributacaoItemDTO struct {
@@ -224,7 +227,7 @@ func (uc *SimularTributacaoUseCase) Execute(ctx context.Context, dto SimularTrib
 	if dto.FinalidadeCompra != nil {
 		op.Finalidade = *dto.FinalidadeCompra
 	}
-	op.DataFatoGerador = time.Now()
+	op.DataFatoGerador = time.Now().In(fusoDaNota) // a virada para 2027 é na hora de Brasília (QA-084)
 	if dto.DataFatoGerador != nil && strings.TrimSpace(*dto.DataFatoGerador) != "" {
 		d, msg := datetime.Obrigatoria("data do faturamento", *dto.DataFatoGerador)
 		if msg != "" {
@@ -355,23 +358,38 @@ func (uc *SimularTributacaoUseCase) Execute(ctx context.Context, dto SimularTrib
 	}
 	out.CobrancaIBSCBS = string(est.Cobranca)
 	var base decimal.Decimal
+	if est.Embutida() && dto.semIBSCBSEmbutido == nil {
+		// QA-082: como a nota, tira o IBS/CBS do preço e recalcula TUDO (ICMS,
+		// IBS, CBS) sobre o valor reduzido; a tela mostra o preço combinado e,
+		// ao lado, o valor do produto que vai na nota.
+		precos := make([]decimal.Decimal, len(est.Grupos))
+		segunda := dto
+		segunda.Itens = append([]SimularTributacaoItemDTO(nil), dto.Itens...)
+		for i, g := range est.Grupos {
+			b := estLinhas[i].Base
+			precos[i] = decimal.NewFromFloat(linhas[i].ValorProdutos)
+			vProd := reforma.ValorSemTributoEmbutido(precos[i], b.Frete.Add(b.Seguro).Add(b.Outras).Sub(b.Desconto), g.IBS.Add(g.CBS.Valor)).Round(2)
+			if q := segunda.Itens[i].Quantidade; q.IsPositive() {
+				segunda.Itens[i].ValorUnitario = vProd.Div(q).Round(6)
+			}
+		}
+		segunda.semIBSCBSEmbutido = precos
+		return uc.Execute(ctx, segunda)
+	}
 	for i, g := range est.Grupos {
 		l := &linhas[i]
 		l.CSTIBSCBS, l.ClassTrib, l.BaseIBSCBS = g.CST, g.ClassTrib, g.Base.InexactFloat64()
 		l.AliqIBSUFPct, l.AliqIBSMunPct, l.AliqCBSPct = g.IBSUF.AliquotaEfetiva.InexactFloat64(), g.IBSMun.AliquotaEfetiva.InexactFloat64(), g.CBS.AliquotaEfetiva.InexactFloat64()
 		l.ValorIBS, l.ValorCBS = g.IBS.InexactFloat64(), g.CBS.Valor.InexactFloat64()
 		base = base.Add(g.Base)
-		if est.Embutida() {
-			preco := decimal.NewFromFloat(l.ValorProdutos)
-			v := reforma.ValorSemTributoEmbutido(preco, g.IBS.Add(g.CBS.Valor)).Round(2).InexactFloat64()
+		if i < len(dto.semIBSCBSEmbutido) {
+			v := l.ValorProdutos
 			l.ValorProdutosSemIBSCBS = &v
+			l.ValorProdutos = dto.semIBSCBSEmbutido[i].InexactFloat64()
 		}
 	}
 	out.Totais.BaseIBSCBS, out.Totais.ValorIBS, out.Totais.ValorCBS = base.InexactFloat64(), est.IBS.InexactFloat64(), est.CBS.InexactFloat64()
-	if est.Embutida() {
-		// O preço negociado já contém o tributo: o cliente paga o total da nota.
-		return out, nil
-	}
+	// Por fora ou já sem o embutido: o cliente paga a nota mais o IBS/CBS (vNFTot).
 	out.ValorTotalCobrado = totalNota.Add(est.Cobrado()).Round(2).InexactFloat64()
 	return out, nil
 }

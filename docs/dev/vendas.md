@@ -1690,8 +1690,13 @@ Tela **VAPR0100 — Aprovações** (rotina pessoal: aparece para qualquer perfil
   histórico; a liberação manual `PATCH /api/sales-quotation/{code}/release` é
   recusada enquanto houver pendente).
 - **Níveis em escalada:** cada nível tem um teto (`valor_ate`) e um aprovador —
-  perfil de acesso da empresa OU usuário. O valor do documento exige os níveis
-  até o primeiro teto que o cobre; só o último nível fica sem teto.
+  perfil de acesso da empresa OU usuário OU **gestor de quem pediu**
+  (`gestor: true`, migração 532). O valor do documento exige os níveis até o
+  primeiro teto que o cobre; só o último nível fica sem teto.
+- **Nível do gestor:** o funcionário ligado ao login de quem pediu e a hierarquia
+  dele (`manager_employee_id`); gestor inativo, desligado ou sem login sobe para
+  o gestor dele (até 10 níveis). Sem ninguém na cadeia, aprova o `perfil_id` do
+  nível (substituto, opcional); sem substituto, ninguém aprova e a tela diz por quê.
 - **Segregação de funções** (padrão ligado): quem pediu não aprova e a mesma
   pessoa não aprova dois níveis.
 - **Concorrência:** a aprovação grava só se a solicitação ainda estiver no nível

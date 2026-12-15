@@ -94,3 +94,49 @@ func (h *AprovacaoHandler) SalvarPolitica(w http.ResponseWriter, r *http.Request
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// ─── delegações ───────────────────────────────────────────────────────────────
+
+func (h *AprovacaoHandler) ListarDelegacoes(w http.ResponseWriter, r *http.Request) {
+	out, err := h.uc.ListarDelegacoes(r.Context())
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, out)
+}
+
+func (h *AprovacaoHandler) CriarDelegacao(w http.ResponseWriter, r *http.Request) {
+	var dto aprovacao_uc.DelegacaoDTO
+	if !security.DecodeBody(w, r, &dto) {
+		return
+	}
+	out, err := h.uc.CriarDelegacao(r.Context(), dto)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusCreated, out)
+}
+
+func (h *AprovacaoHandler) CancelarDelegacao(w http.ResponseWriter, r *http.Request) {
+	id, ok := idDaRota(r, "id")
+	if !ok {
+		security.RespondError(w, http.StatusBadRequest, "delegação inválida")
+		return
+	}
+	if err := h.uc.CancelarDelegacao(r.Context(), id); err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *AprovacaoHandler) Usuarios(w http.ResponseWriter, r *http.Request) {
+	out, err := h.uc.Usuarios(r.Context())
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, out)
+}

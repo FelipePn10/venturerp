@@ -39,6 +39,15 @@ func (uc *CreateContaReceberUseCase) Execute(
 		return nil, errorsuc.NewValidationError(msg)
 	}
 
+	// QA-085: título de valor zero/negativo ou com desconto que come o valor
+	// inteiro entrava e distorcia o contas a receber.
+	if !dto.ValorBruto.IsPositive() {
+		return nil, errorsuc.NewValidationError("o valor do título deve ser maior que zero")
+	}
+	if dto.Desconto.IsNegative() || dto.Desconto.GreaterThanOrEqual(dto.ValorBruto) {
+		return nil, errorsuc.NewValidationError("o desconto não pode ser negativo nem chegar ao valor do título")
+	}
+
 	c := &entity.ContaReceber{
 		NumeroDocumento: dto.NumeroDocumento,
 		ClienteID:       dto.ClienteID,

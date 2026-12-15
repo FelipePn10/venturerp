@@ -131,6 +131,9 @@ func insertOrder(ctx context.Context, q pgQuerier, o *entity.PurchaseOrder) (*en
 			return nil, err
 		}
 	}
+	if err := conferirComprador(ctx, q, o.BuyerEmployeeCode, 0); err != nil {
+		return nil, err
+	}
 	var row purchaseOrderRow
 	err = q.QueryRow(ctx,
 		`INSERT INTO public.purchase_orders (
@@ -141,9 +144,9 @@ func insertOrder(ctx context.Context, q pgQuerier, o *entity.PurchaseOrder) (*en
 			price_table_code, invoice_type_code, financial_account, request_type_code, currency_date,
 			freight_type, freight_value_type, freight_value_mode, freight_value, carrier_code,
 			redispatch_carrier_code, redispatch_freight_type, redispatch_freight_value,
-			advance_date, advance_value, incoterm_code, shipment_date, talao_number, alcada_status, shipping_carrier_id, redispatch_shipping_carrier_id
+			advance_date, advance_value, incoterm_code, shipment_date, talao_number, alcada_status, shipping_carrier_id, redispatch_shipping_carrier_id, buyer_employee_code
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
-			$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37)
+			$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38)
 		RETURNING code, order_number, enterprise_code, status, origin, emission_date,
 			delivery_date, supplier_code, payment_term_code, currency_code,
 			shipping_address_code, notes, total_gross, total_net, total_discount,
@@ -151,7 +154,7 @@ func insertOrder(ctx context.Context, q pgQuerier, o *entity.PurchaseOrder) (*en
 			price_table_code, invoice_type_code, financial_account, request_type_code, currency_date,
 			freight_type, freight_value_type, freight_value_mode, freight_value, carrier_code,
 			redispatch_carrier_code, redispatch_freight_type, redispatch_freight_value,
-			advance_date, advance_value, incoterm_code, shipment_date, talao_number, alcada_status, shipping_carrier_id, redispatch_shipping_carrier_id`,
+			advance_date, advance_value, incoterm_code, shipment_date, talao_number, alcada_status, shipping_carrier_id, redispatch_shipping_carrier_id, buyer_employee_code`,
 		o.OrderNumber, o.EnterpriseCode, string(o.Status), string(o.Origin), o.EmissionDate,
 		deliveryDate, o.SupplierCode, o.PaymentTermCode, o.CurrencyCode,
 		o.ShippingAddressCode, o.Notes, o.TotalGross, o.TotalNet, o.TotalDiscount,
@@ -159,7 +162,7 @@ func insertOrder(ctx context.Context, q pgQuerier, o *entity.PurchaseOrder) (*en
 		o.PriceTableCode, o.InvoiceTypeCode, pgutil.ToPgTextFromPtr(o.FinancialAccount), o.RequestTypeCode, pgutil.ToPgDateFromPtr(o.CurrencyDate),
 		freightType, pgutil.ToPgTextFromPtr(o.FreightValueType), pgutil.ToPgTextFromPtr(o.FreightValueMode), o.FreightValue, o.CarrierCode,
 		o.RedispatchCarrierCode, pgutil.ToPgTextFromPtr(o.RedispatchFreightType), o.RedispatchFreightValue,
-		pgutil.ToPgDateFromPtr(o.AdvanceDate), o.AdvanceValue, pgutil.ToPgTextFromPtr(o.IncotermCode), pgutil.ToPgDateFromPtr(o.ShipmentDate), pgutil.ToPgTextFromPtr(o.TalaoNumber), alcada, o.ShippingCarrierID, o.RedispatchShippingCarrierID,
+		pgutil.ToPgDateFromPtr(o.AdvanceDate), o.AdvanceValue, pgutil.ToPgTextFromPtr(o.IncotermCode), pgutil.ToPgDateFromPtr(o.ShipmentDate), pgutil.ToPgTextFromPtr(o.TalaoNumber), alcada, o.ShippingCarrierID, o.RedispatchShippingCarrierID, o.BuyerEmployeeCode,
 	).Scan(
 		&row.Code, &row.OrderNumber, &row.EnterpriseCode, &row.Status, &row.Origin, &row.EmissionDate,
 		&row.DeliveryDate, &row.SupplierCode, &row.PaymentTermCode, &row.CurrencyCode,
@@ -168,7 +171,7 @@ func insertOrder(ctx context.Context, q pgQuerier, o *entity.PurchaseOrder) (*en
 		&row.PriceTableCode, &row.InvoiceTypeCode, &row.FinancialAccount, &row.RequestTypeCode, &row.CurrencyDate,
 		&row.FreightType, &row.FreightValueType, &row.FreightValueMode, &row.FreightValue, &row.CarrierCode,
 		&row.RedispatchCarrierCode, &row.RedispatchFreightType, &row.RedispatchFreightValue,
-		&row.AdvanceDate, &row.AdvanceValue, &row.IncotermCode, &row.ShipmentDate, &row.TalaoNumber, &row.AlcadaStatus, &row.ShippingCarrierID, &row.RedispatchShippingCarrierID,
+		&row.AdvanceDate, &row.AdvanceValue, &row.IncotermCode, &row.ShipmentDate, &row.TalaoNumber, &row.AlcadaStatus, &row.ShippingCarrierID, &row.RedispatchShippingCarrierID, &row.BuyerEmployeeCode,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("creating purchase order: %w", err)
@@ -207,6 +210,9 @@ func (r *PurchaseOrderRepositorySQLC) Update(ctx context.Context, o *entity.Purc
 			return nil, err
 		}
 	}
+	if err := conferirComprador(ctx, r.db, o.BuyerEmployeeCode, o.Code); err != nil {
+		return nil, err
+	}
 	var row purchaseOrderRow
 	err = r.db.QueryRow(ctx,
 		`UPDATE public.purchase_orders SET
@@ -218,7 +224,7 @@ func (r *PurchaseOrderRepositorySQLC) Update(ctx context.Context, o *entity.Purc
 			freight_type = $21, freight_value_type = $22, freight_value_mode = $23, freight_value = $24, carrier_code = $25,
 			redispatch_carrier_code = $26, redispatch_freight_type = $27, redispatch_freight_value = $28,
 			advance_date = $29, advance_value = $30, incoterm_code = $31, shipment_date = $32, talao_number = $33,
-			alcada_status = $34, shipping_carrier_id = $35, redispatch_shipping_carrier_id = $36, updated_at = NOW()
+			alcada_status = $34, shipping_carrier_id = $35, redispatch_shipping_carrier_id = $36, buyer_employee_code = $37, updated_at = NOW()
 		WHERE code = $1 AND enterprise_code = $14 AND is_active = true
 		RETURNING `+orderColumns,
 		o.Code, string(o.Status), string(o.Origin), deliveryDate, o.SupplierCode,
@@ -228,7 +234,7 @@ func (r *PurchaseOrderRepositorySQLC) Update(ctx context.Context, o *entity.Purc
 		freightType, pgutil.ToPgTextFromPtr(o.FreightValueType), pgutil.ToPgTextFromPtr(o.FreightValueMode), o.FreightValue, o.CarrierCode,
 		o.RedispatchCarrierCode, pgutil.ToPgTextFromPtr(o.RedispatchFreightType), o.RedispatchFreightValue,
 		pgutil.ToPgDateFromPtr(o.AdvanceDate), o.AdvanceValue, pgutil.ToPgTextFromPtr(o.IncotermCode), pgutil.ToPgDateFromPtr(o.ShipmentDate), pgutil.ToPgTextFromPtr(o.TalaoNumber),
-		alcada, o.ShippingCarrierID, o.RedispatchShippingCarrierID,
+		alcada, o.ShippingCarrierID, o.RedispatchShippingCarrierID, o.BuyerEmployeeCode,
 	).Scan(row.dest()...)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -249,7 +255,7 @@ const orderColumns = `code, order_number, enterprise_code, status, origin, emiss
 			price_table_code, invoice_type_code, financial_account, request_type_code, currency_date,
 			freight_type, freight_value_type, freight_value_mode, freight_value, carrier_code,
 			redispatch_carrier_code, redispatch_freight_type, redispatch_freight_value,
-			advance_date, advance_value, incoterm_code, shipment_date, talao_number, alcada_status, shipping_carrier_id, redispatch_shipping_carrier_id`
+			advance_date, advance_value, incoterm_code, shipment_date, talao_number, alcada_status, shipping_carrier_id, redispatch_shipping_carrier_id, buyer_employee_code`
 
 func (row *purchaseOrderRow) dest() []any {
 	return []any{
@@ -260,7 +266,7 @@ func (row *purchaseOrderRow) dest() []any {
 		&row.PriceTableCode, &row.InvoiceTypeCode, &row.FinancialAccount, &row.RequestTypeCode, &row.CurrencyDate,
 		&row.FreightType, &row.FreightValueType, &row.FreightValueMode, &row.FreightValue, &row.CarrierCode,
 		&row.RedispatchCarrierCode, &row.RedispatchFreightType, &row.RedispatchFreightValue,
-		&row.AdvanceDate, &row.AdvanceValue, &row.IncotermCode, &row.ShipmentDate, &row.TalaoNumber, &row.AlcadaStatus, &row.ShippingCarrierID, &row.RedispatchShippingCarrierID,
+		&row.AdvanceDate, &row.AdvanceValue, &row.IncotermCode, &row.ShipmentDate, &row.TalaoNumber, &row.AlcadaStatus, &row.ShippingCarrierID, &row.RedispatchShippingCarrierID, &row.BuyerEmployeeCode,
 	}
 }
 
@@ -278,7 +284,7 @@ func (r *PurchaseOrderRepositorySQLC) GetByCode(ctx context.Context, code int64)
 			price_table_code, invoice_type_code, financial_account, request_type_code, currency_date,
 			freight_type, freight_value_type, freight_value_mode, freight_value, carrier_code,
 			redispatch_carrier_code, redispatch_freight_type, redispatch_freight_value,
-			advance_date, advance_value, incoterm_code, shipment_date, talao_number, alcada_status, shipping_carrier_id, redispatch_shipping_carrier_id
+			advance_date, advance_value, incoterm_code, shipment_date, talao_number, alcada_status, shipping_carrier_id, redispatch_shipping_carrier_id, buyer_employee_code
 		FROM public.purchase_orders WHERE code = $1 AND enterprise_code = $2`, code, enterpriseCode,
 	).Scan(
 		&row.Code, &row.OrderNumber, &row.EnterpriseCode, &row.Status, &row.Origin, &row.EmissionDate,
@@ -288,7 +294,7 @@ func (r *PurchaseOrderRepositorySQLC) GetByCode(ctx context.Context, code int64)
 		&row.PriceTableCode, &row.InvoiceTypeCode, &row.FinancialAccount, &row.RequestTypeCode, &row.CurrencyDate,
 		&row.FreightType, &row.FreightValueType, &row.FreightValueMode, &row.FreightValue, &row.CarrierCode,
 		&row.RedispatchCarrierCode, &row.RedispatchFreightType, &row.RedispatchFreightValue,
-		&row.AdvanceDate, &row.AdvanceValue, &row.IncotermCode, &row.ShipmentDate, &row.TalaoNumber, &row.AlcadaStatus, &row.ShippingCarrierID, &row.RedispatchShippingCarrierID,
+		&row.AdvanceDate, &row.AdvanceValue, &row.IncotermCode, &row.ShipmentDate, &row.TalaoNumber, &row.AlcadaStatus, &row.ShippingCarrierID, &row.RedispatchShippingCarrierID, &row.BuyerEmployeeCode,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -894,6 +900,7 @@ type purchaseOrderRow struct {
 	AlcadaStatus                string
 	ShippingCarrierID           *int64
 	RedispatchShippingCarrierID *int64
+	BuyerEmployeeCode           *int64
 }
 
 type purchaseOrderItemRow struct {
@@ -995,6 +1002,7 @@ func rowToEntity(row purchaseOrderRow) *entity.PurchaseOrder {
 	e.AlcadaStatus = row.AlcadaStatus
 	e.ShippingCarrierID = row.ShippingCarrierID
 	e.RedispatchShippingCarrierID = row.RedispatchShippingCarrierID
+	e.BuyerEmployeeCode = row.BuyerEmployeeCode
 
 	copy(e.CreatedBy[:], row.CreatedBy[:])
 
@@ -1131,4 +1139,37 @@ func (r *PurchaseOrderRepositorySQLC) ClassificacaoFiscalDoItem(ctx context.Cont
 		return nil, fmt.Errorf("lendo a classificação fiscal do item %d: %w", itemCode, err)
 	}
 	return code, nil
+}
+
+// conferirComprador: o comprador é funcionário desta empresa (employees é por
+// enterprise_id; o pedido de compra, por enterprise_code) e está ativo — o
+// comprador já gravado no pedido (código do pedido > 0) passa mesmo desligado: ele sai
+// pela passagem de pendências do desligamento.
+func conferirComprador(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, code *int64, pedido int64) error {
+	if code == nil {
+		return nil
+	}
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	empresaCode, err := tenant.Code(ctx)
+	if err != nil {
+		return err
+	}
+	var aceito bool
+	err = q.QueryRow(ctx, `SELECT e.situation = 'ACTIVE' OR EXISTS (SELECT 1 FROM purchase_orders p WHERE p.code = $3 AND p.enterprise_code = $4 AND p.buyer_employee_code = e.code)
+		  FROM employees e WHERE e.code = $1 AND e.enterprise_id = $2`, *code, empresa, pedido, empresaCode).Scan(&aceito)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorsuc.NewValidationError(fmt.Sprintf("comprador %d não é funcionário desta empresa", *code))
+	}
+	if err != nil {
+		return err
+	}
+	if !aceito {
+		return errorsuc.NewValidationError(fmt.Sprintf("o comprador %d está desligado: escolha um funcionário ativo", *code))
+	}
+	return nil
 }

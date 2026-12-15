@@ -102,3 +102,35 @@ func TestValorStr(t *testing.T) {
 		t.Errorf("padNum value = %q", got)
 	}
 }
+
+// QA-076: nome acentuado não encurta a linha (largura fixa de 240 colunas
+// ASCII) e o total soma em centavos exatos.
+func TestRemessaComAcentosFicaEm240ColunasASCII(t *testing.T) {
+	cfg := RemessaConfig{BankCode: "341", BankName: "Itaú", CompanyName: "Indústria Aço São João", CompanyCNPJ: "12345678000199",
+		Agencia: "1", Conta: "2", Convenio: "3", SequenceNSA: 1}
+	var titulos []Titulo
+	for i := 0; i < 10; i++ {
+		titulos = append(titulos, Titulo{NossoNumero: "1", NumeroDoc: "NF", Vencimento: time.Now(), Valor: 0.1,
+			SacadoNome: "INDÚSTRIA AÇO SÃO JOÃO LTDA", SacadoCidade: "São José", SacadoUF: "PR", SacadoTipo: 2, SacadoDoc: "1"})
+	}
+	out, err := GenerateRemessa240(cfg, titulos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, l := range strings.Split(strings.TrimRight(out, "\r\n"), "\r\n") {
+		if len(l) != 240 {
+			t.Fatalf("linha %d com %d bytes", i+1, len(l))
+		}
+		for _, r := range l {
+			if r > 127 {
+				t.Fatalf("linha %d com caractere não ASCII %q", i+1, r)
+			}
+		}
+	}
+	if !strings.Contains(out, "INDUSTRIA ACO SAO JOAO LTDA") {
+		t.Fatal("nome do sacado não foi transliterado")
+	}
+	if !strings.Contains(out, "00000000000000100") { // 10 × 0,10 = R$ 1,00
+		t.Fatal("total do lote diferente de 100 centavos")
+	}
+}

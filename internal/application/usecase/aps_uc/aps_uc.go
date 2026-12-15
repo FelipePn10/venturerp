@@ -592,10 +592,10 @@ func (uc *APSUseCase) UpsertEmployeeSequencingProfile(ctx context.Context, id in
 	if err != nil {
 		return err
 	}
-	if id <= 0 || strings.TrimSpace(dto.CreditLimit) == "" {
-		return errorsuc.NewValidationError("informe o funcionário e o limite de crédito")
+	if id <= 0 {
+		return errorsuc.NewValidationError("informe o funcionário")
 	}
-	p := repository.EmployeeSequencingProfile{CreditLimit: dto.CreditLimit, ValidUntil: dto.ValidUntil}
+	p := repository.EmployeeSequencingProfile{}
 	for _, v := range dto.Contacts {
 		kind := strings.ToUpper(strings.TrimSpace(v.ContactType))
 		if kind != "PHONE" && kind != "EMAIL" {
@@ -656,7 +656,7 @@ func (uc *APSUseCase) GetEmployeeSequencingProfile(ctx context.Context, id int64
 		return response.EmployeeSequencingProfileResponse{}, err
 	}
 	p, err := repo.GetEmployeeSequencingProfile(ctx, id)
-	out := response.EmployeeSequencingProfileResponse{CreditLimit: p.CreditLimit, ValidUntil: p.ValidUntil, Contacts: []response.EmployeeContactResponse{}, Functions: []response.EmployeeFunctionResponse{}}
+	out := response.EmployeeSequencingProfileResponse{Contacts: []response.EmployeeContactResponse{}, Functions: []response.EmployeeFunctionResponse{}}
 	for _, v := range p.Contacts {
 		out.Contacts = append(out.Contacts, response.EmployeeContactResponse{ID: v.ID, ContactType: v.ContactType, Value: v.Value, IsPrimary: v.IsPrimary})
 	}

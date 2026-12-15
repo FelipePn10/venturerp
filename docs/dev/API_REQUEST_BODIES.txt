@@ -298,12 +298,20 @@ MÓDULO: EMPLOYEE (FUNCIONÁRIOS)
 
 POST /api/employee/create
 {
-  "code": 1001,
+  "code": 0,                         -- 0 = numeração automática
   "name": "Carlos Oliveira",
-  "role": "Operador de Produção",
-  "participates_budget": true,
-  "technical_assistant": false,
-  "created_by": "550e8400-e29b-41d4-a716-446655440000"
+  "contract_type": "CLT",
+  "admission_date": "2026-03-02",
+  "job_position_id": 3,
+  "department_code": "PROD",
+  "cost_center_id": 12,
+  "manager_code": 1005,
+  "work_shift": "DIURNO",
+  "weekly_hours": "44",
+  "hourly_cost": "45.50",
+  "user_id": "550e8400-e29b-41d4-a716-446655440000",
+  "roles": [{ "role": "OPERADOR", "valid_from": "2026-03-02" }],
+  "participates_budget": true
 }
 
 GET /api/employee/list
@@ -313,15 +321,182 @@ GET /api/employee/{code}
 -- Parâmetro na URL: code (int64)
 -- Exemplo: GET /api/employee/1001
 
-PUT /api/employee/update
+PUT /api/employee/update            -- campo ausente mantém o valor gravado
 {
   "code": 1001,
   "name": "Carlos Oliveira Junior",
-  "role": "Supervisor de Produção",
   "situation": "ACTIVE",
-  "participates_budget": true,
-  "technical_assistant": true
+  "termination_date": "2026-12-01",
+  "termination_reason": "PEDIDO_DEMISSAO",
+  "roles": [{ "role": "OPERADOR" }, { "role": "INSPETOR", "valid_until": "2026-12-31" }]
 }
+
+PUT /api/employee-rh/{code}/personal    -- módulo de acesso Recursos humanos
+{
+  "cpf": "52998224725", "birth_date": "1990-04-12", "pis": "12056554617",
+  "salary": "3500.00", "salary_type": "MENSAL", "bank_code": "001", "pix_key": "..."
+}
+
+POST /api/employee-rh/{code}/dependents
+{ "name": "Joao", "relationship": "FILHO", "birth_date": "2018-05-10", "income_tax": true }
+
+PUT /api/employee/{code}/badge        { "badge": "CR-0042" }
+PUT /api/employee/{code}/pin          { "pin": "2580" }      -- vazio apaga
+PUT /api/employee/shop-floor/settings (ADMIN)
+{ "require_pin": true, "qualification_policy": "WARN" }     -- NONE | WARN | BLOCK
+POST /api/employee/qualifications
+{ "code": "NR12", "name": "NR-12 prensas", "validity_months": 24, "active": true, "operation_ids": [4], "machine_ids": [] }
+POST /api/employee/{code}/qualifications
+{ "qualification_id": 3, "obtained_on": "2026-01-10", "valid_until": "", "notes": "" }
+
+GET  /api/employee/{code}/pendencies
+POST /api/employee/{code}/handover   { "to_code": 1007, "kinds": ["SUBORDINADOS", "COMPRADOR_ITEM"] }   -- kinds vazio = todos
+
+POST /api/employee/epi-items      (PUT /epi-items/{id})
+{ "item_code": "LUVA-01", "ca_number": "41503", "ca_valid_until": "2027-06-30", "replace_days": 30, "notes": "", "active": true }
+POST /api/employee/{code}/epi     -- baixa o estoque
+{ "epi_item_id": 3, "quantity": "2", "warehouse_id": 1, "lot": null, "delivered_on": "2026-12-11", "notes": "" }
+POST /api/employee/epi-deliveries/{id}/return
+{ "returned_on": "2026-12-11", "reason": "TROCA", "to_stock": false }   -- TROCA | DANIFICADO | DESLIGAMENTO | OUTRO
+GET  /api/employee/epi-overdue    GET /api/employee/tools-available
+POST /api/employee/{code}/tools   { "tool_serial_id": 9, "due_back_on": "2026-12-20", "notes": "" }
+POST /api/employee/tool-custody/{id}/return   { "notes": "" }
+POST /api/employee/training-courses   (PUT /training-courses/{id})
+{ "code": "NR12-OP", "name": "Operação segura", "workload_hours": "8", "validity_months": 12, "qualification_id": 3, "active": true }
+POST /api/employee/{code}/trainings
+{ "course_id": 2, "completed_on": "2026-12-05", "valid_until": null, "instructor": "", "notes": "" }
+GET|PUT|DELETE /api/employee/{code}/photo   -- PUT: imagem crua no corpo (Content-Type image/jpeg), até 256 KB
+
+-- Folha do mês → contas a pagar (módulo Recursos humanos + permissão de contas a pagar)
+GET  /api/employee-rh/payroll?year=2026
+GET  /api/employee-rh/payroll/suggestion?competence=2026-11   -- pessoas ativas no mês + vencimentos padrão
+POST /api/employee-rh/payroll
+{ "competence": "2026-11", "salary_account_id": 12, "charges_account_id": 13, "notes": "",
+  "lines": [ { "kind": "LIQUIDO", "employee_id": 7, "amount": "2500.00", "due_date": "2026-12-05" },
+             { "kind": "FGTS", "amount": "400.00", "due_date": "2026-12-18" },
+             { "kind": "OUTRO", "description": "Vale-transporte", "amount": "120.00", "due_date": "2026-12-10" } ] }
+  -- importação: guia com "barcode" (linha digitável, só dígitos ou com pontos/espaços) e os arquivos do contador:
+  -- { ..., "lines": [ { "kind": "INSS", "amount": "812.34", "due_date": "2026-11-20", "barcode": "858000000089 ..." } ],
+  --   "files": [ { "arquivo_id": "<uuid de /api/arquivos>", "kind": "LIQUIDOS" } ] }   -- kind: LIQUIDOS|GUIA|CNAB|OUTRO
+GET  /api/employee-rh/payroll/{id}
+GET  /api/employee-rh/payroll/{id}/files/{arquivo_id}   -- baixa o arquivo do contador guardado com a folha
+POST /api/employee-rh/payroll/{id}/cancel     -- 409 se algum título já foi pago
+
+-- Funcionário: revisão (mig. 536)
+PUT /api/employee/{code}/trainings/{id}/certificate   { "certificate_file_id": "<uuid>" }   -- null/"" tira
+GET /api/employee/{code}/trainings/{id}/certificate   -- baixa o certificado
+GET /api/employee/leavers/pending                     -- desligados (ou com saída marcada) que ainda têm pendências
+POST /api/employee/{code}/epi                          -- "warehouse_id" opcional: sem ele o sistema escolhe o depósito com saldo
+Dados pessoais (PUT /api/employee-rh/{code}/personal): "nationality_country": "VEN", "birth_country": "VEN",
+  "passport": "VE1234567", "rnm": "F123456X", "arrival_date": "2024-02-10"; "hourly_cost" na resposta é calculado (só leitura)
+
+-- Romaneio: quem separou / quem conferiu (mig. 538; corpo opcional)
+POST /api/shipments/{code}/separate   { "employee_id": 9 }
+POST /api/shipments/{code}/confer     { "employee_id": 4 }
+
+-- Ausências, ASO, equipe do posto e encargos (mig. 539; módulo Recursos humanos, exceto a equipe)
+GET    /api/employee-rh/{code}/absences
+POST   /api/employee-rh/{code}/absences   { "kind": "FERIAS", "starts_on": "2027-03-01", "ends_on": "2027-03-30", "notes": "", "arquivo_id": null }
+         -- kind: FERIAS|ATESTADO|LICENCA_MATERNIDADE|LICENCA_PATERNIDADE|AFASTAMENTO_INSS|ACIDENTE_TRABALHO|FALTA|FOLGA|OUTRO; 409 se cruzar outra
+DELETE /api/employee-rh/{code}/absences/{id}
+GET    /api/employee-rh/{code}/absences/impact?from=2027-03-01&to=2027-03-30   -- { work_centers[{name, days[{date, machines[]}]}], operations[{order_number, operation, machine, scheduled_start}] }
+GET    /api/employee-rh/{code}/absences/{id}/file
+-- Período aquisitivo (mig. 551): férias com "acquisition_start" opcional (AAAA-MM-DD; vazio = o mais antigo com saldo)
+-- e "approval_substitute_code" opcional (funcionário com login que aprova em nome da pessoa durante a ausência)
+GET    /api/employee-rh/{code}/vacation-periods   -- [{start, end, limit, absences, right, fractions[], used, balance, status}]
+GET    /api/employee-rh/health/absences?from=2027-03-01&to=2027-03-31   -- quem está fora no período
+GET    /api/employee-rh/{code}/exams
+POST   /api/employee-rh/{code}/exams      { "kind": "PERIODICO", "exam_date": "2026-12-15", "valid_until": "2027-12-15", "result": "APTO",
+                                            "restrictions": "", "physician": "Dra. Lima", "crm": "12345/SP", "notes": "", "arquivo_id": null }
+         -- result: APTO|APTO_RESTRICAO (exige restrictions)|INAPTO
+DELETE /api/employee-rh/{code}/exams/{id}
+GET    /api/employee-rh/{code}/exams/{id}/file
+GET    /api/employee-rh/health/exams-due                -- último ASO vencido/vencendo em 30 dias, ou SEM_ASO
+GET    /api/machine/types/{code}/crew?on=2027-03-10     -- presença no dia (sem RH: absent_kind = "AUSENTE")
+PUT    /api/machine/types/{code}/crew   { "operators_per_machine": "1", "employee_ids": [7, 9] }   -- operators_per_machine null apaga a equipe
+GET    /api/employee-rh/health/labor-charges            -- { pct, origin: FOLHA|AJUSTE_RH|PADRAO_<regime>, months, cost, salaries, regime, manual_pct }
+PUT    /api/employee-rh/health/labor-charges   { "manual_pct": null }   -- manual_pct 0..300 ou null (apurado); o regime vem do Cadastro de Empresa (mig. 546)
+
+-- Provisão de férias e 13º (mig. 541; módulo RH)
+GET    /api/employee-rh/provisions?year=2026            -- { provisions: [...], balance: { vacation, thirteenth, vacation_paid, thirteenth_paid } }
+GET    /api/employee-rh/provisions/preview?competence=2026-11   -- cálculo por pessoa, sem gravar; warnings (contas faltando, sem centro)
+POST   /api/employee-rh/provisions   { "competence": "2026-11" }  -- 409 se o mês já tem provisão ativa; 422 sem as 4 contas
+GET    /api/employee-rh/provisions/{id}
+POST   /api/employee-rh/provisions/{id}/cancel          -- estorna os lançamentos; o mês volta a ser provisionável
+POST   /api/employee-rh/payroll   { ..., "vacation_paid": "1234.56", "thirteenth_paid": "0" }   -- baixa a provisão (cancelar a folha estorna a baixa)
+-- Parâmetros contábeis: despesa_ferias_account_id, provisao_ferias_account_id, despesa_13_account_id, provisao_13_account_id
+
+-- Ponto e banco de horas (mig. 543; módulo RH). Horários = hora local da empresa; saldos em minutos.
+GET/PUT /api/employee-rh/ponto/settings   { "validity_months": 6|12, "tolerance_minutes": 0..10, "start_date": "2026-10-01" }
+GET    /api/employee-rh/ponto/schedules
+POST   /api/employee-rh/ponto/schedules   { "name": "Comercial 44h", "cycle_minutes": [528,528,528,528,528,0,0], "anchor": "2026-10-05" }   -- 12x36: [720,0]
+PUT    /api/employee-rh/ponto/schedules/{id}  (mesmo corpo) ;  DELETE /api/employee-rh/ponto/schedules/{id}  -- 409 em uso
+PUT    /api/employee-rh/ponto/employees/{code}/schedule   { "schedule_id": 3 }   -- null = jornada padrão (horas semanais ÷ 5)
+POST   /api/employee-rh/ponto/imports   { "file_name": "AFD.txt", "content": "<AFD 671 ou 1510>" }   -- imported/duplicated/unmatched/closed_period/unknown; 409 mesmo arquivo
+GET    /api/employee-rh/ponto/imports
+GET    /api/employee-rh/ponto/month?month=2026-10           -- banco de cada pessoa: prior_balance, credits, debits, to_pay, to_discount, final_balance, absences, pending
+GET    /api/employee-rh/ponto/month/{code}/pdf?month=2026-10   -- espelho de ponto em PDF (para assinar)
+GET    /api/employee-rh/ponto/month/{code}?month=2026-10    -- espelho: days[{date, expected, worked, balance, punches, excused, pending, warnings}], disregarded, bank
+POST   /api/employee-rh/ponto/punches   { "employee_code": 1002, "at": "2026-10-13T17:18", "reason": "esqueceu a saída" }   -- motivo 5..200; 422 mês fechado
+POST   /api/employee-rh/ponto/punches/{id}/disregard   { "reason": "batida dupla" }
+GET    /api/employee-rh/ponto/closings?year=2026
+POST   /api/employee-rh/ponto/closings   { "month": "2026-10" }   -- 422 com dia pendente ou mês não terminado; 409 já fechado
+GET    /api/employee-rh/ponto/closings/{id}  ;  POST /api/employee-rh/ponto/closings/{id}/reopen  (só o último fechado)
+GET    /api/employee-rh/ponto/closings/{id}/csv   -- arquivo do contador (;, UTF-8 com BOM)
+
+-- LGPD do funcionário (mig. 544; módulo RH). Toda leitura de /api/employee-rh/* entra no audit_log com subject_employee_code.
+GET    /api/employee-rh/{code}/lgpd             -- { retention: { terminated, until, reason, can_anonymize, anonymized_at }, accesses: [{ at, user, email, what, status, ip, collective }] }
+GET    /api/employee-rh/{code}/lgpd/report/pdf  -- relatório do titular em PDF
+GET    /api/employee-rh/{code}/lgpd/report      -- JSON para o titular (dados-pessoais-{code}.json): data[{ table, column, rows?, count }], accesses
+POST   /api/employee-rh/{code}/lgpd/anonymize   { "reason": "pedido do titular em 10/01/2027" }   -- exige Excluir no RH; 422 dentro da guarda (5 anos; 20 com ASO)
+-- Trava por tela: perfil restrito com alguma tela do RH escolhida só usa as rotas dela (VFUN0100 ficha/dados pessoais, VFUN0200 folha/provisão/encargos, VFUN0300 ponto); 403 ACESSO_NEGADO cita a tela.
+
+-- Fase 5 (mig. 545): holerite por pessoa, assinatura do EPI, layout do contador
+POST   /api/employee-rh/payroll   files[].payslips: [{ "employee_id": 12, "pages": [3] }]   -- páginas de cada pessoa no PDF (front lê o PDF)
+GET    /api/employee-rh/{code}/payslips            -- [{ run_id, competence, run_status, pages }]
+GET    /api/employee-rh/{code}/payslips/{run}      -- PDF só com as páginas da pessoa (cortado na hora, pdfcpu)
+POST   /api/employee/epi-deliveries/{id}/sign  { "pin": "5973" }   -- assinatura do recebimento (PIN do crachá; trava por erro); 409 já assinada
+GET    /api/employee-rh/ponto/accountant-layout    PUT { office_company_code, separator: ";"|"|"|",", hours_format: "DECIMAL"|"HHMM", with_header, event_overtime, event_hours_discount, event_absence }
+GET    /api/employee-rh/ponto/closings/{id}/accountant   -- variaveis-folha-AAAA-MM.txt: [empresa|]matrícula|verba|MM/AAAA|quantidade
+-- employee_personal_data.payroll_registration (PUT /api/employee-rh/{code}/personal "payroll_registration"): matrícula no contador
+
+-- Pagamento pelo banco, CNAB 240 (mig. 542; módulo Financeiro)
+GET    /api/financial/pagamentos-banco/titulos?conta_bancaria_id=1&ate=2027-01-10   -- method + problem por título
+PUT    /api/financial/pagamentos-banco/titulos/{id}/codigo-barras   { "linha_digitavel": "8586..." }   -- vazio apaga
+POST   /api/financial/pagamentos-banco/remessas   { "conta_bancaria_id": 1, "convenio": "", "agencia_dv": "", "data_pagamento": "2027-01-05", "titulos": [10, 11] }
+GET    /api/financial/pagamentos-banco/remessas?year=2027
+GET    /api/financial/pagamentos-banco/contas/{id}/cnab   -- { conta_bancaria_id, convenio, agencia_dv, carteira, especie, ultimo_nsa_cobranca, proximo_nsa_cobranca } (mig. 547)
+PUT    /api/financial/pagamentos-banco/contas/{id}/cnab   { "convenio": "7654321", "agencia_dv": "0", "carteira": "9", "especie": "04", "ultimo_nsa_cobranca": 41 }   -- o NSA nunca volta (fica o maior)
+POST   /api/financial/pagamentos-banco/contas/{id}/cnab/nsa   { "minimo": 42 }   -- { "nsa": n } reserva atômica do nº da remessa de cobrança: o seguinte ao último ou o mínimo, se maior
+GET    /api/financial/pagamentos-banco/remessas/{id}            -- com os itens (status, ocorrência, pago em)
+GET    /api/financial/pagamentos-banco/remessas/{id}/arquivo    -- o .rem (text/plain)
+POST   /api/financial/pagamentos-banco/remessas/{id}/cancelar   -- só sem item agendado/pago
+POST   /api/financial/pagamentos-banco/retorno   { "content": "<arquivo .ret>" }   -- { paid, already_paid, scheduled, rejected, not_found, failures }
+  -- resposta do romaneio: "separator_employee_id", "checker_employee_id"
+
+-- Acesso por pessoa (VADM0200, mig. 537; só ADMIN)
+GET /api/acesso/usuarios/{userId}/acesso
+PUT /api/acesso/usuarios/{userId}/acesso
+{ "perfis": [3], "permissoes": [ { "modulo": "financeiro", "acao": "LER" } ], "telas": ["VFIN0200"] }
+  -- telas: dentro de um módulo, só as listadas aparecem/abrem (módulo sem tela listada = todas); 409 se o usuário for ADMIN
+GET /api/acesso/minhas-permissoes  -- agora traz "telas"
+
+PUT /api/quality/lotes/{id}/inspetor   { "inspector_employee_id": 7 }   -- só com o lote ABERTO; null limpa
+Pedido de compra (create/update): "buyer_employee_code": 15   -- funcionário desta empresa (função Comprador)
+Requisição de material: "requester_employee_code": 15 (o nome continua em requester_name)
+GET  /api/employee/competency-matrix?department=PRD
+PUT  /api/employee/departments/{department}/qualifications   { "qualification_ids": [3, 4] }
+
+PUT /api/aprovacoes/politicas/{tipo}  -- nível do gestor (perfil = substituto opcional)
+GET  /api/aprovacoes/delegacoes            -- ADMIN: da empresa; demais: de/para si
+POST /api/aprovacoes/delegacoes            { "titular": "", "substituto": "<uuid>", "inicio": "2027-01-04", "fim": "2027-01-23", "motivo": "férias" }
+POST /api/aprovacoes/delegacoes/{id}/cancelar
+GET  /api/aprovacoes/usuarios              -- usuários ativos da empresa (para escolher o substituto)
+{ "ativa": true, "segregacao": true, "niveis": [{ "valor_ate": 5000, "gestor": true, "perfil_id": 3 }, { "valor_ate": null, "user_id": "..." }] }
+
+POST /api/production-order/appointment (equipe)
+{ "production_order_id": 603, "operation_id": 2, "badge": "CR-0042", "pin": "2580", "hours": 2,
+  "produced_qty": 1, "crew": [{ "employee_id": 1005, "pin": "1470", "hours": 1 }] }
 
 DELETE /api/employee/{code}/deactivate
 -- Parâmetro na URL: code (int64)

@@ -29,3 +29,11 @@ func TestInscricaoMunicipalDaEmpresa(t *testing.T) {
 		t.Fatalf("aceitou inscrição com 21 caracteres: %v", err)
 	}
 }
+
+func TestCodigoDoRegimeAceitaOTextoAntigo(t *testing.T) {
+	for v, want := range map[string]string{"1": "1", " 2 ": "2", "3": "3", "lucro_real": "3", "Lucro Presumido": "2", "simples_nacional": "1", "": "", "MEI": "MEI"} {
+		if got := CodigoDoRegime(v); got != want {
+			t.Errorf("CodigoDoRegime(%q) = %q, quero %q", v, got, want)
+		}
+	}
+}

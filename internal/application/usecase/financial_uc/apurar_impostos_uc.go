@@ -33,6 +33,14 @@ func (uc *ApurarImpostosUseCase) Execute(ctx context.Context, dto request.Apurar
 		return nil, err
 	}
 
+	// A tela manda AAAA-MM (o "/" quebraria a rota GET); o banco e o domínio
+	// usam MM/AAAA. Antes a comparação "12/2026" = "2026-12" zerava tudo.
+	competencia, err := NormalizarCompetencia(dto.Competencia)
+	if err != nil {
+		return nil, err
+	}
+	dto.Competencia = competencia
+
 	config, err := uc.Repo.GetFiscalConfig(ctx)
 	if err != nil {
 		return nil, err
@@ -69,29 +77,19 @@ func (uc *ApurarImpostosUseCase) Execute(ctx context.Context, dto request.Apurar
 	var results []*entity.TaxAssessment
 	for _, ap := range lista {
 		imposto := ap.imposto
-		existing, errApuracao := uc.Repo.GetTaxAssessment(ctx, imposto, dto.Competencia)
-		if errApuracao != nil && !errorsuc.EhNaoEncontrado(errApuracao) {
-			return nil, fmt.Errorf("lendo a apuração existente: %w", errApuracao)
-		}
-		if existing != nil {
-			results = append(results, existing)
-			continue
-		}
-
 		debito := ap.debito
 		credito := ap.credito
 		saldo := debito.Sub(credito)
 
 		var saldoDevedor, saldoCredor decimal.Decimal
-		var cpID *int64
+		var cp *entity.ContaPagar
 		var dataVenc *time.Time
 
 		if saldo.GreaterThan(decimal.Zero) {
 			saldoDevedor = saldo
 			venc := calculateVencimento(dto.Competencia, imposto, config)
 			dataVenc = &venc
-
-			cp := &entity.ContaPagar{
+			cp = &entity.ContaPagar{
 				NumeroDocumento: fmt.Sprintf("APUR-%s-%s", imposto, strings.ReplaceAll(dto.Competencia, "/", "")),
 				TipoDocumento:   "IMPOSTO",
 				DataLancamento:  time.Now(),
@@ -109,13 +107,6 @@ func (uc *ApurarImpostosUseCase) Execute(ctx context.Context, dto request.Apurar
 				IsActive:        true,
 				CriadoPor:       userID,
 			}
-			// Sem o título a apuração não pode ficar gravada como apurada: o
-			// imposto sumiria do contas a pagar. Antes o erro era ignorado.
-			created, err := uc.Repo.CreateContaPagar(ctx, cp)
-			if err != nil {
-				return nil, fmt.Errorf("criando o título do %s da competência %s: %w", imposto, dto.Competencia, err)
-			}
-			cpID = &created.ID
 		} else {
 			saldoCredor = saldo.Neg()
 		}
@@ -128,11 +119,10 @@ func (uc *ApurarImpostosUseCase) Execute(ctx context.Context, dto request.Apurar
 			SaldoDevedor:   saldoDevedor,
 			SaldoCredor:    saldoCredor,
 			Status:         entity.TaxStatusApurado,
-			CpID:           cpID,
 			DataVencimento: dataVenc,
 		}
-
-		created, err := uc.Repo.CreateTaxAssessment(ctx, ta)
+		// Apuração e título juntos, numa transação: já apurada, volta a gravada.
+		created, err := uc.Repo.CreateTaxAssessment(ctx, ta, cp)
 		if err != nil {
 			return nil, err
 		}
@@ -182,4 +172,16 @@ func calculateVencimento(competencia, imposto string, config *fiscalEntity.Fisca
 	}
 
 	return time.Date(nextYear, nextMonth, day, 0, 0, 0, 0, time.UTC)
+}
+
+// NormalizarCompetencia aceita AAAA-MM (a tela e a rota) ou MM/AAAA e devolve
+// MM/AAAA, o formato gravado e consultado pelo banco.
+func NormalizarCompetencia(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	for _, layout := range []string{"2006-01", "01/2006"} {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t.Format("01/2006"), nil
+		}
+	}
+	return "", errorsuc.NewValidationError(fmt.Sprintf("competência %q inválida: use AAAA-MM (ex.: 2027-01)", v))
 }

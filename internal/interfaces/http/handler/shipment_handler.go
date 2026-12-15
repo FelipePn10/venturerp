@@ -191,6 +191,7 @@ type createLoadRequest struct {
 	VehiclePlate      *string `json:"vehicle_plate,omitempty"`
 	DriverName        *string `json:"driver_name,omitempty"`
 	DriverDocument    *string `json:"driver_document,omitempty"`
+	DriverEmployeeID  *int64  `json:"driver_employee_id,omitempty"`
 	RouteCode         *string `json:"route_code,omitempty"`
 	Origin            *string `json:"origin,omitempty"`
 	Destination       *string `json:"destination,omitempty"`
@@ -212,6 +213,7 @@ func (h *ShipmentHandler) CreateLoad(w http.ResponseWriter, r *http.Request) {
 		VehiclePlate:      req.VehiclePlate,
 		DriverName:        req.DriverName,
 		DriverDocument:    req.DriverDocument,
+		DriverEmployeeID:  req.DriverEmployeeID,
 		RouteCode:         req.RouteCode,
 		Origin:            req.Origin,
 		Destination:       req.Destination,
@@ -550,15 +552,28 @@ func (h *ShipmentHandler) ConferItem(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "conferred"})
 }
 
+// quemFezRequest: corpo opcional da separação e da conferência.
+type quemFezRequest struct {
+	EmployeeID *int64 `json:"employee_id,omitempty"`
+}
+
 func (h *ShipmentHandler) Separate(w http.ResponseWriter, r *http.Request) {
+	var req quemFezRequest
+	if !security.DecodeBodyOptional(w, r, &req) {
+		return
+	}
 	h.transition(w, r, func(ctx context.Context, code int64) error {
-		return h.uc.Separate(ctx, code, actingUser(r))
+		return h.uc.SeparateBy(ctx, code, actingUser(r), req.EmployeeID)
 	}, "separated")
 }
 
 func (h *ShipmentHandler) Confer(w http.ResponseWriter, r *http.Request) {
+	var req quemFezRequest
+	if !security.DecodeBodyOptional(w, r, &req) {
+		return
+	}
 	h.transition(w, r, func(ctx context.Context, code int64) error {
-		return h.uc.Confer(ctx, code, actingUser(r))
+		return h.uc.ConferBy(ctx, code, actingUser(r), req.EmployeeID)
 	}, "conferred")
 }
 
@@ -599,6 +614,7 @@ type updateTransportRequest struct {
 	VehiclePlate      *string         `json:"vehicle_plate,omitempty"`
 	DriverName        *string         `json:"driver_name,omitempty"`
 	DriverDocument    *string         `json:"driver_document,omitempty"`
+	DriverEmployeeID  *int64          `json:"driver_employee_id,omitempty"`
 	ANTTCode          *string         `json:"antt_code,omitempty"`
 	Seals             *string         `json:"seals,omitempty"`
 	EstimatedDelivery *string         `json:"estimated_delivery,omitempty"` // YYYY-MM-DD
@@ -623,6 +639,7 @@ func (h *ShipmentHandler) UpdateTransport(w http.ResponseWriter, r *http.Request
 		VehiclePlate:      req.VehiclePlate,
 		DriverName:        req.DriverName,
 		DriverDocument:    req.DriverDocument,
+		DriverEmployeeID:  req.DriverEmployeeID,
 		ANTTCode:          req.ANTTCode,
 		Seals:             req.Seals,
 	}

@@ -503,7 +503,7 @@ func lancarCreditosDaNota(ctx context.Context, fin financialrepo.FinancialReposi
 		if item.GeraCreditoCOFINS {
 			creditos["COFINS"] = creditos["COFINS"].Add(item.ValorCOFINS)
 		}
-		if item.GeraCreditoIBSCBS {
+		if item.GeraCreditoIBSCBS && entrada.IBSCBSPorFora(doc) { // emitida de 2027 em diante (QA-083)
 			creditos["IBS"] = creditos["IBS"].Add(item.ValorIBS)
 			creditos["CBS"] = creditos["CBS"].Add(item.ValorCBS)
 		}

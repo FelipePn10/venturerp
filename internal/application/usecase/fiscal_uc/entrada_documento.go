@@ -496,7 +496,7 @@ func toFiscalEntryDocumentResponse(e *entity.FiscalEntry) *response.FiscalEntryR
 		r.Parcelas = append(r.Parcelas, pr)
 	}
 
-	totais := entrada.TotalPorConta(e.Itens)
+	totais := entrada.TotalAPagarPorConta(e)
 	totalGeral := decimal.Zero
 	for _, v := range totais {
 		totalGeral = totalGeral.Add(v)

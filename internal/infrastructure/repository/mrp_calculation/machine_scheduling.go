@@ -77,7 +77,8 @@ func (r *MRPCalculationRepositorySQLC) MachinePlanningWindows(ctx context.Contex
  JOIN machine_types mt ON mt.code=m.machine_type_code AND mt.enterprise_id=m.enterprise_id AND mt.is_active
  LEFT JOIN machine_calendars c ON c.id=m.calendar_id AND c.enterprise_id=$2
  LEFT JOIN machine_calendar_intervals i ON i.calendar_id=c.id AND i.weekday=EXTRACT(DOW FROM day)
- WHERE i.id IS NOT NULL OR m.calendar_id IS NULL AND EXTRACT(ISODOW FROM day)<6
+ WHERE (i.id IS NOT NULL OR m.calendar_id IS NULL AND EXTRACT(ISODOW FROM day)<6)
+   AND NOT erp_maquina_sem_operador($2,m.id,day::date) -- sem operador presente (férias, afastamento): dia fora
 ), aj AS (SELECT c.hours_per_day::float8 AS h FROM planning_scenario_changes c JOIN planning_scenarios s ON s.id=c.scenario_id
  WHERE s.scenario_plan_code=$5 AND s.enterprise_id=$2 AND c.kind='CAPACIDADE' AND c.machine_id=$1 AND c.hours_per_day IS NOT NULL
  ORDER BY c.id DESC LIMIT 1)

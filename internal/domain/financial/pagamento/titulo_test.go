@@ -1,0 +1,44 @@
+package pagamento
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/shopspring/decimal"
+)
+
+func TestResolver(t *testing.T) {
+	cb, _ := boletoValido("237", "10000000150075", "1090000000000123456789012")
+	base := Titulo{Aprovado: true, Origem: "FOLHA", CPFCNPJ: "11144477735", Saldo: decimal.RequireFromString("1500.75")}
+	casos := []struct {
+		nome  string
+		mudar func(*Titulo)
+		meio  Meio
+		falta string
+	}{
+		{"mesmo banco", func(x *Titulo) { x.Banco, x.Agencia, x.Conta = "341", "0450", "12345-6" }, CreditoEmConta, ""},
+		{"outro banco", func(x *Titulo) { x.Banco, x.Agencia, x.Conta = "237", "2201", "7788-9" }, TED, ""},
+		{"só PIX", func(x *Titulo) { x.ChavePix = "a@b.com" }, PIX, ""},
+		{"sem nada", func(*Titulo) {}, "", "sem conta nem chave"},
+		{"sem CPF", func(x *Titulo) { x.CPFCNPJ = ""; x.ChavePix = "a@b.com" }, "", "sem CPF"},
+		{"não aprovado", func(x *Titulo) { x.Aprovado = false; x.ChavePix = "a@b.com" }, "", "não aprovado"},
+		{"fornecedor sem código", func(x *Titulo) { x.Origem = "CONTAS_PAGAR" }, "", "linha digitável"},
+		{"boleto", func(x *Titulo) { x.Origem = "CONTAS_PAGAR"; x.CodigoBarras = cb }, Boleto, ""},
+		{"boleto com outro valor", func(x *Titulo) { x.CodigoBarras = cb; x.Saldo = decimal.NewFromInt(10) }, Boleto, "difere"},
+	}
+	for _, c := range casos {
+		x := base
+		c.mudar(&x)
+		x.Resolver("341")
+		if x.Meio != c.meio || (c.falta == "") != (x.Problema == "") || !strings.Contains(x.Problema, c.falta) {
+			t.Errorf("%s: meio %q problema %q", c.nome, x.Meio, x.Problema)
+		}
+	}
+	x := base
+	x.Banco, x.Agencia, x.Conta = "341", "0450", "12345-6"
+	x.Resolver("341")
+	p := x.Pagamento("9", x.Vencimento)
+	if p.Conta != "12345" || p.ContaDV != "6" || p.Agencia != "0450" || p.AgenciaDV != "" || !p.Salario {
+		t.Fatalf("pagamento: %+v", p)
+	}
+}

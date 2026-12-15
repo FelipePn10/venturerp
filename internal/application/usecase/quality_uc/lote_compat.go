@@ -94,6 +94,16 @@ func (uc *QualityUseCase) CreateRecord(ctx context.Context, dto request.CreateQu
 	if err != nil {
 		return nil, err
 	}
+	// Abertura, medições e decisão são passos separados: se um falhar depois
+	// da abertura, o lote é cancelado com o motivo — antes ficava ABERTO,
+	// órfão, para sempre na fila de inspeção (QA-091).
+	loteID := r.ID
+	desfazer := func(causa error) (*response.QualityRecordResponse, error) {
+		if _, err := lu.Cancelar(ctx, loteID, "registro de qualidade não concluído: "+causa.Error()); err != nil {
+			return nil, fmt.Errorf("%w (e o lote %d não pôde ser cancelado: %v)", causa, loteID, err)
+		}
+		return nil, causa
+	}
 	if len(dto.Measurements) > 0 {
 		indice := map[int64]int{}
 		porOrigem := map[int64]int64{}
@@ -106,14 +116,14 @@ func (uc *QualityUseCase) CreateRecord(ctx context.Context, dto request.CreateQu
 		for _, m := range dto.Measurements {
 			id, ok := porOrigem[m.CharacteristicID]
 			if !ok {
-				return nil, errorsuc.NewValidationError(fmt.Sprintf("a característica %d não é do plano %d", m.CharacteristicID, dto.PlanID))
+				return desfazer(errorsuc.NewValidationError(fmt.Sprintf("a característica %d não é do plano %d", m.CharacteristicID, dto.PlanID)))
 			}
 			indice[id]++
 			v, conforme := m.MeasuredValue, m.IsConformant
 			rs = append(rs, lote_uc.ResultadoDTO{CaracteristicaID: id, AmostraIndice: indice[id], Valor: &v, Conforme: &conforme})
 		}
 		if r, err = lu.GravarResultados(ctx, r.ID, rs); err != nil {
-			return nil, err
+			return desfazer(err)
 		}
 	}
 	if resultado != "PENDENTE" {
@@ -133,7 +143,7 @@ func (uc *QualityUseCase) CreateRecord(ctx context.Context, dto request.CreateQu
 			}
 		}
 		if r, err = lu.Decidir(ctx, r.ID, dec); err != nil {
-			return nil, err
+			return desfazer(err)
 		}
 	}
 	return registroDoLote(r.Lote), nil
@@ -187,15 +197,17 @@ func (uc *QualityUseCase) ListRecordsByItem(ctx context.Context, itemCode int64)
 
 // loteDaNC resolve o quality_record_id que a tela manda: registro antigo
 // continua apontado; registro novo é o lote.
-func (uc *QualityUseCase) loteDaNC(ctx context.Context, registro *int64) (legado *int64, lote *int64) {
+// Registro que não é desta empresa (nem lote, nem registro antigo) é recusado:
+// antes passava direto e a NC apontava para a inspeção de outra empresa (QA-068).
+func (uc *QualityUseCase) loteDaNC(ctx context.Context, registro *int64) (legado *int64, lote *int64, err error) {
 	if registro == nil || uc.Lotes == nil {
-		return registro, nil
+		return registro, nil, nil
 	}
 	if l, err := uc.Lotes.ObterPorLegado(ctx, legadoRegistro, *registro); err == nil {
-		return registro, &l.ID
+		return registro, &l.ID, nil
 	}
 	if r, err := uc.Lotes.Obter(ctx, *registro); err == nil {
-		return nil, &r.ID
+		return nil, &r.ID, nil
 	}
-	return registro, nil
+	return nil, nil, errorsuc.NewNotFoundError(fmt.Sprintf("o registro de inspeção %d não existe nesta empresa", *registro))
 }

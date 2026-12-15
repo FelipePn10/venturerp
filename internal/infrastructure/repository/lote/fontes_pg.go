@@ -30,10 +30,21 @@ func (f *Fontes) RoteiroDeRecebimento(ctx context.Context, item int64, mask stri
 	}
 	var fonte dom.Fonte
 	var rota, almox int64
-	err = f.pool.QueryRow(ctx, `SELECT id, inspection_warehouse_id, sampling_procedure_id FROM receiving_inspection_routes
-		 WHERE enterprise_code = $1 AND is_active AND basis = 'ITEM' AND item_code = $2 AND (mask = $3 OR mask = '')
-		   AND valid_from <= CURRENT_DATE AND (valid_to IS NULL OR valid_to >= CURRENT_DATE)
-		 ORDER BY CASE WHEN mask = $3 THEN 0 ELSE 1 END, valid_from DESC, id DESC LIMIT 1`, codigo, item, mask).
+	// Roteiro do item; sem ele, o da classificação mais específica do item
+	// (QA-080: o roteiro por classificação era cadastrável mas nunca usado).
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = f.pool.QueryRow(ctx, `SELECT r.id, r.inspection_warehouse_id, r.sampling_procedure_id FROM receiving_inspection_routes r
+		 WHERE r.enterprise_code = $1 AND r.is_active
+		   AND r.valid_from <= CURRENT_DATE AND (r.valid_to IS NULL OR r.valid_to >= CURRENT_DATE)
+		   AND ((r.basis = 'ITEM' AND r.item_code = $2 AND (r.mask = $3 OR r.mask = ''))
+		     OR (r.basis = 'CLASSIFICATION' AND EXISTS (
+		          SELECT 1 FROM item_classification_assignments a JOIN item_classifications c ON c.id = a.classification_id
+		           WHERE a.enterprise_id = $4 AND a.item_code = $2 AND c.code LIKE r.classification_code || '%')))
+		 ORDER BY CASE WHEN r.basis = 'ITEM' THEN 0 ELSE 1 END, CASE WHEN r.mask = $3 THEN 0 ELSE 1 END,
+		          length(COALESCE(r.classification_code,'')) DESC, r.valid_from DESC, r.id DESC LIMIT 1`, codigo, item, mask, empresa).
 		Scan(&rota, &almox, &fonte.ProcedimentoID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

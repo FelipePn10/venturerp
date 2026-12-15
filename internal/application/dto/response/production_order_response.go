@@ -57,6 +57,17 @@ type ProductionAppointmentResponse struct {
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 	CreatedBy         uuid.UUID `json:"created_by"`
+	OperationID       *int64    `json:"operation_id,omitempty"`
+	// Crew: a equipe (horas por pessoa); Warnings: avisos da gravação.
+	Crew     []AppointmentWorkerResponse `json:"crew,omitempty"`
+	Warnings []string                    `json:"warnings,omitempty"`
+}
+
+type AppointmentWorkerResponse struct {
+	EmployeeID           int64   `json:"employee_id"`
+	Name                 string  `json:"name"`
+	Hours                string  `json:"hours"`
+	QualificationMissing *string `json:"qualification_missing,omitempty"`
 }
 
 // ProductionConsumptionResponse is the API representation of a production consumption.

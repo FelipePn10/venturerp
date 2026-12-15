@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/shopspring/decimal"
+	"strconv"
 	"testing"
 	"time"
 
@@ -34,7 +35,13 @@ func TestProcurementIsIsolatedByTenant(t *testing.T) {
 	supplier := int64(1_690_000_000 + testutil.UniqueCode()%10_000_000)
 
 	// A lista de roteiros de inspeção (VINS0200) mostra só os da empresa.
-	if _, err := pool.Exec(context.Background(), `INSERT INTO receiving_inspection_routes(enterprise_code,basis,classification_code,inspection_warehouse_id) VALUES($1,'CLASSIFICATION','CHAPA',1)`, a.Code); err != nil {
+	// O depósito de inspeção é da própria empresa (migração 550 recusa o de outra).
+	var almox int64
+	if err := pool.QueryRow(context.Background(), `INSERT INTO warehouse(code,description,created_by,location,type,disposition,reservations_allowed,enterprise_id)
+		VALUES($1,'Inspeção',$2,'INTERNO','NORMAL',TRUE,TRUE,$3) RETURNING id`, strconv.FormatInt(testutil.UniqueCode(), 10), testutil.Actor(t, pool), a.ID).Scan(&almox); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(context.Background(), `INSERT INTO receiving_inspection_routes(enterprise_code,basis,classification_code,inspection_warehouse_id) VALUES($1,'CLASSIFICATION','CHAPA',$2)`, a.Code, almox); err != nil {
 		t.Fatal(err)
 	}
 	if l, err := repo.ListReceivingInspectionRoutes(b.Ctx); err != nil || len(l) != 0 {

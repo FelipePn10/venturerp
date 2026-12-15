@@ -147,7 +147,7 @@ func (h *CapaHandler) Usuarios(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *CapaHandler) NCs(w http.ResponseWriter, r *http.Request) {
-	item, ok1 := inteiroDaConsulta(r, "item")
+	item, ok1 := itemDaConsulta(r)
 	fornecedor, ok2 := inteiroDaConsulta(r, "fornecedor")
 	if !ok1 || !ok2 {
 		security.RespondError(w, http.StatusBadRequest, "filtro inválido")

@@ -31,9 +31,13 @@ type ShipmentResponse struct {
 	VehiclePlate      *string    `json:"vehicle_plate,omitempty"`
 	DriverName        *string    `json:"driver_name,omitempty"`
 	DriverDocument    *string    `json:"driver_document,omitempty"`
+	DriverEmployeeID  *int64     `json:"driver_employee_id,omitempty"`
 	ANTTCode          *string    `json:"antt_code,omitempty"`
 	Seals             *string    `json:"seals,omitempty"`
 	EstimatedDelivery *time.Time `json:"estimated_delivery,omitempty"`
+
+	SeparatorEmployeeID *int64 `json:"separator_employee_id,omitempty"`
+	CheckerEmployeeID   *int64 `json:"checker_employee_id,omitempty"`
 
 	// Vínculo fiscal.
 	FiscalExitID *int64  `json:"fiscal_exit_id,omitempty"`
@@ -108,6 +112,7 @@ type ShipmentLoadResponse struct {
 	VehiclePlate      *string    `json:"vehicle_plate,omitempty"`
 	DriverName        *string    `json:"driver_name,omitempty"`
 	DriverDocument    *string    `json:"driver_document,omitempty"`
+	DriverEmployeeID  *int64     `json:"driver_employee_id,omitempty"`
 	RouteCode         *string    `json:"route_code,omitempty"`
 	Origin            *string    `json:"origin,omitempty"`
 	Destination       *string    `json:"destination,omitempty"`

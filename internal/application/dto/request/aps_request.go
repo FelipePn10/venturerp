@@ -82,10 +82,8 @@ type EmployeeFunctionDTO struct {
 	IsManager    bool   `json:"is_manager"`
 }
 type EmployeeSequencingProfileDTO struct {
-	Contacts    []EmployeeContactDTO  `json:"contacts"`
-	Functions   []EmployeeFunctionDTO `json:"functions"`
-	CreditLimit string                `json:"credit_limit"`
-	ValidUntil  *time.Time            `json:"valid_until,omitempty"`
+	Contacts  []EmployeeContactDTO  `json:"contacts"`
+	Functions []EmployeeFunctionDTO `json:"functions"`
 }
 type ServiceItemDTO struct {
 	ItemCode int64  `json:"item_code"`

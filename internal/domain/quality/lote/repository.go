@@ -49,6 +49,8 @@ type Repository interface {
 	Listar(ctx context.Context, f Filtro) ([]Lote, error)
 	// GravarResultados grava (ou corrige) resultados de um lote aberto.
 	GravarResultados(ctx context.Context, loteID int64, rs []Resultado, ator uuid.UUID) error
+	// DefinirInspetor troca (ou tira) o inspetor de um lote aberto.
+	DefinirInspetor(ctx context.Context, loteID int64, employeeID *int64) error
 	// Decidir trava o lote, chama preparar com ele e os almoxarifados da
 	// empresa (validação e efeitos calculados sobre o estado travado) e grava a
 	// decisão, o estoque, a amostragem e a NC numa transação só.

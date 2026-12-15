@@ -16,6 +16,7 @@ import (
 	cuttingentity "github.com/FelipePn10/panossoerp/internal/domain/cutting_plan/entity"
 	cuttingrepo "github.com/FelipePn10/panossoerp/internal/domain/cutting_plan/repository"
 	employeeentity "github.com/FelipePn10/panossoerp/internal/domain/employee/entity"
+	employeerepo "github.com/FelipePn10/panossoerp/internal/domain/employee/repository"
 	priorityentity "github.com/FelipePn10/panossoerp/internal/domain/order_priority/entity"
 	quotationentity "github.com/FelipePn10/panossoerp/internal/domain/sales_quotation/entity"
 	quotationrepo "github.com/FelipePn10/panossoerp/internal/domain/sales_quotation/repository"
@@ -122,7 +123,11 @@ func TestSalesQuotationInvalidCancellationReasonIsNot500(t *testing.T) {
 	}
 }
 
-type employeeValidationRepo struct{ duplicate bool }
+// Embute a interface: o caso de uso de inclusão só chama Create.
+type employeeValidationRepo struct {
+	employeerepo.EmployeeRepository
+	duplicate bool
+}
 
 func (r employeeValidationRepo) Create(_ context.Context, e *employeeentity.Employee) (*employeeentity.Employee, error) {
 	if r.duplicate {
@@ -130,26 +135,13 @@ func (r employeeValidationRepo) Create(_ context.Context, e *employeeentity.Empl
 	}
 	return e, nil
 }
-func (employeeValidationRepo) Update(context.Context, *employeeentity.Employee) (*employeeentity.Employee, error) {
-	panic("unused")
-}
-func (employeeValidationRepo) GetByCode(context.Context, int64) (*employeeentity.Employee, error) {
-	panic("unused")
-}
-func (employeeValidationRepo) List(context.Context) ([]*employeeentity.Employee, error) {
-	panic("unused")
-}
-func (employeeValidationRepo) ListByRole(context.Context, string) ([]*employeeentity.Employee, error) {
-	panic("unused")
-}
-func (employeeValidationRepo) Deactivate(context.Context, int64) error { panic("unused") }
 
 func TestEmployeeValidationErrorsAreNot500(t *testing.T) {
 	cases := []struct {
 		name, body string
 		repo       employeeValidationRepo
 		want       int
-	}{{"zero code", `{"code":0,"name":"Ana"}`, employeeValidationRepo{}, http.StatusUnprocessableEntity}, {"negative code", `{"code":-1,"name":"Ana"}`, employeeValidationRepo{}, http.StatusUnprocessableEntity}, {"empty name", `{"code":1,"name":""}`, employeeValidationRepo{}, http.StatusUnprocessableEntity}, {"duplicate", `{"code":1,"name":"Ana"}`, employeeValidationRepo{duplicate: true}, http.StatusConflict}}
+	}{{"bad contract", `{"name":"Ana","contract_type":"XYZ"}`, employeeValidationRepo{}, http.StatusUnprocessableEntity}, {"negative code", `{"code":-1,"name":"Ana"}`, employeeValidationRepo{}, http.StatusUnprocessableEntity}, {"empty name", `{"code":1,"name":""}`, employeeValidationRepo{}, http.StatusUnprocessableEntity}, {"duplicate", `{"code":1,"name":"Ana"}`, employeeValidationRepo{duplicate: true}, http.StatusConflict}}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			uc := &employeeuc.CreateEmployeeUseCase{Repo: tt.repo, Auth: desktopValidationAuth{}}

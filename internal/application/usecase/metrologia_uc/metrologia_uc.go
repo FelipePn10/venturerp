@@ -137,12 +137,7 @@ func (uc *UseCase) Baixar(ctx context.Context, id int64, motivo string) (*Instru
 	if motivo == "" {
 		return nil, errorsuc.NewValidationError("informe o motivo da baixa")
 	}
-	i, err := uc.Repo.Obter(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	i.Status, i.MotivoStatus, i.UpdatedBy = "BAIXADO", &motivo, uc.ator(ctx)
-	if err := uc.Repo.Salvar(ctx, i); err != nil {
+	if err := uc.Repo.Baixar(ctx, id, motivo, uc.ator(ctx)); err != nil {
 		return nil, err
 	}
 	return uc.Obter(ctx, id)

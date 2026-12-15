@@ -500,7 +500,11 @@ func (uc *CreateFiscalExitUseCase) tirarIBSCBSDoPreco(ctx context.Context, dto *
 		}
 		return trib, err
 	}
-	total := ajustarPrecosEmbutidos(dto.Itens, est.Grupos, doPedido)
+	outros := make([]decimal.Decimal, len(dto.Itens))
+	for i, l := range linhas {
+		outros[i] = l.Base.Frete.Add(l.Base.Seguro).Add(l.Base.Outras).Sub(l.Base.Desconto)
+	}
+	total := ajustarPrecosEmbutidos(dto.Itens, est.Grupos, outros, doPedido)
 	for i := range dto.Itens {
 		op.Itens[i].ValorUnitario = dto.Itens[i].UnitPrice
 	}
@@ -509,9 +513,9 @@ func (uc *CreateFiscalExitUseCase) tirarIBSCBSDoPreco(ctx context.Context, dto *
 }
 
 // ajustarPrecosEmbutidos tira o IBS/CBS do preço das linhas vindas de pedido
-// (vProd = P × P / (P + T)) e devolve o total dos produtos. Linha avulsa fica
-// com o preço digitado.
-func ajustarPrecosEmbutidos(itens []request.CreateFiscalExitItemDTO, grupos []reforma.Grupo, doPedido func(int) bool) decimal.Decimal {
+// (reforma.ValorSemTributoEmbutido, com frete/seguro/desconto da linha em
+// outros) e devolve o total dos produtos. Linha avulsa fica com o preço digitado.
+func ajustarPrecosEmbutidos(itens []request.CreateFiscalExitItemDTO, grupos []reforma.Grupo, outros []decimal.Decimal, doPedido func(int) bool) decimal.Decimal {
 	total := decimal.Zero
 	for i := range itens {
 		it := &itens[i]
@@ -521,7 +525,11 @@ func ajustarPrecosEmbutidos(itens []request.CreateFiscalExitItemDTO, grupos []re
 			continue
 		}
 		g := grupos[i]
-		vProd := reforma.ValorSemTributoEmbutido(preco, g.IBS.Add(g.CBS.Valor)).Round(2)
+		o := decimal.Zero
+		if i < len(outros) {
+			o = outros[i]
+		}
+		vProd := reforma.ValorSemTributoEmbutido(preco, o, g.IBS.Add(g.CBS.Valor)).Round(2)
 		it.UnitPrice = vProd.Div(it.Quantity).Round(6)
 		it.TotalPrice = vProd
 		total = total.Add(vProd)

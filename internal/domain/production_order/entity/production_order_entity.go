@@ -81,6 +81,20 @@ type ProductionAppointment struct {
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 	CreatedBy         uuid.UUID
+	// OperationID é a etapa da OF apontada (production_order_operations.id).
+	OperationID *int64
+	// Crew são as pessoas e horas do apontamento (horas por pessoa).
+	Crew []AppointmentWorker
+	// Warnings: avisos do apontamento (habilitação vencida…); não são gravados.
+	Warnings []string
+}
+
+// AppointmentWorker é uma pessoa da equipe de um apontamento.
+type AppointmentWorker struct {
+	EmployeeID           int64
+	Name                 string
+	Hours                decimal.Decimal
+	QualificationMissing *string
 }
 
 type ProductionConsumption struct {

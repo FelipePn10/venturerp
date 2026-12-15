@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
@@ -179,10 +180,45 @@ func (r *FiscalRepositoryPG) TravarRomaneio(ctx context.Context, shipmentCode in
 		fmt.Sprintf("o romaneio %d está sendo faturado por outro usuário neste momento; aguarde e atualize a tela", shipmentCode))
 }
 
+type chaveSessaoDeTravas struct{}
+
+// SessaoDeTravas reserva UMA conexão para todas as travas de faturamento de
+// uma operação (a carga trava cada romaneio e cada pedido). Antes cada trava
+// segurava a sua conexão: carga com N romaneios esgotava o pool e a própria
+// requisição ficava esperando por uma conexão que ela mesma segurava (QA-042).
+// As travas são pg_try_advisory_lock — não esperam —, então duas operações
+// não se travam uma à outra. fim solta todas e devolve a conexão.
+func (r *FiscalRepositoryPG) SessaoDeTravas(ctx context.Context) (context.Context, func(), error) {
+	conn, err := r.pool.Acquire(ctx)
+	if err != nil {
+		return ctx, func() {}, fmt.Errorf("reservando conexão para o faturamento: %w", err)
+	}
+	fim := func() {
+		c := context.WithoutCancel(ctx)
+		if _, err := conn.Exec(c, `SELECT pg_advisory_unlock_all()`); err != nil {
+			_ = conn.Conn().Close(c)
+		}
+		conn.Release()
+	}
+	return context.WithValue(ctx, chaveSessaoDeTravas{}, conn), fim, nil
+}
+
 func (r *FiscalRepositoryPG) travarFaturamento(ctx context.Context, tipo string, codigo int64, ocupado string) (func(), error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if sessao, ok := ctx.Value(chaveSessaoDeTravas{}).(*pgxpool.Conn); ok {
+		chave := fmt.Sprintf("%s:%d:%d", tipo, empresa, codigo)
+		var obtido bool
+		if err := sessao.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, chave).Scan(&obtido); err != nil {
+			return nil, fmt.Errorf("bloqueando %s %d: %w", tipo, codigo, err)
+		}
+		if !obtido {
+			return nil, errorsuc.NewConflictError(ocupado)
+		}
+		// A conexão é da sessão: quem solta tudo é o fim da sessão.
+		return func() {}, nil
 	}
 	conn, err := r.pool.Acquire(ctx)
 	if err != nil {

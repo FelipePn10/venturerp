@@ -116,9 +116,14 @@ type Shipment struct {
 	VehiclePlate      *string
 	DriverName        *string
 	DriverDocument    *string
+	DriverEmployeeID  *int64 // motorista da casa (funcionário); vazio = terceiro
 	ANTTCode          *string
 	Seals             *string
 	EstimatedDelivery *time.Time
+
+	// Quem separou e quem conferiu (função Conferente / separador); opcionais.
+	SeparatorEmployeeID *int64
+	CheckerEmployeeID   *int64
 
 	// Vínculo com a NF-e (saída fiscal) deste carregamento.
 	FiscalExitID *int64
@@ -208,6 +213,7 @@ type ShipmentLoad struct {
 	VehiclePlate      *string
 	DriverName        *string
 	DriverDocument    *string
+	DriverEmployeeID  *int64 // motorista da casa (funcionário); vazio = terceiro
 	RouteCode         *string
 	Origin            *string
 	Destination       *string

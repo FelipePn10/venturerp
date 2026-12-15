@@ -237,6 +237,35 @@ func (r *MaintenanceRepositorySQLC) UpdateOrder(ctx context.Context, o *entity.M
 	return orderRowToEntity(row), nil
 }
 
+func (r *MaintenanceRepositorySQLC) AvancarOrdem(ctx context.Context, o *entity.MaintenanceOrder, de entity.OrderStatus, proxima *time.Time) error {
+	if _, err := r.GetOrderByID(ctx, o.ID); err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx,
+		`UPDATE maintenance_orders SET status=$1, actual_hours=$2, started_at=$3, completed_at=$4, notes=$5, updated_at=NOW()
+		  WHERE id=$6 AND status=$7`,
+		string(o.Status), o.ActualHours, o.StartedAt, o.CompletedAt, o.Notes, o.ID, string(de))
+	if err != nil {
+		return fmt.Errorf("atualizando a ordem de manutenção %d: %w", o.ID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errorsuc.NewConflictError(fmt.Sprintf("a ordem de manutenção %d mudou enquanto era alterada; atualize a tela", o.ID))
+	}
+	if proxima != nil {
+		if _, err := tx.Exec(ctx,
+			`UPDATE maintenance_plans SET last_executed_at=$1, next_scheduled_at=$2, updated_at=NOW() WHERE id=$3`,
+			o.CompletedAt, *proxima, o.PlanID); err != nil {
+			return fmt.Errorf("registrando a execução no plano %d: %w", o.PlanID, err)
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 func (r *MaintenanceRepositorySQLC) GetOrderByID(ctx context.Context, id int64) (*entity.MaintenanceOrder, error) {
 	if r.pool != nil {
 		enterpriseID, err := tenant.ID(ctx)
