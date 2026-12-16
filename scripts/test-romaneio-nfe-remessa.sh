@@ -59,10 +59,10 @@ EID = int(sql("select id from enterprise order by id limit 1"))
 
 # ── Pedido → romaneio → NF-e ────────────────────────────────────────────────
 secao("Romaneio e NF-e do pedido (U, Y, W, Z)")
-# Pedido sem nota nem romaneio, com almoxarifado em toda linha e saldo livre
+# Pedido liberado (o bloqueado só reserva no desbloqueio), sem nota nem romaneio, com almoxarifado em toda linha e saldo livre
 # nele: a reserva feita aqui tem de voltar depois do cancelamento da NF-e.
 so = sql("""with livre as (select b.item_code, b.warehouse_id, sum(b.quantity - b.reserved_qty) q from stock_balances b group by 1, 2)
- select so.code from sales_orders so where so.status='P' and so.enterprise_code=(select code from enterprise where id=%d)
+ select so.code from sales_orders so where so.status='P' and not so.is_blocked and so.enterprise_code=(select code from enterprise where id=%d)
  and not exists(select 1 from shipments s where s.sales_order_code=so.code)
  and not exists(select 1 from fiscal_exits e where e.sales_order_code=so.code and e.status <> 'CANCELLED')
  and exists(select 1 from sales_order_items l where l.sales_order_code=so.code and l.is_active)
