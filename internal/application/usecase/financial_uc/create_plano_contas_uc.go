@@ -43,7 +43,14 @@ func (uc *CreatePlanoContasUseCase) Execute(
 	}
 	// Conta-pai que não existe deixava a árvore com um galho solto: a conta
 	// aparecia no nível certo, mas fora de qualquer grupo nos relatórios.
-	if err := conferirContaPai(ctx, uc.Repo, p.Codigo, p.ParentCode); err != nil {
+	if p.ParentCode == nil {
+		pai, err := paiPeloCodigo(ctx, uc.Repo, p.Codigo, p.Tipo)
+		if err != nil {
+			return nil, err
+		}
+		p.ParentCode = pai
+	}
+	if err := conferirContaPai(ctx, uc.Repo, p.Codigo, p.Tipo, p.ParentCode, true); err != nil {
 		return nil, err
 	}
 	p.Nivel = dto.Nivel

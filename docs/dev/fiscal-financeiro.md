@@ -1736,8 +1736,12 @@ O campo `parcelas` é uma string de dias separados por vírgula. `"0"` = à vist
 | `natureza` | `DEBITO`, `CREDITO` | Natureza do lançamento |
 
 `tipo`, `natureza` e conta-pai são conferidos no cadastro: conta-pai que não
-existe (ou está inativa) na empresa responde **422**; código repetido, **409**.
-`nivel` ausente é calculado pelos segmentos do código (`3.1.01` → 3).
+existe, está inativa, é de **outro tipo** ou **já recebe lançamento** (conta pai é
+só agrupadora) responde **422**; código repetido, **409**.
+`nivel` ausente é calculado pelos segmentos do código (`3.1.01` → 3). Sem
+`parent_code`, o pai é tirado do código (`4.1.01` → `4.1`) quando essa conta existe e
+aceita a filha; se não aceita, a conta fica sem pai (v1.19.36 — as contas soltas da
+Usimac nasceram assim).
 
 ---
 
@@ -1760,12 +1764,19 @@ Regras (nos casos de uso, `financial_uc/manutencao_cadastro_uc.go`):
   e, para o centro, referências do plano contábil (ECD). Para a conta, também as
   **contas filhas**. Metade dessas colunas não tem FK — a conferência é feita no
   código, não confiada ao banco.
-- **Com uso**, só `descricao` e a situação (`is_active`) mudam. Trocar código,
-  tipo, natureza ou conta-pai responde **409** listando o uso: reclassificaria
+- **Com uso**, só `descricao`, a situação (`is_active`) e a **conta-pai** mudam.
+  Trocar código, tipo ou natureza responde **409** listando o uso: reclassificaria
   títulos e notas já lançados (o DRE de um mês fechado mudaria de linha). A saída
-  é cadastrar uma conta nova e desativar a antiga.
-- **Sem uso**, a estrutura muda, com conferência de conta-pai (existe, ativa, não
-  é a própria conta nem descendente dela) e `nivel` recalculado.
+  é cadastrar uma conta nova e desativar a antiga. A conta-pai muda porque nenhum
+  lançamento guarda o pai — é só a árvore (v1.19.36, pedido da Usimac).
+- **Conta agrupadora** (o único uso são as filhas) troca tipo e natureza quando
+  **todas** as filhas já são do tipo novo — é o conserto de um grupo cadastrado
+  errado; filha de outro tipo responde 409 dizendo qual. O código segue travado.
+- **Conta-pai nova** (no cadastro ou na troca): existe, ativa, do **mesmo tipo**, sem
+  lançamento próprio e sem ciclo (não é a própria conta nem descendente dela);
+  `nivel` recalculado. A conta que já é pai e continua pai não é reconferida no uso.
+- Ainda não travado: lançar título ou nota numa conta que já é pai (os caminhos de
+  lançamento conferem só "existe e está ativa").
 - **Desativar** com conta filha ativa → 409; **reativar** com a conta-pai inativa
   → 409. Inativo some das escolhas, e o histórico continua apontando para ele.
 - **Excluir** com uso → 409 (a mensagem sugere desativar).

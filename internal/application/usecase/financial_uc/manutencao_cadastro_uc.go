@@ -76,9 +76,11 @@ func ehNaoEncontrado(err error) bool {
 	return errors.As(err, &nf)
 }
 
-// conferirContaPai: a conta-pai existe na empresa, está ativa e não é a própria
-// conta nem descendente dela (o que faria um ciclo na árvore).
-func conferirContaPai(ctx context.Context, repo repository.FinancialRepository, codigo string, parent *string) error {
+// conferirContaPai: a conta-pai existe na empresa, está ativa, é do mesmo tipo
+// e não é a própria conta nem descendente dela (o que faria um ciclo na árvore).
+// paiNovo liga a trava da conta sintética: o pai escolhido agora não pode ter
+// lançamento próprio, senão o grupo soma título direto e o das filhas juntos.
+func conferirContaPai(ctx context.Context, repo repository.FinancialRepository, codigo, tipo string, parent *string, paiNovo bool) error {
 	if parent == nil {
 		return nil
 	}
@@ -97,8 +99,10 @@ func conferirContaPai(ctx context.Context, repo repository.FinancialRepository, 
 			}
 			return err
 		}
-		if i == 0 && !p.IsActive {
-			return errorsuc.NewValidationError(fmt.Sprintf("a conta-pai %s está inativa — reative-a antes", *parent))
+		if i == 0 {
+			if err := conferirPaiDireto(ctx, repo, p, tipo, paiNovo); err != nil {
+				return err
+			}
 		}
 		if p.ParentCode == nil {
 			return nil
@@ -109,6 +113,90 @@ func conferirContaPai(ctx context.Context, repo repository.FinancialRepository, 
 		atual = *p.ParentCode
 	}
 	return nil
+}
+
+func conferirPaiDireto(ctx context.Context, repo repository.FinancialRepository, p *entity.PlanoContas, tipo string, paiNovo bool) error {
+	if !p.IsActive {
+		return errorsuc.NewValidationError(fmt.Sprintf("a conta-pai %s está inativa — reative-a antes", p.Codigo))
+	}
+	// Despesa debaixo de receita somaria no grupo errado em todo relatório por plano.
+	if tipo != "" && p.Tipo != tipo {
+		return errorsuc.NewValidationError(fmt.Sprintf(
+			"a conta-pai %s é de %s e esta conta é de %s: escolha um pai do mesmo tipo", p.Codigo, p.Tipo, tipo))
+	}
+	if !paiNovo {
+		return nil
+	}
+	usos, err := repo.UsosPlanoContas(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	var lancamentos []entity.UsoCadastro
+	for _, u := range usos {
+		if u.Onde != "contas filhas" {
+			lancamentos = append(lancamentos, u)
+		}
+	}
+	if len(lancamentos) > 0 {
+		return errorsuc.NewValidationError(fmt.Sprintf(
+			"a conta %s já recebe lançamentos em %s e não pode virar conta pai: conta pai é só agrupadora. Escolha outra conta pai",
+			p.Codigo, descreverUsos(lancamentos)))
+	}
+	return nil
+}
+
+// podeReclassificarAgrupadora: a conta que só agrupa (o único uso são as filhas,
+// nenhum lançamento) troca tipo e natureza quando TODAS as filhas já são do tipo
+// novo — é como se corrige um grupo cadastrado errado (a "4 CONTA" da Usimac,
+// RECEITA com filhas DESPESA). O código continua travado: as filhas apontam para ele.
+func podeReclassificarAgrupadora(ctx context.Context, repo repository.FinancialRepository, atual, novo *entity.PlanoContas, usos []entity.UsoCadastro) (bool, error) {
+	if len(usos) == 0 || novo.Codigo != atual.Codigo {
+		return false, nil
+	}
+	for _, u := range usos {
+		if u.Onde != "contas filhas" {
+			return false, nil
+		}
+	}
+	todas, err := repo.ListPlanoContasComInativos(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range todas {
+		if c.ParentCode != nil && *c.ParentCode == atual.Codigo && c.Tipo != novo.Tipo {
+			return false, errorsuc.NewConflictError(fmt.Sprintf(
+				"a conta %s agrupa a conta %s, que é de %s: o grupo só muda de tipo quando todas as filhas já são do tipo novo",
+				atual.Codigo, c.Codigo, c.Tipo))
+		}
+	}
+	return true, nil
+}
+
+// paiPeloCodigo: sem conta pai informada, a conta 4.1.01 vai para debaixo da 4.1
+// quando ela existe e aceita a filha. Foi assim que a Usimac ficou com as contas
+// soltas: o código dizia o grupo, mas o pai ficou em branco.
+// Pai que não aceita a filha (inativo, outro tipo, com lançamento) não é
+// adivinhado: a conta fica sem pai, como o usuário mandou. Falha de leitura é erro.
+func paiPeloCodigo(ctx context.Context, repo repository.FinancialRepository, codigo, tipo string) (*string, error) {
+	i := strings.LastIndex(codigo, ".")
+	if i <= 0 {
+		return nil, nil
+	}
+	pai := codigo[:i]
+	p, err := repo.GetPlanoContasPorCodigo(ctx, pai)
+	if err != nil {
+		if ehNaoEncontrado(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if err := conferirPaiDireto(ctx, repo, p, tipo, true); err != nil {
+		if _, recusa := errorsuc.AsValidation(err); recusa {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &pai, nil
 }
 
 // ---------- Plano de contas ----------
@@ -189,8 +277,12 @@ func (uc *UpdatePlanoContasUseCase) Execute(ctx context.Context, id int64, dto r
 		return nil, errorsuc.NewValidationError("a descrição é obrigatória")
 	}
 
-	estrutural := novo.Codigo != atual.Codigo || novo.Tipo != atual.Tipo ||
-		novo.Natureza != atual.Natureza || !mesmoTexto(novo.ParentCode, atual.ParentCode)
+	// Código, tipo e natureza ficam gravados em título e nota: em uso, não mudam.
+	// A conta pai só arruma a árvore (nenhum lançamento guarda o pai), então muda
+	// mesmo em uso, com as travas de conferirContaPai.
+	travado := novo.Codigo != atual.Codigo || novo.Tipo != atual.Tipo || novo.Natureza != atual.Natureza
+	mudaPai := !mesmoTexto(novo.ParentCode, atual.ParentCode)
+	estrutural := travado || mudaPai
 	if estrutural {
 		if !tiposPlanoContas[novo.Tipo] {
 			return nil, errorsuc.NewValidationError("tipo inválido: use RECEITA, DESPESA, ATIVO, PASSIVO ou PATRIMONIO")
@@ -198,13 +290,19 @@ func (uc *UpdatePlanoContasUseCase) Execute(ctx context.Context, id int64, dto r
 		if !naturezasPlanoConta[novo.Natureza] {
 			return nil, errorsuc.NewValidationError("natureza inválida: use DEBITO ou CREDITO")
 		}
+	}
+	if travado {
 		usos, err := uc.Repo.UsosPlanoContas(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		if len(usos) > 0 {
+		agrupadora, err := podeReclassificarAgrupadora(ctx, uc.Repo, atual, &novo, usos)
+		if err != nil {
+			return nil, err
+		}
+		if len(usos) > 0 && !agrupadora {
 			return nil, errorsuc.NewConflictError(fmt.Sprintf(
-				"a conta %s já está em uso em %s: só a descrição e a situação podem mudar. Para outra classificação, cadastre uma conta nova e desative esta",
+				"a conta %s já está em uso em %s: só a descrição, a situação e a conta pai podem mudar. Para outra classificação, cadastre uma conta nova e desative esta",
 				atual.Codigo, descreverUsos(usos)))
 		}
 		if novo.Codigo != atual.Codigo {
@@ -214,7 +312,9 @@ func (uc *UpdatePlanoContasUseCase) Execute(ctx context.Context, id int64, dto r
 				return nil, err
 			}
 		}
-		if err := conferirContaPai(ctx, uc.Repo, novo.Codigo, novo.ParentCode); err != nil {
+	}
+	if estrutural {
+		if err := conferirContaPai(ctx, uc.Repo, novo.Codigo, novo.Tipo, novo.ParentCode, mudaPai); err != nil {
 			return nil, err
 		}
 		novo.Nivel = nivelDoCodigo(novo.Codigo)
