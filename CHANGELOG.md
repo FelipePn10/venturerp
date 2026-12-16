@@ -6,6 +6,12 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.36] — 2026-12-16
+
+- fix(fiscal): nota de retorno com várias NF-e do cliente e dados adicionais completos (`238b80b1`)
+- test: roteiro de romaneio escolhe pedido liberado (`bfde3a97`)
+- fix(financeiro): conta pai do plano de contas muda mesmo em uso, com travas (`52d9550a`)
+
 ## [v1.19.35] — 2026-12-15
 
 - fix(rh): pendência de chamado sem coluna inexistente no banco (`535fda7f`)
