@@ -123,3 +123,42 @@ func TestIntegration_Supplier_GravarConsultaReceita(t *testing.T) {
 		t.Fatalf("histórico da consulta: %q (%v)", motivo, err)
 	}
 }
+
+// Fornecedor excluído e outro cadastrado depois com o mesmo código: o
+// histórico do novo começa no cadastro dele, sem as alterações do anterior.
+func TestIntegration_SupplierHistory_CodigoReaproveitado(t *testing.T) {
+	pool := testutil.Pool(t)
+	bg := context.Background()
+	ator := testutil.Actor(t, pool)
+	a, _ := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		_, _ = pool.Exec(bg, `DELETE FROM suppliers WHERE enterprise_id = ANY($1)`, []int64{a.ID, b.ID})
+	})
+	repo := supplierrepo.New(sqlc.New(pool), pool)
+	uc := supplier_uc.NewSupplierUseCase(repo)
+	f, err := uc.CreateSupplier(a.Ctx, novoFornecedorDTO(cnpjTeste))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := uc.BlockSupplier(a.Ctx, request.BlockSupplierDTO{Code: f.Code, Reason: "golpe", Scope: "TUDO"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DeleteSupplier(a.Ctx, f.Code); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(bg, `INSERT INTO suppliers(code,name,document_type,document_number,created_by,enterprise_id)
+		VALUES($1,'Outro','CNPJ','11444777000161',$2,$3)`, f.Code, ator, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	h, err := repo.ListHistory(a.Ctx, f.Code, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range h {
+		if e.Evento != "CRIACAO" {
+			t.Fatalf("o fornecedor novo herdou o histórico do excluído: %+v", e)
+		}
+	}
+	if len(h) != 1 {
+		t.Fatalf("histórico do novo: %d linhas, quer só a criação", len(h))
+	}
+}

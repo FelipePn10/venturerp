@@ -63,7 +63,15 @@ func TestAlertaDeDocumentoDoFornecedor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	aVencer := fmt.Sprintf("fornecedor:%d:%d:A_VENCER", code, doc)
+	validade := func() string {
+		t.Helper()
+		var v string
+		if err := pool.QueryRow(ctx, `SELECT valid_until::text FROM supplier_documents WHERE id=$1`, doc).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	aVencer := fmt.Sprintf("fornecedor:%d:%d:%s:A_VENCER", code, doc, validade())
 	if k := chaves(); len(k) != 1 || k[0] != aVencer {
 		t.Fatalf("avisos depois de duas rodadas: %v, quer só %s", k, aVencer)
 	}
@@ -74,11 +82,19 @@ func TestAlertaDeDocumentoDoFornecedor(t *testing.T) {
 	if err := repo.ScheduleOperationalAlerts(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if k := chaves(); len(k) != 2 || k[1] != fmt.Sprintf("fornecedor:%d:%d:VENCIDO", code, doc) {
+	if k := chaves(); len(k) != 2 || k[1] != fmt.Sprintf("fornecedor:%d:%d:%s:VENCIDO", code, doc, validade()) {
 		t.Fatalf("depois de vencer: %v", k)
 	}
 	var estado string
 	if err := pool.QueryRow(ctx, `SELECT state FROM notification_alerts WHERE enterprise_id=$1 AND deduplication_key=$2`, a.ID, aVencer).Scan(&estado); err != nil || estado != "RESOLVIDO" {
 		t.Fatalf("aviso de a vencer ficou %q (%v)", estado, err)
+	}
+	// Renovado no MESMO registro (nova validade): o ciclo de avisos recomeça.
+	testutil.Exec(t, pool, `UPDATE supplier_documents SET valid_until = $2::date + 12 WHERE id=$1`, doc, time.Now())
+	if err := repo.ScheduleOperationalAlerts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if k := chaves(); len(k) != 3 || k[2] != fmt.Sprintf("fornecedor:%d:%d:%s:A_VENCER", code, doc, validade()) {
+		t.Fatalf("depois de renovar a validade no mesmo documento: %v", k)
 	}
 }

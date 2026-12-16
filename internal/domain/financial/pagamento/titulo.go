@@ -23,9 +23,18 @@ type Titulo struct {
 	Conta        string          `json:"account,omitempty"`
 	ChavePix     string          `json:"pix_key,omitempty"`
 	CodigoBarras string          `json:"barcode,omitempty"`
-	Meio         Meio            `json:"method,omitempty"`
-	Problema     string          `json:"problem,omitempty"`
-	ValorCodigo  decimal.Decimal `json:"barcode_amount"`
+	// FornecedorBloqueado: bloqueio do fornecedor que alcança o pagamento
+	// (abrangência TUDO ou PAGAMENTO).
+	FornecedorBloqueado bool `json:"supplier_blocked,omitempty"`
+	// FormaPagamento do título (BOLETO, PIX, TRANSFERENCIA…), como lançado.
+	FormaPagamento string `json:"payment_method,omitempty"`
+	// FormaPadraoFornecedor: como o fornecedor declara receber (VSUP0500).
+	FormaPadraoFornecedor string `json:"supplier_payment_method,omitempty"`
+	// FornecedorTemConta: há conta/PIX ativa no cadastro, mas nenhuma é a principal.
+	FornecedorTemConta bool            `json:"supplier_has_account,omitempty"`
+	Meio               Meio            `json:"method,omitempty"`
+	Problema           string          `json:"problem,omitempty"`
+	ValorCodigo        decimal.Decimal `json:"barcode_amount"`
 }
 
 // Resolver escolhe o meio: código de barras (boleto/tributo) primeiro; senão a
@@ -37,6 +46,8 @@ func (t *Titulo) Resolver(bancoEmpresa string) {
 	switch {
 	case !t.Aprovado:
 		t.Problema = "título não aprovado"
+	case t.Origem != "FOLHA" && t.FornecedorBloqueado:
+		t.Problema = "fornecedor bloqueado para pagamento (VSUP0500)"
 	case t.CodigoBarras != "":
 		t.Meio = Boleto
 		if t.CodigoBarras[0] == '8' {
@@ -68,6 +79,14 @@ func (t *Titulo) temConta() bool {
 func (t *Titulo) resolverFornecedor(bancoEmpresa string) {
 	temPix := strings.TrimSpace(t.ChavePix) != ""
 	switch d := len(digitos(t.CPFCNPJ)); {
+	case strings.EqualFold(strings.TrimSpace(t.FormaPagamento), "BOLETO") && !recebePelaConta(t.FormaPadraoFornecedor):
+		// Lançado para boleto, de fornecedor que não declara receber por PIX ou
+		// transferência: o boleto pode ter sido cedido (factoring) — pagar na conta
+		// dele deixaria a dívida com quem detém o boleto. (A nota importada lança
+		// toda duplicata como BOLETO; quem declara PIX/transferência é pago nela.)
+		t.Problema = "título a pagar por boleto: informe a linha digitável"
+	case !t.temConta() && !temPix && t.FornecedorTemConta:
+		t.Problema = "informe a linha digitável do boleto ou da guia, ou marque uma conta/PIX do fornecedor como principal (VSUP0500, aba Financeiro)"
 	case !t.temConta() && !temPix:
 		t.Problema = "informe a linha digitável do boleto ou da guia, ou cadastre a conta/PIX do fornecedor"
 	case d != 11 && d != 14:
@@ -99,4 +118,10 @@ func SepararDV(s string) (string, string) {
 		return digitos(s[:i]), strings.ToUpper(strings.TrimSpace(s[i+1:]))
 	}
 	return digitos(s), ""
+}
+
+// recebePelaConta: o fornecedor declara receber por PIX ou transferência.
+func recebePelaConta(forma string) bool {
+	f := strings.ToUpper(strings.TrimSpace(forma))
+	return f == "PIX" || f == "TRANSFERENCIA"
 }

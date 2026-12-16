@@ -14,6 +14,11 @@ func TestNewSupplierBankAccount(t *testing.T) {
 		erroTem string // vazio = deve aceitar
 	}{
 		{"só PIX e-mail", SupplierBankAccountInput{PixKeyType: strp("EMAIL"), PixKey: strp("financeiro@aco.com.br")}, ""},
+		{"titular só com nome", SupplierBankAccountInput{PixKeyType: strp("EMAIL"), PixKey: strp("f@a.com"), HolderName: strp("Factoring X")}, "titular"},
+		{"titular só com documento", SupplierBankAccountInput{PixKeyType: strp("EMAIL"), PixKey: strp("f@a.com"), HolderDocument: strp("11444777000161")}, "titular"},
+		{"titular com CNPJ de dígito errado", SupplierBankAccountInput{PixKeyType: strp("EMAIL"), PixKey: strp("f@a.com"), HolderName: strp("Factoring X"), HolderDocument: strp("11.444.777/0001-62")}, "titular"},
+		{"titular completo", SupplierBankAccountInput{PixKeyType: strp("EMAIL"), PixKey: strp("f@a.com"), HolderName: strp("Factoring X"), HolderDocument: strp("11.444.777/0001-61")}, ""},
+		{"titular pessoa física", SupplierBankAccountInput{PixKeyType: strp("EMAIL"), PixKey: strp("f@a.com"), HolderName: strp("João"), HolderDocument: strp("529.982.247-25")}, ""},
 		{"PIX e-mail sem arroba", SupplierBankAccountInput{PixKeyType: strp("EMAIL"), PixKey: strp("financeiro.aco.com.br")}, "e-mail"},
 		{"PIX CNPJ com dígito errado", SupplierBankAccountInput{PixKeyType: strp("CNPJ"), PixKey: strp("52.454.668/0001-03")}, "CNPJ"},
 		{"PIX CNPJ válido com máscara", SupplierBankAccountInput{PixKeyType: strp("CNPJ"), PixKey: strp("52.454.668/0001-02")}, ""},
@@ -80,5 +85,13 @@ func TestDominiosDoCadastro(t *testing.T) {
 	}
 	if BlockScope("").IsValid() || BlockScope("COTACAO").IsValid() {
 		t.Error("escopo vazio/COTACAO não vale")
+	}
+}
+
+func TestTitularGravadoSoComDigitos(t *testing.T) {
+	c, err := NewSupplierBankAccount(SupplierBankAccountInput{PixKeyType: strp("EMAIL"), PixKey: strp("f@a.com"),
+		HolderName: strp("Factoring X"), HolderDocument: strp("11.444.777/0001-61")})
+	if err != nil || c.HolderDocument == nil || *c.HolderDocument != "11444777000161" {
+		t.Fatalf("titular = %v (%v)", c, err)
 	}
 }

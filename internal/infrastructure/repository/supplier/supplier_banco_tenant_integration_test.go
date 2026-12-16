@@ -72,6 +72,16 @@ func TestIntegration_SupplierBank_TwoEnterprises(t *testing.T) {
 	if err != nil || padrao == nil || padrao.ID != c2.ID {
 		t.Fatalf("conta padrão = %+v (%v), quer o PIX", padrao, err)
 	}
+
+	// Promover a conta antiga a principal pela alteração desmarca o PIX.
+	if _, err := uc.UpdateBankAccount(a.Ctx, request.SupplierBankAccountDTO{ID: c1.ID, SupplierCode: f.Code,
+		BankCode: sp("001"), Agency: sp("1234"), Account: sp("5678"), AccountType: sp("CORRENTE"), IsDefault: true}); err != nil {
+		t.Fatalf("promover a conta a principal: %v", err)
+	}
+	padrao, err = supplierrepo.New(sqlc.New(pool), pool).GetDefaultBankAccount(a.Ctx, f.Code)
+	if err != nil || padrao == nil || padrao.ID != c1.ID {
+		t.Fatalf("depois de promover, conta padrão = %+v (%v), quer a conta 001", padrao, err)
+	}
 }
 
 // Regime, forma de pagamento padrão e escopo do bloqueio são gravados e lidos.

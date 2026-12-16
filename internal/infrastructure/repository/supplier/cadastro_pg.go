@@ -219,6 +219,23 @@ func (r *SupplierRepositorySQLC) UpdateBankAccount(ctx context.Context, supplier
 	if err := marcarAutor(ctx, tx, ""); err != nil {
 		return nil, err
 	}
+	// Promover a principal: a anterior sai ANTES — o índice único da principal é
+	// conferido linha a linha e recusaria duas ao mesmo tempo.
+	if c.IsDefault {
+		var supplierID int64
+		err := tx.QueryRow(ctx, `SELECT c.supplier_id FROM supplier_bank_accounts c
+			  JOIN suppliers s ON s.id = c.supplier_id AND s.enterprise_id = c.enterprise_id
+			 WHERE c.id = $1 AND c.enterprise_id = $2 AND c.is_active AND s.code = $3`, c.ID, empresa, supplierCode).Scan(&supplierID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("conta bancária %d não encontrada", c.ID))
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := desmarcarPadrao(ctx, tx, empresa, supplierID, c.ID); err != nil {
+			return nil, err
+		}
+	}
 	// A conta tem de ser do fornecedor informado E da empresa do contexto.
 	salva, err := lerConta(tx.QueryRow(ctx, `
 		UPDATE supplier_bank_accounts AS c
@@ -235,11 +252,6 @@ func (r *SupplierRepositorySQLC) UpdateBankAccount(ctx context.Context, supplier
 	}
 	if err != nil {
 		return nil, fmt.Errorf("alterando a conta do fornecedor: %w", err)
-	}
-	if salva.IsDefault {
-		if err := desmarcarPadrao(ctx, tx, empresa, salva.SupplierID, salva.ID); err != nil {
-			return nil, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -335,6 +347,10 @@ func (r *SupplierRepositorySQLC) ListHistory(ctx context.Context, supplierCode i
 		  FROM supplier_history h
 		  LEFT JOIN users u ON u.id = h.por
 		 WHERE h.enterprise_id = $1 AND h.supplier_code = $2
+		   -- O código pode ter sido reaproveitado depois de uma exclusão: vale só o
+		   -- histórico a partir da última criação desse código.
+		   AND h.id >= COALESCE((SELECT MAX(c.id) FROM supplier_history c
+		                          WHERE c.enterprise_id = $1 AND c.supplier_code = $2 AND c.evento = 'CRIACAO'), 0)
 		 ORDER BY h.ocorrido_em DESC, h.id DESC
 		 LIMIT $3`, empresa, supplierCode, limit)
 	if err != nil {
@@ -363,7 +379,9 @@ func (r *SupplierRepositorySQLC) GravarConsultaReceita(ctx context.Context, code
 		tag, err := tx.Exec(ctx, `
 			UPDATE suppliers
 			   SET registration_status = NULLIF($3, ''), registration_checked_at = NOW(),
-			       tax_regime = NULLIF($4, ''), is_mei = ($4 = 'MEI'), updated_at = NOW()
+			       -- regime vazio = a Receita não informou: fica o gravado
+			       tax_regime = COALESCE(NULLIF($4, ''), tax_regime),
+			       is_mei = CASE WHEN $4 = '' THEN is_mei ELSE $4 = 'MEI' END, updated_at = NOW()
 			 WHERE code = $1 AND enterprise_id = $2`, code, empresa, status, string(regime))
 		if err != nil {
 			return err

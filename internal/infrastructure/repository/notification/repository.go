@@ -1511,7 +1511,8 @@ var centroDeCustoStatements = []string{
 
 // documentoFornecedorStatements: documento do fornecedor (certidão, ISO,
 // licença) a vencer na antecedência da empresa (supplier_parameters, padrão
-// 30 dias) e depois vencido — um aviso por documento e situação. Resolve
+// 30 dias) e depois vencido — um aviso por documento, validade e situação
+// (renovar a validade no mesmo registro recomeça o ciclo). Resolve
 // quando o documento é renovado, inativado ou o fornecedor sai de ativo.
 const situacaoDocFornecedor = `CASE WHEN d.valid_until < CURRENT_DATE THEN 'VENCIDO'
 	WHEN d.valid_until <= CURRENT_DATE + COALESCE(p.document_alert_days, 30) THEN 'A_VENCER' END`
@@ -1530,14 +1531,14 @@ var documentoFornecedorStatements = []string{
 	                                                       ELSE 'Documento do fornecedor perto do vencimento: peça a renovação.' END,
 	                           'fornecedor',jsonb_build_object('codigo',x.code,'nome',x.name),
 	                           'documento',jsonb_build_object('tipo',x.doc_type,'validade',x.valid_until,'situacao',x.situacao)),
-	        'fornecedor:'||x.code::text||':'||x.doc_id::text||':'||x.situacao
+	        'fornecedor:'||x.code::text||':'||x.doc_id::text||':'||x.valid_until::text||':'||x.situacao
 	   FROM (SELECT d.enterprise_id, d.id AS doc_id, d.doc_type, d.valid_until, sp.code, sp.name, ` + situacaoDocFornecedor + ` AS situacao` + docFornecedorDe + `) x
 	   JOIN enterprise_notification_subscriptions s ON s.enterprise_id=x.enterprise_id AND s.event_key='COMPRAS_DOCUMENTO_FORNECEDOR_VENCIMENTO' AND s.enabled
 	  WHERE x.situacao IS NOT NULL
 	 ON CONFLICT(enterprise_id,event_key,deduplication_key) DO NOTHING`,
-	`UPDATE notification_alerts a SET state='RESOLVIDO',resolved_at=NOW(),resolution_reason='Documento renovado ou fornecedor inativo'
+	`UPDATE notification_alerts a SET state='RESOLVIDO',resolved_at=NOW(),resolution_reason='Documento renovado, vencido, inativado ou fornecedor inativo'
 	  WHERE a.state='ABERTO' AND a.event_key='COMPRAS_DOCUMENTO_FORNECEDOR_VENCIMENTO'
 	    AND NOT EXISTS (SELECT 1 ` + docFornecedorDe + `
 	                       AND d.enterprise_id=a.enterprise_id AND d.id::text=a.aggregate_internal_id
-	                       AND a.deduplication_key LIKE '%:' || (` + situacaoDocFornecedor + `))`,
+	                       AND a.deduplication_key LIKE '%:' || d.valid_until::text || ':' || (` + situacaoDocFornecedor + `))`,
 }

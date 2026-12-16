@@ -23,6 +23,7 @@ func TestResolver(t *testing.T) {
 		{"sem CPF", func(x *Titulo) { x.CPFCNPJ = ""; x.ChavePix = "a@b.com" }, "", "sem CPF"},
 		{"não aprovado", func(x *Titulo) { x.Aprovado = false; x.ChavePix = "a@b.com" }, "", "não aprovado"},
 		{"fornecedor sem código", func(x *Titulo) { x.Origem = "CONTAS_PAGAR" }, "", "linha digitável"},
+		{"fornecedor com conta mas nenhuma principal", func(x *Titulo) { x.Origem, x.FornecedorTemConta = "CONTAS_PAGAR", true }, "", "principal"},
 		{"fornecedor com conta", func(x *Titulo) {
 			x.Origem, x.CPFCNPJ, x.Banco, x.Agencia, x.Conta = "CONTAS_PAGAR", "52454668000102", "237", "2201", "7788-9"
 		}, TED, ""},
@@ -30,6 +31,19 @@ func TestResolver(t *testing.T) {
 		{"fornecedor com PIX sem documento", func(x *Titulo) { x.Origem, x.CPFCNPJ, x.ChavePix = "CONTAS_PAGAR", "", "pagar@aco.com" }, "", "sem CNPJ/CPF"},
 		{"fornecedor com boleto e PIX", func(x *Titulo) { x.Origem, x.CodigoBarras, x.ChavePix = "CONTAS_PAGAR", cb, "pagar@aco.com" }, Boleto, ""},
 		{"boleto", func(x *Titulo) { x.Origem = "CONTAS_PAGAR"; x.CodigoBarras = cb }, Boleto, ""},
+		{"fornecedor bloqueado para pagamento", func(x *Titulo) {
+			x.Origem, x.CPFCNPJ, x.ChavePix, x.FornecedorBloqueado = "CONTAS_PAGAR", "52454668000102", "pagar@aco.com", true
+		}, "", "bloqueado"},
+		{"fornecedor bloqueado com boleto", func(x *Titulo) { x.Origem, x.CodigoBarras, x.FornecedorBloqueado = "CONTAS_PAGAR", cb, true }, "", "bloqueado"},
+		{"forma boleto sem linha digitável", func(x *Titulo) {
+			x.Origem, x.CPFCNPJ, x.ChavePix, x.FormaPagamento = "CONTAS_PAGAR", "52454668000102", "pagar@aco.com", "BOLETO"
+		}, "", "linha digitável"},
+		{"forma boleto (padrão da nota) de fornecedor que recebe por PIX", func(x *Titulo) {
+			x.Origem, x.CPFCNPJ, x.ChavePix, x.FormaPagamento, x.FormaPadraoFornecedor = "CONTAS_PAGAR", "52454668000102", "pagar@aco.com", "BOLETO", "PIX"
+		}, PIX, ""},
+		{"forma boleto de fornecedor que recebe por transferência", func(x *Titulo) {
+			x.Origem, x.CPFCNPJ, x.Banco, x.Agencia, x.Conta, x.FormaPagamento, x.FormaPadraoFornecedor = "CONTAS_PAGAR", "52454668000102", "237", "2201", "7788-9", "BOLETO", "TRANSFERENCIA"
+		}, TED, ""},
 		{"boleto com outro valor", func(x *Titulo) { x.CodigoBarras = cb; x.Saldo = decimal.NewFromInt(10) }, Boleto, "difere"},
 	}
 	for _, c := range casos {

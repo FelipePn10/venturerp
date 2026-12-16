@@ -94,6 +94,7 @@ func (p *cnpjwsProvider) Lookup(ctx context.Context, cnpj string) (*entity.Compa
 		Size:               strings.TrimSpace(r.Porte.Descricao),
 		OpeningDate:        e.DataInicioAtividade,
 		SimplesOptant:      strings.EqualFold(strings.TrimSpace(r.Simples.Simples), "sim"),
+		SimplesInformado:   strings.TrimSpace(r.Simples.Simples) != "",
 		MEI:                strings.EqualFold(strings.TrimSpace(r.Simples.MEI), "sim"),
 		ShareCapital:       capitalSocial(string(r.CapitalSocial)),
 		Source:             "cnpj.ws",

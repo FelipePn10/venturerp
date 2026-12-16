@@ -85,6 +85,12 @@ func novoTitulo(dto request.CreateContaPagarDTO, userID uuid.UUID, dataEmissao, 
 	return c
 }
 
+// conferenciaDeFornecedor: o repositório que sabe dizer se o fornecedor é da
+// empresa e está ativo (o de produção sabe; dublês de teste podem não saber).
+type conferenciaDeFornecedor interface {
+	FornecedorExiste(ctx context.Context, codigo int64) (bool, error)
+}
+
 type CreateContaPagarUseCase struct {
 	Repo repository.FinancialRepository
 	Auth ports.AuthService
@@ -112,6 +118,20 @@ func (uc *CreateContaPagarUseCase) Execute(
 	}
 
 	c := novoTitulo(dto, userID, dataEmissao, dataVencimento)
+
+	// Fornecedor do título: da empresa e ativo (a mesma conferência do
+	// financiamento). fornecedor_id é o CÓDIGO do fornecedor.
+	if dto.FornecedorID != nil {
+		if f, ok := uc.Repo.(conferenciaDeFornecedor); ok {
+			existe, err := f.FornecedorExiste(ctx, *dto.FornecedorID)
+			if err != nil {
+				return nil, err
+			}
+			if !existe {
+				return nil, errorsuc.NewValidationError(fmt.Sprintf("o fornecedor %d não existe nesta empresa ou está inativo", *dto.FornecedorID))
+			}
+		}
+	}
 
 	if err := aplicarRateio(c, dto.Rateios); err != nil {
 		return nil, err

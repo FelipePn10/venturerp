@@ -42,7 +42,10 @@ type Company struct {
 	Email              string
 	Phone              string
 	SimplesOptant      bool // optante pelo Simples Nacional
-	MEI                bool // microempreendedor individual
+	// SimplesInformado: o provedor trouxe a situação no Simples. Sem ela,
+	// SimplesOptant=false não quer dizer "regime normal".
+	SimplesInformado bool
+	MEI              bool // microempreendedor individual
 	// ShareCapital: capital social em reais, como texto decimal ("150000.00");
 	// vazio quando a fonte não informa.
 	ShareCapital string

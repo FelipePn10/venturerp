@@ -31,18 +31,25 @@ type consulta interface {
 
 // Título em aberto, ainda fora de remessa, com o favorecido: o líquido da folha
 // traz o funcionário (CPF, conta, PIX); os demais, o fornecedor e a conta
-// bancária/PIX padrão dele (mig 553). contas_pagar.fornecedor_id é o CÓDIGO do
+// bancária/PIX PRINCIPAL dele (mig 553), em nome do titular da conta quando
+// ele não é o próprio fornecedor; o bloqueio que alcança o pagamento e a forma
+// de pagamento do título vão junto para o Resolver. contas_pagar.fornecedor_id é o CÓDIGO do
 // fornecedor (suppliers.code), não o id.
 const sqlTitulos = `
 SELECT cp.id, COALESCE(cp.numero_documento, ''), cp.data_vencimento,
        cp.valor_bruto - COALESCE(cp.valor_pago, 0) - COALESCE(cp.desconto, 0) - COALESCE(cp.valor_adiantamento_abatido, 0),
        UPPER(COALESCE(cp.status_aprovacao, '')) = 'APROVADO',
        CASE WHEN pl.id IS NOT NULL THEN 'FOLHA' ELSE 'CONTAS_PAGAR' END,
-       COALESCE(NULLIF(e.social_name, ''), e.name, s.name, cp.numero_documento, ''),
-       COALESCE(pd.cpf, NULLIF(s.document_digits, ''), cp.fornecedor_cnpj, ''),
+       COALESCE(NULLIF(e.social_name, ''), e.name, NULLIF(sb.holder_name, ''), s.name, cp.numero_documento, ''),
+       COALESCE(pd.cpf, NULLIF(regexp_replace(COALESCE(sb.holder_document, ''), '\D', '', 'g'), ''), NULLIF(s.document_digits, ''), cp.fornecedor_cnpj, ''),
        COALESCE(pd.bank_code, sb.bank_code, ''), COALESCE(pd.bank_agency, sb.agency, ''),
        COALESCE(pd.bank_account, sb.account, ''), COALESCE(pd.pix_key, sb.pix_key, ''),
-       COALESCE(cp.codigo_barras, '')
+       COALESCE(cp.codigo_barras, ''),
+       COALESCE(s.blocked AND s.block_scope IN ('TUDO', 'PAGAMENTO'), FALSE),
+       COALESCE(cp.forma_pagamento, ''),
+       COALESCE(s.default_payment_method, ''),
+       EXISTS (SELECT 1 FROM supplier_bank_accounts b2
+                WHERE b2.supplier_id = s.id AND b2.enterprise_id = s.enterprise_id AND b2.is_active)
   FROM contas_pagar cp
   LEFT JOIN payroll_lines pl ON pl.conta_pagar_id = cp.id AND pl.enterprise_id = cp.enterprise_id AND pl.kind = 'LIQUIDO'
   LEFT JOIN employees e ON e.id = pl.employee_id AND e.enterprise_id = cp.enterprise_id
@@ -50,11 +57,10 @@ SELECT cp.id, COALESCE(cp.numero_documento, ''), cp.data_vencimento,
   LEFT JOIN suppliers s ON pl.id IS NULL AND s.code = cp.fornecedor_id AND s.enterprise_id = cp.enterprise_id
   LEFT JOIN LATERAL (
         SELECT b.bank_code, b.agency || COALESCE('-' || b.agency_digit, '') AS agency,
-               b.account || COALESCE('-' || b.account_digit, '') AS account, b.pix_key
+               b.account || COALESCE('-' || b.account_digit, '') AS account, b.pix_key,
+               b.holder_name, b.holder_document
           FROM supplier_bank_accounts b
-         WHERE b.supplier_id = s.id AND b.enterprise_id = s.enterprise_id AND b.is_active
-         ORDER BY b.is_default DESC, b.id
-         LIMIT 1) sb ON TRUE
+         WHERE b.supplier_id = s.id AND b.enterprise_id = s.enterprise_id AND b.is_active AND b.is_default) sb ON TRUE
  WHERE cp.enterprise_id = $1 AND cp.is_active AND UPPER(cp.status) IN ('PENDENTE', 'APROVADO', 'VENCIDO')
    AND NOT EXISTS (SELECT 1 FROM payment_remittance_items i
                     WHERE i.conta_pagar_id = cp.id AND i.status IN ('ENVIADO', 'AGENDADO', 'PAGO'))`
@@ -69,7 +75,7 @@ func lerTitulos(ctx context.Context, q consulta, sql string, args ...any) ([]pag
 	for rows.Next() {
 		var t pagamento.Titulo
 		if err := rows.Scan(&t.ContaPagarID, &t.Documento, &t.Vencimento, &t.Saldo, &t.Aprovado, &t.Origem, &t.Favorecido,
-			&t.CPFCNPJ, &t.Banco, &t.Agencia, &t.Conta, &t.ChavePix, &t.CodigoBarras); err != nil {
+			&t.CPFCNPJ, &t.Banco, &t.Agencia, &t.Conta, &t.ChavePix, &t.CodigoBarras, &t.FornecedorBloqueado, &t.FormaPagamento, &t.FormaPadraoFornecedor, &t.FornecedorTemConta); err != nil {
 			return nil, err
 		}
 		out = append(out, t)

@@ -55,7 +55,7 @@ func fornecedorCNPJ() *entity.Supplier {
 
 func empresaReceita(status string, simples, mei bool) *cnpjentity.Company {
 	return &cnpjentity.Company{CNPJ: "52454668000102", LegalName: "RAZÃO DA RECEITA", RegistrationStatus: status,
-		SimplesOptant: simples, MEI: mei,
+		SimplesOptant: simples, SimplesInformado: true, MEI: mei,
 		Address: cnpjentity.Address{ZipCode: "95000000", Street: "Rua A", Number: "10", City: "Caxias do Sul", UF: "RS"}}
 }
 
@@ -122,5 +122,21 @@ func TestAtualizarDaReceita_CPFRecusado(t *testing.T) {
 	}
 	if repo.consultado {
 		t.Fatal("gravou consulta para CPF")
+	}
+}
+
+// Provedor que não informa o Simples não troca o regime digitado à mão.
+func TestAtualizarDaReceita_SemInformacaoDoSimplesMantemRegime(t *testing.T) {
+	s := fornecedorCNPJ()
+	s.TaxRegime = entity.RegimeSimples
+	repo := &receitaRepo{s: s}
+	c := empresaReceita("ATIVA", false, false)
+	c.SimplesInformado = false
+	uc := NewSupplierUseCase(repo).WithReceita(receitaFalsa{empresa: c})
+	if _, err := uc.AtualizarDaReceita(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	if repo.regime != "" {
+		t.Fatalf("regime gravado %q, quer vazio (manter o SIMPLES do cadastro)", repo.regime)
 	}
 }

@@ -26,6 +26,7 @@ type SupplierRepository interface {
 	CreateSupplier(ctx context.Context, s *entity.Supplier) (*entity.Supplier, error)
 	UpdateSupplier(ctx context.Context, s *entity.Supplier) (*entity.Supplier, error)
 	GetSupplierByCode(ctx context.Context, code int64) (*entity.Supplier, error)
+	// GetSupplierByDocument: nil, nil quando não há cadastro com o documento.
 	GetSupplierByDocument(ctx context.Context, document string) (*entity.Supplier, error)
 	ListSuppliers(ctx context.Context, onlyActive bool) ([]*entity.Supplier, error)
 	ListEstablishments(ctx context.Context, corporateCode int64) ([]*entity.Supplier, error)

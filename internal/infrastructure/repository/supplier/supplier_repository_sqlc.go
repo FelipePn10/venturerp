@@ -213,6 +213,9 @@ func (r *SupplierRepositorySQLC) CreateSupplier(ctx context.Context, s *entity.S
 		CreatedBy:                       pgutil.ToPgUUID(s.CreatedBy),
 	})
 	if err != nil {
+		if c := documentoDuplicado(err, s.DocumentNumber); c != nil {
+			return nil, c
+		}
 		return nil, fmt.Errorf("creating supplier: %w", err)
 	}
 	if err := gravarCamposDoCadastro(ctx, tx, empresa, s); err != nil {
@@ -266,6 +269,9 @@ func (r *SupplierRepositorySQLC) UpdateSupplier(ctx context.Context, s *entity.S
 		Homologated:                     s.Homologated,
 	})
 	if err != nil {
+		if c := documentoDuplicado(err, s.DocumentNumber); c != nil {
+			return nil, c
+		}
 		return nil, fmt.Errorf("updating supplier: %w", err)
 	}
 	if err := gravarCamposDoCadastro(ctx, tx, empresa, s); err != nil {
@@ -301,6 +307,9 @@ func (r *SupplierRepositorySQLC) GetSupplierByDocument(ctx context.Context, docu
 	// a migração 507.)
 	var code int64
 	if err := r.pool.QueryRow(ctx, sqlFornecedorPorDocumento, document, empresa).Scan(&code); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil // nenhum cadastro com esse documento
+		}
 		return nil, err
 	}
 	return r.GetSupplierByCode(ctx, code)
@@ -311,8 +320,8 @@ SELECT code FROM suppliers
  WHERE enterprise_id = $2
    AND (document_number = $1
         OR (document_type IN ('CNPJ', 'CPF')
-            AND regexp_replace($1, '\D', '', 'g') <> ''
-            AND document_digits = regexp_replace($1, '\D', '', 'g')))
+            AND regexp_replace(upper($1), '[^0-9A-Z]', '', 'g') <> ''
+            AND document_digits = regexp_replace(upper($1), '[^0-9A-Z]', '', 'g')))
  ORDER BY is_active DESC, code
  LIMIT 1`
 
@@ -358,11 +367,21 @@ func (r *SupplierRepositorySQLC) PropagateStateRegistration(ctx context.Context,
 	if err != nil {
 		return err
 	}
-	return r.q.PropagateStateRegistration(ctx, sqlc.PropagateStateRegistrationParams{
-		DocumentNumber:    document,
-		StateRegistration: pgutil.ToPgTextFromPtr(ie),
-		Code:              exceptCode,
-		EnterpriseID:      empresa,
+	// Mesmo documento com ou sem máscara (cadastro legado), só nesta empresa,
+	// e com autor e motivo no histórico de cada cadastro alterado. (pgx direto:
+	// o sqlc generate não roda desde a migração 507.)
+	return r.comAutor(ctx, fmt.Sprintf("inscrição estadual propagada do fornecedor %d (mesmo CNPJ/CPF)", exceptCode), func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE suppliers
+			   SET state_registration = $2, updated_at = NOW()
+			 WHERE enterprise_id = $4 AND code <> $3
+			   AND state_registration IS DISTINCT FROM $2
+			   AND (document_number = $1
+			        OR (document_type IN ('CNPJ', 'CPF')
+			            AND regexp_replace(upper($1), '[^0-9A-Z]', '', 'g') <> ''
+			            AND document_digits = regexp_replace(upper($1), '[^0-9A-Z]', '', 'g')))`,
+			document, ie, exceptCode, empresa)
+		return err
 	})
 }
 
@@ -1078,4 +1097,15 @@ func (r *SupplierRepositorySQLC) CodigoDaCondicao(ctx context.Context, id int64)
 		return 0, false, fmt.Errorf("lendo a condição de pagamento %d: %w", id, err)
 	}
 	return code, true, nil
+}
+
+// documentoDuplicado: o índice único do CNPJ/CPF ativo segurou um cadastro
+// simultâneo (os dois passaram pela conferência do caso de uso ao mesmo tempo).
+// Vira o conflito do cadastro, não o erro cru do banco.
+func documentoDuplicado(err error, documento string) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "ux_suppliers_documento_ativo" {
+		return errorsuc.NewConflictError(fmt.Sprintf("já existe um fornecedor ativo cadastrado para o documento %s nesta empresa", documento))
+	}
+	return nil
 }

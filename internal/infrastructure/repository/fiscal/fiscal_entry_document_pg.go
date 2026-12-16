@@ -555,7 +555,7 @@ func (r *FiscalRepositoryPG) SupplierByCode(ctx context.Context, code int64) (*r
 	}
 	var s repository.SupplierRef
 	err = r.db.QueryRow(ctx,
-		`SELECT s.code, s.name, s.is_active, s.blocked
+		`SELECT s.code, s.name, s.is_active, s.blocked AND s.block_scope IN ('TUDO', 'RECEBIMENTO')
 		   FROM suppliers s WHERE s.enterprise_id = $1 AND s.code = $2`, empresa, code).Scan(&s.Code, &s.Name, &s.IsActive, &s.Blocked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -597,7 +597,7 @@ func (r *FiscalRepositoryPG) FindSupplierByDocument(ctx context.Context, documen
 	// O documento pode ter sido cadastrado com máscara: compara só os dígitos.
 	var s repository.SupplierRef
 	err = r.db.QueryRow(ctx,
-		`SELECT s.code, s.name, s.is_active, s.blocked,
+		`SELECT s.code, s.name, s.is_active, s.blocked AND s.block_scope IN ('TUDO', 'RECEBIMENTO'),
 		        (SELECT se.financial_account FROM supplier_enterprises se
 		          WHERE se.supplier_id = s.id AND se.is_active
 		            AND se.enterprise_code = (SELECT code FROM enterprise WHERE id = $1) LIMIT 1)

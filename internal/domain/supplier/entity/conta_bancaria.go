@@ -174,5 +174,18 @@ func NewSupplierBankAccount(in SupplierBankAccountInput) (*SupplierBankAccount, 
 		}
 		c.PixKey = &chave
 	}
+	// Titular (conta de outra pessoa ou empresa): a remessa paga em nome dele,
+	// então nome e CPF/CNPJ vão juntos e o documento tem de ser válido — senão o
+	// banco devolve o pagamento por titularidade divergente.
+	if (c.HolderName == nil) != (c.HolderDocument == nil) {
+		return nil, domainerr.NewValidation("informe o nome e o CPF/CNPJ do titular da conta, ou deixe os dois em branco")
+	}
+	if c.HolderDocument != nil {
+		doc := NormalizarDocumento(DocumentCPF, *c.HolderDocument)
+		if !validation.ValidateCNPJOrCPF(doc) {
+			return nil, domainerr.NewValidation("o CPF/CNPJ do titular da conta não é válido")
+		}
+		c.HolderDocument = &doc
+	}
 	return c, nil
 }

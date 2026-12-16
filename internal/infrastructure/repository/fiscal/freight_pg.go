@@ -434,8 +434,11 @@ func (r *FiscalRepositoryPG) LancarFrete(ctx context.Context, l repository.Lanca
 		`INSERT INTO contas_pagar
 			(numero_documento, tipo_documento, fornecedor_id, fornecedor_cnpj, freight_document_id,
 			 data_lancamento, data_emissao, data_vencimento, valor_bruto, desconto, juros, multa, valor_pago,
-			 parcela_numero, parcela_total, plano_contas_id, centro_custo_id, status_aprovacao, status, observacao, is_active, criado_por, enterprise_id)
-		 VALUES ($1,'CTE',$2,$3,$4, $5::date,$6,$7,$8,0,0,0,0, 1,1,$9,$10,'PENDENTE','PENDENTE',$11,TRUE,$12,$13) RETURNING id`,
+			 parcela_numero, parcela_total, plano_contas_id, centro_custo_id, status_aprovacao, status, observacao, is_active, criado_por, enterprise_id,
+			 forma_pagamento)
+		 VALUES ($1,'CTE',$2,$3,$4, $5::date,$6,$7,$8,0,0,0,0, 1,1,$9,$10,'PENDENTE','PENDENTE',$11,TRUE,$12,$13,
+		         -- forma padrão da transportadora (VSUP0500), como a parcela da nota de entrada
+		         (SELECT NULLIF(s.default_payment_method, '') FROM suppliers s WHERE s.code = $2 AND s.enterprise_id = $13)) RETURNING id`,
 		truncarStr(titulo.NumeroDocumento, 60), titulo.FornecedorCode, nuloSeVazio(titulo.FornecedorCNPJ), l.FreightID,
 		titulo.DataEmissao, titulo.DataEmissao, titulo.DataVencimento, titulo.Valor, titulo.PlanoContasID, titulo.CentroCustoID,
 		titulo.Observacao, l.UserID, empresa).Scan(&cpID); err != nil {

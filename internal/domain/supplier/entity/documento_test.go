@@ -13,6 +13,9 @@ func TestNormalizarDocumento(t *testing.T) {
 	}{
 		{DocumentCNPJ, "52.454.668/0001-02", "52454668000102"},
 		{DocumentCNPJ, " 52454668000102 ", "52454668000102"},
+		// CNPJ alfanumérico (IN RFB 2.229/2024): letras ficam, em maiúsculas.
+		{DocumentCNPJ, "12.abc.345/01de-35", "12ABC34501DE35"},
+		{DocumentCPF, "123.456.789-0x", "1234567890"},
 		{DocumentCPF, "123.456.789-09", "12345678909"},
 		{DocumentEstrangeiro, " ext-99 ", "EXT-99"},
 		{DocumentIsento, "isento", "ISENTO"},

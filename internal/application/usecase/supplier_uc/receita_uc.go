@@ -21,10 +21,14 @@ func (uc *SupplierUseCase) WithReceita(p cnpjservice.Provider) *SupplierUseCase 
 }
 
 // regimeDaReceita: MEI e Simples vêm da consulta; o resto é regime normal.
+// Sem a situação no Simples na resposta, devolve vazio: o regime gravado fica
+// (um SIMPLES digitado à mão não vira NORMAL por falta de informação).
 func regimeDaReceita(c *cnpjentity.Company) entity.TaxRegime {
 	switch {
 	case c.MEI:
 		return entity.RegimeMEI
+	case !c.SimplesInformado:
+		return ""
 	case c.SimplesOptant:
 		return entity.RegimeSimples
 	default:

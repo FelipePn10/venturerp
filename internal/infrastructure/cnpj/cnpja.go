@@ -30,7 +30,7 @@ type cnpjaResponse struct {
 		Size struct {
 			Acronym string `json:"acronym"`
 		} `json:"size"`
-		Simples struct {
+		Simples *struct {
 			Optant bool `json:"optant"`
 		} `json:"simples"`
 		Simei struct {
@@ -84,7 +84,8 @@ func (p *cnpjaProvider) Lookup(ctx context.Context, cnpj string) (*entity.Compan
 		LegalNature:        strings.TrimSpace(r.Company.Nature.Text),
 		Size:               strings.TrimSpace(r.Company.Size.Acronym),
 		OpeningDate:        r.Founded,
-		SimplesOptant:      r.Company.Simples.Optant,
+		SimplesOptant:      r.Company.Simples != nil && r.Company.Simples.Optant,
+		SimplesInformado:   r.Company.Simples != nil,
 		MEI:                r.Company.Simei.Optant,
 		ShareCapital:       capitalSocial(string(r.Company.Equity)),
 		Source:             "cnpja",

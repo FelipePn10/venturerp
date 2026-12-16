@@ -12,6 +12,7 @@ import (
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/supplier_uc"
+	"github.com/FelipePn10/panossoerp/internal/domain/domainerr"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/database/sqlc"
 	supplierrepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/supplier"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/testutil"
@@ -122,5 +123,36 @@ func TestIntegration_Supplier_AlterarDocumentoParaOutroExistente(t *testing.T) {
 	var gravado string
 	if err := pool.QueryRow(bg, `SELECT document_number FROM suppliers WHERE code=$1`, outro.Code).Scan(&gravado); err != nil || gravado != "11222333000181" {
 		t.Fatalf("documento gravado %q (%v), quer só dígitos", gravado, err)
+	}
+}
+
+// Dois cadastros ao mesmo tempo passam pela conferência do caso de uso; o
+// índice único segura o segundo — e o erro tem de ser o do cadastro (conflito),
+// não o cru do banco.
+func TestIntegration_Supplier_DuplicadoSimultaneoViraConflito(t *testing.T) {
+	pool := testutil.Pool(t)
+	bg := context.Background()
+	a, _ := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		_, _ = pool.Exec(bg, `DELETE FROM suppliers WHERE enterprise_id = ANY($1)`, []int64{a.ID, b.ID})
+	})
+	repo := supplierrepo.New(sqlc.New(pool), pool)
+	uc := supplier_uc.NewSupplierUseCase(repo)
+	primeiro, err := uc.CreateSupplier(a.Ctx, novoFornecedorDTO(cnpjTeste))
+	if err != nil {
+		t.Fatal(err)
+	}
+	segundo, err := repo.GetSupplierByCode(a.Ctx, primeiro.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segundo.ID, segundo.Code = 0, testutil.UniqueCode()
+	_, err = repo.CreateSupplier(a.Ctx, segundo)
+	var conflito *domainerr.ConflictError
+	if !errors.As(err, &conflito) || !strings.Contains(err.Error(), "já existe um fornecedor") {
+		t.Fatalf("duplicado simultâneo: %v (%T), quer conflito do cadastro", err, err)
+	}
+	// Documento que não existe: nil sem erro (não "não encontrado" disfarçado de falha).
+	if f, err := repo.GetSupplierByDocument(a.Ctx, "11444777000161"); err != nil || f != nil {
+		t.Fatalf("documento sem cadastro: %+v %v, quer nil, nil", f, err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/accounting/contabilizacao"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,4 +204,31 @@ func (r *crudRepo) GetContaBancaria(_ context.Context, id int64) (*entity.ContaB
 // O título a aprovar está pendente.
 func (r *crudRepo) GetContaPagar(_ context.Context, id int64) (*entity.ContaPagar, error) {
 	return &entity.ContaPagar{ID: id, Status: entity.ContaPagarStatusPendente}, nil
+}
+
+// crudRepoComFornecedor sabe dizer se o fornecedor existe e está ativo.
+type crudRepoComFornecedor struct {
+	crudRepo
+	ativos map[int64]bool
+}
+
+func (r *crudRepoComFornecedor) FornecedorExiste(_ context.Context, codigo int64) (bool, error) {
+	return r.ativos[codigo], nil
+}
+
+// Título lançado à mão para fornecedor inativo (ou de outra empresa) é recusado,
+// como no financiamento; o ativo passa.
+func TestCreateContaPagar_FornecedorInativoRecusado(t *testing.T) {
+	repo := &crudRepoComFornecedor{ativos: map[int64]bool{10: true}}
+	uc := CreateContaPagarUseCase{Repo: repo, Auth: crudAuth{ok: true, uid: uuid.New()}}
+	dto := func(f int64) request.CreateContaPagarDTO {
+		return request.CreateContaPagarDTO{NumeroDocumento: "NF-1", DataEmissao: "2026-01-01", DataVencimento: "2026-02-01",
+			ValorBruto: decimal.NewFromFloat(500), ParcelaNumero: 1, ParcelaTotal: 1, FornecedorID: &f}
+	}
+	if _, err := uc.Execute(context.Background(), dto(20)); err == nil || !strings.Contains(err.Error(), "inativo") {
+		t.Fatalf("fornecedor inativo aceito: %v", err)
+	}
+	if _, err := uc.Execute(context.Background(), dto(10)); err != nil {
+		t.Fatalf("fornecedor ativo recusado: %v", err)
+	}
 }

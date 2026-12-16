@@ -61,8 +61,33 @@ recebem os dados das pastas correspondentes.
    `TRANSPORTADORA`, `TRANSP_REDESP` ou `REDESPACHO`.
 2. **MEI** não pode ser marcado quando `person_type = FISICA`.
 3. **Registro M.A.** quando informado deve obedecer ao formato `AA-99999-9`.
-4. **Documento duplicado** — ao criar, se já existir fornecedor com o mesmo
-   CNPJ/CPF, a API retorna **409 Conflict** indicando o código existente.
+4. **CNPJ/CPF único por empresa** (migração 000552) — comparado sem a máscara
+   (`suppliers.document_digits`, coluna gerada: dígitos e letras maiúsculas, já
+   pronta para o CNPJ alfanumérico da IN RFB 2.229/2024 — a validação do CNPJ com
+   letras, compartilhada pelo sistema, ainda não o aceita) entre os fornecedores
+   **ativos** da empresa, por índice único. Criar ou alterar para um documento já
+   usado devolve **409** com o código existente — também quando dois cadastros
+   simultâneos passam pela conferência e o índice segura o segundo. A migração
+   inativou duplicados sem movimento, mantendo o cadastro **com** movimento
+   (qualquer coluna `supplier_code`/`fornecedor_id`, mais o terceiro de
+   `operations`/`route_operations`), e para, listando, se os dois tiverem.
+5. **Regime tributário** (`tax_regime`: `SIMPLES` | `MEI` | `NORMAL`, 000553) e
+   `is_mei` andam juntos: MEI ⇔ regime MEI. Vazio na gravação mantém o gravado.
+6. **Forma de pagamento padrão** (`default_payment_method`): vazio mantém o gravado.
+   Vai para o título gerado pela nota de entrada (parcela sem forma) e pelo CT-e
+   da transportadora. O título lançado à mão só aceita fornecedor ativo da empresa.
+7. **Bloqueio com abrangência** (`block_scope`: `TUDO` | `PEDIDO` | `RECEBIMENTO` |
+   `PAGAMENTO`) e motivo. Desbloquear volta a abrangência para `TUDO`. Hoje:
+   `TUDO`/`RECEBIMENTO` impedem aprovar a nota de entrada; `TUDO`/`PAGAMENTO`
+   deixam o título fora da remessa ao banco ("fornecedor bloqueado para
+   pagamento"). `PEDIDO` (pedido, cotação, OS de terceiros) é a Entrega 2 — até
+   lá a tela não oferece essa abrangência.
+8. **Histórico imutável** (`supplier_history`, 000555) por gatilho: criação,
+   alteração campo a campo, bloqueio/desbloqueio (com motivo e abrangência) e
+   alterações de conta bancária. Autor e motivo vêm de `venture.supplier_actor` /
+   `venture.supplier_reason` na transação (a IE propagada a outro cadastro do
+   mesmo CNPJ também). Código reaproveitado depois de uma exclusão: a leitura só
+   mostra o histórico a partir da última criação daquele código.
 
 ---
 
@@ -136,6 +161,32 @@ Base: `/api/suppliers` (todas exigem papel `ADMIN` ou `USER`).
 ### Vínculo com empresa
 - `GET /{code}/enterprises` · `POST /enterprises` · `PUT /enterprises`
 
+### Contas bancárias e PIX (`supplier_bank_accounts`, 000553)
+- `GET /{code}/bank-accounts` · `POST /bank-accounts` · `PUT /bank-accounts` · `DELETE /bank-accounts/{id}` (inativa)
+- Conta completa (banco de 3 dígitos, agência, conta) **ou** chave PIX validada pelo
+  tipo (CNPJ/CPF com dígito, e-mail, telefone `+55`, aleatória UUID). Uma principal
+  por fornecedor (marcar outra como principal desmarca a anterior). Titular de
+  terceiro: nome **e** CPF/CNPJ válido juntos (a remessa paga em nome dele).
+
+### Documentos (`supplier_documents`, 000554)
+- `GET /{code}/documents` · `POST /documents` · `PUT /documents` · `DELETE /documents/{id}` (inativa)
+- `GET /documents/{id}/arquivo` — o anexo (download só pelo módulo dono do arquivo).
+- Situação calculada: `SEM_VALIDADE` | `VIGENTE` | `A_VENCER` | `VENCIDO`, com a
+  antecedência de `supplier_parameters.document_alert_days` (padrão 30). O anexo
+  conta em `arquivo_em_uso()`.
+
+### Histórico, Receita e pendências
+- `GET /{code}/history?limit=` (padrão 200, máx. 1000)
+- `POST /{code}/receita` — consulta o CNPJ e grava situação, data e regime; cria o
+  endereço só se não houver nenhum; situação diferente de ATIVA volta em `avisos`.
+  O regime só muda quando o provedor informa a situação no Simples (sem ela, fica
+  o gravado). CPF é recusado; provedor indisponível → 409. A tela chama esta rota
+  logo depois de criar um fornecedor cujo CNPJ foi consultado no "Novo".
+- `GET /saneamento` (`?todos=true` inclui quem não tem pendência) · `GET /{code}/pendencias`
+  — pendências `IMPEDE` (sem conta para PIX/transferência, IE obrigatória, CNPJ
+  irregular) e `AVISA` (sem endereço, sem e-mail, Receita não conferida há 6 meses,
+  documento vencido ou a vencer).
+
 ### Exemplo — criação de fornecedor PJ
 
 ```json
@@ -165,6 +216,30 @@ estadual**, endereço, CNAE, porte e Simples/MEI para pré-preencher o cadastro
 antes do `POST /api/suppliers`. Diferente da consulta SEFAZ (que valida situação
 fiscal), esta serve para **digitar menos** ao criar o fornecedor. Detalhes em
 [`integracao-cnpj-e-exportacao.md`](integracao-cnpj-e-exportacao.md).
+
+### Pagamento ao fornecedor (remessa ao banco e títulos)
+
+- A remessa de pagamento (`pagamento_banco_pg.go`) liga o título ao fornecedor por
+  **código** e empresa (`s.code = cp.fornecedor_id`) — antes juntava por id e podia
+  pagar o fornecedor errado. Conta e PIX vêm **só** da conta **principal** ativa
+  (sem principal, o título fica com o aviso de cadastrar a conta); favorecido e
+  CPF/CNPJ são os do **titular** da conta quando informado, senão os do fornecedor
+  (`document_digits`). Título de fornecedor sem código de barras sai por crédito
+  em conta/TED ou PIX e exige CPF/CNPJ — exceto o lançado com forma `BOLETO` de
+  fornecedor cuja forma padrão **não** é PIX/TRANSFERENCIA: esse continua exigindo a
+  linha digitável (o boleto pode ter sido cedido). A nota importada lança toda
+  duplicata como `BOLETO`; por isso a forma padrão do fornecedor decide. Fornecedor
+  bloqueado em `TUDO`/`PAGAMENTO` não entra na remessa.
+- A aprovação da nota de entrada dá à parcela sem forma de pagamento a forma
+  padrão do fornecedor.
+
+### Alerta de documento a vencer
+
+O agendador de alertas gera `COMPRAS_DOCUMENTO_FORNECEDOR_VENCIMENTO` (evento já
+existente no catálogo) quando o documento entra em "a vencer" e de novo quando
+vence — um aviso por documento, **validade** e situação: renovar a validade no
+mesmo registro recomeça o ciclo. O alerta é resolvido quando o documento é
+renovado, muda de situação, é inativado ou o fornecedor deixa de estar ativo.
 
 ### Consulta Cadastral SEFAZ (via FocusNFE)
 
