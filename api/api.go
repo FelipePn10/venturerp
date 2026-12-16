@@ -4358,7 +4358,9 @@ func (app *application) mount() chi.Router {
 			// ── Main supplier CRUD ───────────────────────────────────────────
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/", supplierHandler.CreateSupplier)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/", supplierHandler.ListSuppliers)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/saneamento", supplierHandler.Saneamento)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}", supplierHandler.GetSupplier)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/pendencias", supplierHandler.Pendencias)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/", supplierHandler.UpdateSupplier)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Patch("/{code}/block", supplierHandler.BlockSupplier)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Patch("/{code}/unblock", supplierHandler.UnblockSupplier)

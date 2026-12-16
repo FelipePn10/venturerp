@@ -541,3 +541,28 @@ func (h *SupplierHandler) AtualizarDaReceita(w http.ResponseWriter, r *http.Requ
 	}
 	jsonResponse(w, http.StatusOK, res)
 }
+
+// Saneamento lista os fornecedores ativos com pendência no cadastro (?todos=true: todos).
+func (h *SupplierHandler) Saneamento(w http.ResponseWriter, r *http.Request) {
+	res, err := h.uc.Saneamento(r.Context(), r.URL.Query().Get("todos") == "true")
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+// Pendencias devolve as pendências do cadastro de um fornecedor.
+func (h *SupplierHandler) Pendencias(w http.ResponseWriter, r *http.Request) {
+	code, err := parseSupplierCode(r)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "código de fornecedor inválido")
+		return
+	}
+	res, err := h.uc.Pendencias(r.Context(), code)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}

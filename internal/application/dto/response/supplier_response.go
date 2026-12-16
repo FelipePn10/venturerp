@@ -242,3 +242,20 @@ type SupplierHistoryResponse struct {
 	PorNome    *string         `json:"por_nome,omitempty"`
 	OcorridoEm time.Time       `json:"ocorrido_em"`
 }
+
+// SupplierPendenciaResponse é uma pendência do cadastro do fornecedor.
+type SupplierPendenciaResponse struct {
+	Codigo       string `json:"codigo"`
+	Nivel        string `json:"nivel"` // IMPEDE | AVISA
+	Mensagem     string `json:"mensagem"`
+	ComoResolver string `json:"como_resolver"`
+}
+
+// SupplierSaneamentoResponse: um fornecedor ativo com as pendências do cadastro.
+type SupplierSaneamentoResponse struct {
+	Code           int64                       `json:"code"`
+	Name           string                      `json:"name"`
+	DocumentNumber string                      `json:"document_number"`
+	Blocked        bool                        `json:"blocked"`
+	Pendencias     []SupplierPendenciaResponse `json:"pendencias"`
+}

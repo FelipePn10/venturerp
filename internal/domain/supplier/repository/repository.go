@@ -101,6 +101,10 @@ type SupplierRepository interface {
 	// regime (o MEI acompanha o regime).
 	GravarConsultaReceita(ctx context.Context, code int64, status string, regime entity.TaxRegime) error
 
+	// ListSaneamento: o que a pendência do cadastro confere, de cada fornecedor
+	// ativo (code > 0: só aquele).
+	ListSaneamento(ctx context.Context, code int64) ([]entity.SaneamentoFornecedor, error)
+
 	// ── History ────────────────────────────────────────────────────────────────
 	// ListHistory: o histórico do cadastro, do mais recente ao mais antigo.
 	ListHistory(ctx context.Context, supplierCode int64, limit int) ([]*entity.SupplierHistoryEntry, error)
