@@ -265,12 +265,25 @@ func (r *SupplierRepositorySQLC) GetSupplierByDocument(ctx context.Context, docu
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.q.GetSupplierByDocument(ctx, sqlc.GetSupplierByDocumentParams{DocumentNumber: document, EnterpriseID: empresa})
-	if err != nil {
+	// CNPJ/CPF compara só os dígitos: com ou sem máscara é o mesmo fornecedor.
+	// O ativo vem antes do inativo. (pgx direto: o sqlc generate não roda desde
+	// a migração 507.)
+	var code int64
+	if err := r.pool.QueryRow(ctx, sqlFornecedorPorDocumento, document, empresa).Scan(&code); err != nil {
 		return nil, err
 	}
-	return supplierToEntity(row), nil
+	return r.GetSupplierByCode(ctx, code)
 }
+
+const sqlFornecedorPorDocumento = `
+SELECT code FROM suppliers
+ WHERE enterprise_id = $2
+   AND (document_number = $1
+        OR (document_type IN ('CNPJ', 'CPF')
+            AND regexp_replace($1, '\D', '', 'g') <> ''
+            AND document_digits = regexp_replace($1, '\D', '', 'g')))
+ ORDER BY is_active DESC, code
+ LIMIT 1`
 
 func (r *SupplierRepositorySQLC) ListSuppliers(ctx context.Context, onlyActive bool) ([]*entity.Supplier, error) {
 	empresa, err := tenant.ID(ctx)

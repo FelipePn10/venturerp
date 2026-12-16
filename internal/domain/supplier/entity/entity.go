@@ -305,6 +305,7 @@ func NewSupplier(code int64, in SupplierInput, createdBy uuid.UUID) (*Supplier, 
 			in.DocumentType = DocumentCNPJ
 		}
 	}
+	in.DocumentNumber = NormalizarDocumento(in.DocumentType, in.DocumentNumber)
 	if in.DocumentNumber == "" {
 		return nil, domainerr.NewValidation("informe o CNPJ ou o CPF")
 	}

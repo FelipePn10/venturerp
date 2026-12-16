@@ -264,7 +264,12 @@ func (uc *SupplierUseCase) UpdateSupplier(ctx context.Context, dto request.Updat
 	s.TradeName = dto.TradeName
 	s.PersonType = entity.PersonType(dto.PersonType)
 	s.DocumentType = entity.DocumentType(dto.DocumentType)
-	s.DocumentNumber = dto.DocumentNumber
+	s.DocumentNumber = entity.NormalizarDocumento(s.DocumentType, dto.DocumentNumber)
+	// Outro cadastro ativo da empresa com o mesmo CNPJ/CPF: a mensagem diz qual,
+	// em vez do erro cru do índice único.
+	if outro, err := uc.repo.GetSupplierByDocument(ctx, s.DocumentNumber); err == nil && outro != nil && outro.Code != s.Code && outro.IsActive {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("já existe um fornecedor (código %d) cadastrado para o documento %s", outro.Code, s.DocumentNumber))
+	}
 	s.StateRegistration = dto.StateRegistration
 	s.MunicipalRegistration = dto.MunicipalRegistration
 	s.PaymentConditionID = dto.PaymentConditionID
