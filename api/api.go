@@ -4383,6 +4383,7 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/bank-accounts/{id}", supplierHandler.DeactivateBankAccount)
 			// Certidões, certificações e licenças com validade.
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/documents", supplierHandler.ListDocuments)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/history", supplierHandler.History)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/documents", supplierHandler.AddDocument)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/documents", supplierHandler.UpdateDocument)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/documents/{id}", supplierHandler.DeactivateDocument)

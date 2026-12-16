@@ -180,6 +180,9 @@ func (r *SupplierRepositorySQLC) CreateSupplier(ctx context.Context, s *entity.S
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := marcarAutor(ctx, tx, ""); err != nil {
+		return nil, err
+	}
 	row, err := r.q.WithTx(tx).CreateSupplier(ctx, sqlc.CreateSupplierParams{
 		EnterpriseID:                    empresa,
 		Code:                            s.Code,
@@ -232,6 +235,9 @@ func (r *SupplierRepositorySQLC) UpdateSupplier(ctx context.Context, s *entity.S
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := marcarAutor(ctx, tx, ""); err != nil {
+		return nil, err
+	}
 	row, err := r.q.WithTx(tx).UpdateSupplier(ctx, sqlc.UpdateSupplierParams{
 		EnterpriseID:                    empresa,
 		Code:                            s.Code,

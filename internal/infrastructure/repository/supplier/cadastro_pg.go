@@ -15,6 +15,35 @@ import (
 // Colunas do cadastro acrescentadas depois do último `sqlc generate` (que não
 // roda desde a migração 507): gravadas e lidas aqui, em pgx direto.
 
+// marcarAutor informa ao gatilho do histórico (mig 555) quem altera e por quê.
+func marcarAutor(ctx context.Context, tx pgx.Tx, motivo string) error {
+	if _, err := tx.Exec(ctx, `SELECT set_config('venture.supplier_actor', $1, true)`, tenant.Ator(ctx)); err != nil {
+		return fmt.Errorf("registrar o autor da alteração do fornecedor: %w", err)
+	}
+	if motivo != "" {
+		if _, err := tx.Exec(ctx, `SELECT set_config('venture.supplier_reason', $1, true)`, motivo); err != nil {
+			return fmt.Errorf("registrar o motivo da alteração do fornecedor: %w", err)
+		}
+	}
+	return nil
+}
+
+// comAutor roda fn numa transação marcada com o autor.
+func (r *SupplierRepositorySQLC) comAutor(ctx context.Context, motivo string, fn func(tx pgx.Tx) error) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := marcarAutor(ctx, tx, motivo); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // gravarCamposDoCadastro grava regime e forma de pagamento padrão. A situação
 // na Receita só muda pela consulta, e o escopo do bloqueio só pelo bloqueio.
 func gravarCamposDoCadastro(ctx context.Context, tx pgx.Tx, empresa int64, s *entity.Supplier) error {
@@ -74,16 +103,18 @@ func (r *SupplierRepositorySQLC) BlockSupplier(ctx context.Context, code int64, 
 	if err != nil {
 		return err
 	}
-	tag, err := r.pool.Exec(ctx, `
-		UPDATE suppliers SET blocked = TRUE, block_reason = $3, block_scope = $4, updated_at = NOW()
-		 WHERE code = $1 AND enterprise_id = $2`, code, empresa, reason, string(scope))
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return errorsuc.NewNotFoundError(fmt.Sprintf("fornecedor %d não encontrado", code))
-	}
-	return nil
+	return r.comAutor(ctx, reason, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE suppliers SET blocked = TRUE, block_reason = $3, block_scope = $4, updated_at = NOW()
+			 WHERE code = $1 AND enterprise_id = $2`, code, empresa, reason, string(scope))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errorsuc.NewNotFoundError(fmt.Sprintf("fornecedor %d não encontrado", code))
+		}
+		return nil
+	})
 }
 
 func (r *SupplierRepositorySQLC) UnblockSupplier(ctx context.Context, code int64) error {
@@ -91,16 +122,18 @@ func (r *SupplierRepositorySQLC) UnblockSupplier(ctx context.Context, code int64
 	if err != nil {
 		return err
 	}
-	tag, err := r.pool.Exec(ctx, `
-		UPDATE suppliers SET blocked = FALSE, block_reason = NULL, block_scope = 'TUDO', updated_at = NOW()
-		 WHERE code = $1 AND enterprise_id = $2`, code, empresa)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return errorsuc.NewNotFoundError(fmt.Sprintf("fornecedor %d não encontrado", code))
-	}
-	return nil
+	return r.comAutor(ctx, "", func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE suppliers SET blocked = FALSE, block_reason = NULL, block_scope = 'TUDO', updated_at = NOW()
+			 WHERE code = $1 AND enterprise_id = $2`, code, empresa)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errorsuc.NewNotFoundError(fmt.Sprintf("fornecedor %d não encontrado", code))
+		}
+		return nil
+	})
 }
 
 // ── Contas bancárias / PIX ──────────────────────────────────────────────────
@@ -136,6 +169,9 @@ func (r *SupplierRepositorySQLC) AddBankAccount(ctx context.Context, supplierCod
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := marcarAutor(ctx, tx, ""); err != nil {
+		return nil, err
+	}
 	if c.IsDefault {
 		var supplierID int64
 		if err := tx.QueryRow(ctx, `SELECT id FROM suppliers WHERE code = $1 AND enterprise_id = $2`, supplierCode, empresa).Scan(&supplierID); err != nil {
@@ -180,6 +216,9 @@ func (r *SupplierRepositorySQLC) UpdateBankAccount(ctx context.Context, supplier
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := marcarAutor(ctx, tx, ""); err != nil {
+		return nil, err
+	}
 	// A conta tem de ser do fornecedor informado E da empresa do contexto.
 	salva, err := lerConta(tx.QueryRow(ctx, `
 		UPDATE supplier_bank_accounts AS c
@@ -239,15 +278,17 @@ func (r *SupplierRepositorySQLC) DeactivateBankAccount(ctx context.Context, id i
 	if err != nil {
 		return err
 	}
-	tag, err := r.pool.Exec(ctx, `UPDATE supplier_bank_accounts SET is_active = FALSE, is_default = FALSE
-		 WHERE id = $1 AND enterprise_id = $2 AND is_active`, id, empresa)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return errorsuc.NewNotFoundError(fmt.Sprintf("conta bancária %d não encontrada", id))
-	}
-	return nil
+	return r.comAutor(ctx, "", func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE supplier_bank_accounts SET is_active = FALSE, is_default = FALSE
+			 WHERE id = $1 AND enterprise_id = $2 AND is_active`, id, empresa)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errorsuc.NewNotFoundError(fmt.Sprintf("conta bancária %d não encontrada", id))
+		}
+		return nil
+	})
 }
 
 func (r *SupplierRepositorySQLC) GetDefaultBankAccount(ctx context.Context, supplierCode int64) (*entity.SupplierBankAccount, error) {
@@ -280,4 +321,33 @@ func (r *SupplierRepositorySQLC) FormaDePagamentoPadrao(ctx context.Context, sup
 		return "", nil
 	}
 	return forma, err
+}
+
+// ── Histórico ───────────────────────────────────────────────────────────────
+
+func (r *SupplierRepositorySQLC) ListHistory(ctx context.Context, supplierCode int64, limit int) ([]*entity.SupplierHistoryEntry, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT h.id, h.evento, h.campo, h.antes, h.depois, h.motivo, h.por, u.name, h.ocorrido_em
+		  FROM supplier_history h
+		  LEFT JOIN users u ON u.id = h.por
+		 WHERE h.enterprise_id = $1 AND h.supplier_code = $2
+		 ORDER BY h.ocorrido_em DESC, h.id DESC
+		 LIMIT $3`, empresa, supplierCode, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*entity.SupplierHistoryEntry{}
+	for rows.Next() {
+		var h entity.SupplierHistoryEntry
+		if err := rows.Scan(&h.ID, &h.Evento, &h.Campo, &h.Antes, &h.Depois, &h.Motivo, &h.Por, &h.PorNome, &h.OcorridoEm); err != nil {
+			return nil, err
+		}
+		out = append(out, &h)
+	}
+	return out, rows.Err()
 }

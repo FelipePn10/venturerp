@@ -97,6 +97,10 @@ type SupplierRepository interface {
 	// DocumentAlertDays devolve a antecedência do aviso da empresa (30 sem parâmetros).
 	DocumentAlertDays(ctx context.Context) (int, error)
 
+	// ── History ────────────────────────────────────────────────────────────────
+	// ListHistory: o histórico do cadastro, do mais recente ao mais antigo.
+	ListHistory(ctx context.Context, supplierCode int64, limit int) ([]*entity.SupplierHistoryEntry, error)
+
 	// ── Parameters ────────────────────────────────────────────────────────────────
 	GetParameters(ctx context.Context, enterpriseCode int64) (*entity.SupplierParameters, error)
 	UpsertParameters(ctx context.Context, p *entity.SupplierParameters) (*entity.SupplierParameters, error)

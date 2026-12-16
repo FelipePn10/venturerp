@@ -1,6 +1,7 @@
 package response
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -225,4 +226,17 @@ type SupplierDocumentResponse struct {
 	ArquivoID   *uuid.UUID `json:"arquivo_id,omitempty"`
 	Situacao    string     `json:"situacao"`
 	CreatedAt   time.Time  `json:"created_at"`
+}
+
+// SupplierHistoryResponse é um evento do histórico do cadastro do fornecedor.
+type SupplierHistoryResponse struct {
+	ID         int64           `json:"id"`
+	Evento     string          `json:"evento"`
+	Campo      *string         `json:"campo,omitempty"`
+	Antes      json.RawMessage `json:"antes,omitempty"`
+	Depois     json.RawMessage `json:"depois,omitempty"`
+	Motivo     *string         `json:"motivo,omitempty"`
+	Por        *uuid.UUID      `json:"por,omitempty"`
+	PorNome    *string         `json:"por_nome,omitempty"`
+	OcorridoEm time.Time       `json:"ocorrido_em"`
 }

@@ -504,3 +504,25 @@ func (h *SupplierHandler) DeactivateDocument(w http.ResponseWriter, r *http.Requ
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// History lista o histórico do cadastro (?limit=, padrão 200).
+func (h *SupplierHandler) History(w http.ResponseWriter, r *http.Request) {
+	code, err := parseSupplierCode(r)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "código de fornecedor inválido")
+		return
+	}
+	limite := 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if limite, err = strconv.Atoi(v); err != nil {
+			jsonError(w, http.StatusBadRequest, "limite inválido")
+			return
+		}
+	}
+	res, err := h.uc.History(r.Context(), code, limite)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
