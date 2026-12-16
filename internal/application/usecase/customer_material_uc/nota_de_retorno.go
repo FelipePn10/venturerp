@@ -27,6 +27,7 @@ package customer_material_uc
 import (
 	"fmt"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/fiscal_uc"
+	"strconv"
 	"strings"
 
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
@@ -219,7 +220,7 @@ func MontarNotaDeRetorno(
 	servico ServicoFaturado,
 	devolucoes []DevolucaoDeMaterial,
 ) (*NotaDeRetorno, error) {
-	return montarNota(remessa, emitente, ufDestinatario, &servico, devolucoes)
+	return montarNota([]*entity.Remessa{remessa}, emitente, ufDestinatario, &servico, devolucoes)
 }
 
 // MontarNotaDeRetornoSemServico monta a nota que só devolve sobra e sucata (5903),
@@ -230,30 +231,39 @@ func MontarNotaDeRetornoSemServico(
 	ufDestinatario string,
 	devolucoes []DevolucaoDeMaterial,
 ) (*NotaDeRetorno, error) {
-	return montarNota(remessa, emitente, ufDestinatario, nil, devolucoes)
+	return montarNota([]*entity.Remessa{remessa}, emitente, ufDestinatario, nil, devolucoes)
 }
 
 // montarNota é o montador das duas notas; servico nulo é a nota sem serviço.
+// remessas traz a principal primeiro e, depois, as outras NF-e do mesmo cliente
+// cujo material volta na mesma nota (produto feito de matéria-prima de 2 notas).
 func montarNota(
-	remessa *entity.Remessa,
+	remessas []*entity.Remessa,
 	emitente EmitenteDaNota,
 	ufDestinatario string,
 	servico *ServicoFaturado,
 	devolucoes []DevolucaoDeMaterial,
 ) (*NotaDeRetorno, error) {
-	if remessa == nil {
+	if len(remessas) == 0 || remessas[0] == nil {
 		return nil, errorsuc.NewValidationError("informe a remessa de origem")
 	}
-	if remessa.Blocked {
-		return nil, errorsuc.NewConflictError(
-			"a remessa está bloqueada; regularize antes de faturar o beneficiamento")
-	}
-	if remessa.Status == entity.StatusCancelada {
-		return nil, errorsuc.NewConflictError("a remessa está cancelada")
-	}
-	// Encerrar com saldo é a decisão registrada de que esse material não volta.
-	if remessa.Status == entity.StatusEncerrada {
-		return nil, errorsuc.NewConflictError("a remessa está encerrada")
+	remessa := remessas[0]
+	for _, r := range remessas {
+		// Na principal a mensagem de sempre; nas outras, qual NF travou.
+		qual := "a remessa"
+		if r != remessa {
+			qual = fmt.Sprintf("a remessa da NF %d", r.NFeNumber)
+		}
+		if r.Blocked {
+			return nil, errorsuc.NewConflictError(qual + " está bloqueada; regularize antes de faturar o beneficiamento")
+		}
+		if r.Status == entity.StatusCancelada {
+			return nil, errorsuc.NewConflictError(qual + " está cancelada")
+		}
+		// Encerrar com saldo é a decisão registrada de que esse material não volta.
+		if r.Status == entity.StatusEncerrada {
+			return nil, errorsuc.NewConflictError(qual + " está encerrada")
+		}
 	}
 
 	// Interestadual muda 5124/5902/5903 para 6124/6902/6903 e exige validação
@@ -297,7 +307,7 @@ func montarNota(
 	}
 	// A Usimac cita a NF de entrada do cliente pelo número nos dados adicionais;
 	// a chave completa continua no grupo de nota referenciada (NFref) do XML.
-	if ref := citacaoDaNFDeEntrada(remessa); ref != "" {
+	if ref := citacaoDaNFDeEntrada(remessas); ref != "" {
 		nota.Observacao += " - " + ref
 	}
 
@@ -322,8 +332,10 @@ func montarNota(
 	// devoluções da mesma linha na mesma nota somam contra o mesmo saldo.
 	porItem := map[int64]decimal.Decimal{}
 	itens := map[int64]*entity.ItemRemessa{}
-	for _, item := range remessa.Itens {
-		itens[item.ID] = item
+	for _, r := range remessas {
+		for _, item := range r.Itens {
+			itens[item.ID] = item
+		}
 	}
 
 	// A baixa de cada linha é idempotente por (nota, item, tipo): o mesmo par duas
@@ -336,6 +348,10 @@ func montarNota(
 	for _, dev := range devolucoes {
 		item, achou := itens[dev.RemittanceItemID]
 		if !achou {
+			if len(remessas) > 1 {
+				return nil, errorsuc.NewValidationError(
+					"um dos itens escolhidos não pertence às remessas desta nota: inclua a remessa dele ou atualize a tela")
+			}
 			return nil, errorsuc.NewValidationError(fmt.Sprintf(
 				"um dos itens escolhidos não pertence à remessa %d: atualize a tela e tente de novo", remessa.NFeNumber))
 		}
@@ -487,10 +503,17 @@ func montarLinhaDeServico(servico ServicoFaturado, sequencia int) (*LinhaDaNota,
 func numeroBR(q decimal.Decimal) string { return strings.Replace(q.String(), ".", ",", 1) }
 
 // citacaoDaNFDeEntrada: "RETORNO REF NF 17242", o texto que a Usimac já usa nas
-// notas de retorno que emitia antes do sistema.
-func citacaoDaNFDeEntrada(r *entity.Remessa) string {
-	if r == nil || r.NFeNumber <= 0 {
+// notas de retorno que emitia antes do sistema; com duas remessas,
+// "RETORNO REF NF 17242, 17250".
+func citacaoDaNFDeEntrada(remessas []*entity.Remessa) string {
+	var nums []string
+	for _, r := range remessas {
+		if r != nil && r.NFeNumber > 0 {
+			nums = append(nums, strconv.FormatInt(r.NFeNumber, 10))
+		}
+	}
+	if len(nums) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("RETORNO REF NF %d", r.NFeNumber)
+	return "RETORNO REF NF " + strings.Join(nums, ", ")
 }

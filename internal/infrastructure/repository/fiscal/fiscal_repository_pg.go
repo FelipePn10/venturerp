@@ -1385,6 +1385,35 @@ func (r *FiscalRepositoryPG) SequenciaDoItemDeSaida(ctx context.Context, itemID 
 	return seq, nil
 }
 
+// ChavesDasRemessasDaNota: as chaves das NF-e do cliente cujo material a nota
+// de beneficiamento devolve — uma por remessa, quando a nota junta várias.
+func (r *FiscalRepositoryPG) ChavesDasRemessasDaNota(ctx context.Context, exitID int64) ([]string, error) {
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.Query(ctx, `SELECT trim(rm.nfe_key)
+		  FROM customer_material_movements m
+		  JOIN customer_material_items i ON i.id = m.remittance_item_id AND i.enterprise_id = m.enterprise_id
+		  JOIN customer_material_remittances rm ON rm.id = i.remittance_id AND rm.enterprise_id = i.enterprise_id
+		 WHERE m.fiscal_exit_id = $1 AND m.enterprise_id = $2 AND m.reversed_at IS NULL
+		   AND length(trim(rm.nfe_key)) = 44
+		 GROUP BY trim(rm.nfe_key), rm.nfe_number ORDER BY rm.nfe_number`, exitID, enterpriseID)
+	if err != nil {
+		return nil, fmt.Errorf("lendo as notas de origem do beneficiamento: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // AliquotaIPIDoNCM é o IPI (em %) da tabela tributária para o NCM, com o NCM
 // normalizado como o motor da nota faz. found=false quando o NCM não está na
 // tabela ou está inativo.

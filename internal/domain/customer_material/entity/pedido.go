@@ -16,6 +16,8 @@ type PedidoDeBeneficiamento struct {
 	Status       string
 	Ativo        bool
 	Linhas       []LinhaDoPedido
+	// PedidoCompra: o número do pedido de compra do cliente ("" sem ele).
+	PedidoCompra string
 }
 
 // LinhaDoPedido é uma linha do pedido com o que ainda pode ser faturado.

@@ -114,10 +114,10 @@ func (p *Pedidos) PedidoDeBeneficiamento(ctx context.Context, code int64, remess
 	}
 	pedido := &entity.PedidoDeBeneficiamento{}
 	err = p.pool.QueryRow(ctx, `
-SELECT so.code, so.order_number, so.customer_code, so.status, so.is_active
+SELECT so.code, so.order_number, so.customer_code, so.status, so.is_active, COALESCE(TRIM(so.customer_po_number), '')
 FROM sales_orders so
 WHERE so.code = $1 AND so.enterprise_code = $2`, code, empresaCode).
-		Scan(&pedido.Code, &pedido.Numero, &pedido.CustomerCode, &pedido.Status, &pedido.Ativo)
+		Scan(&pedido.Code, &pedido.Numero, &pedido.CustomerCode, &pedido.Status, &pedido.Ativo, &pedido.PedidoCompra)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("pedido de venda %d não encontrado", code))

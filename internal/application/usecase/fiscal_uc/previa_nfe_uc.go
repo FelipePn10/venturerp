@@ -179,6 +179,10 @@ func (uc *PreviaNFeUseCase) montar(ctx context.Context, id int64) (*montagemDaPr
 	if err := referenciarDevolucaoDeVenda(ctx, uc.Repo, exit, items, &payload); err != nil {
 		return nil, err
 	}
+	if err := referenciarRemessasDoBeneficiamento(ctx, uc.Repo, exit, &payload); err != nil {
+		return nil, err
+	}
+	completarDadosAdicionais(&payload)
 	return &montagemDaPrevia{exit: exit, items: items, cfg: cfg, plano: plano, efeitosTipo: efeitosTipo,
 		rt: rt, errReforma: errReforma, payload: payload, retrato: retrato}, nil
 }
@@ -640,7 +644,9 @@ func conferirNota(
 	// ── Efeitos fora da nota
 	// A nota de beneficiamento devolve material do cliente e se liga à remessa,
 	// não ao estoque próprio: o aviso de pedido e estoque não vale para ela.
-	if exit.SalesOrderCode == nil && exit.CustomerMaterialRemittanceID == nil {
+	// A leitura da nota não traz o vínculo com a remessa: vale a origem gravada.
+	beneficiamento := exit.CustomerMaterialRemittanceID != nil || (exit.SourceType != nil && *exit.SourceType == "BENEFICIAMENTO")
+	if exit.SalesOrderCode == nil && !beneficiamento {
 		atencao("pedido_de_venda",
 			// A baixa de estoque acontece de qualquer forma (efeitos da
 			// autorização): o que falta sem pedido é o faturamento e a reserva.

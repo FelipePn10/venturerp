@@ -18,6 +18,7 @@ type repoFalso struct {
 	registrada  *entity.Remessa
 	movimento   domrepo.NovoMovimento
 	remessa     *entity.Remessa
+	outras      map[int64]*entity.Remessa // remessas adicionais, por id
 	notaBaixada int64
 	baixas      []domrepo.MovimentoDaNota
 	falharBaixa bool
@@ -36,7 +37,10 @@ func (r *repoFalso) Registrar(_ context.Context, remessa *entity.Remessa) (*enti
 func (r *repoFalso) SituacaoDoCliente(context.Context, int64) (bool, bool, error) {
 	return !r.clienteSemCadastro, !r.clienteInativo, nil
 }
-func (r *repoFalso) BuscarPorID(context.Context, int64) (*entity.Remessa, error) {
+func (r *repoFalso) BuscarPorID(_ context.Context, id int64) (*entity.Remessa, error) {
+	if o, ok := r.outras[id]; ok {
+		return o, nil
+	}
 	if r.remessa == nil {
 		return nil, errorsuc.NewNotFoundError("remessa não encontrada")
 	}
