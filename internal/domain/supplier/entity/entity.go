@@ -258,6 +258,11 @@ type Supplier struct {
 	SefazUpdateUser                 *string
 	Blocked                         bool
 	BlockReason                     *string
+	BlockScope                      BlockScope
+	TaxRegime                       TaxRegime
+	RegistrationStatus              *string
+	RegistrationCheckedAt           *time.Time
+	DefaultPaymentMethod            PaymentMethod
 	CreatedAt                       time.Time
 	CreatedBy                       uuid.UUID
 	UpdatedAt                       time.Time
@@ -362,6 +367,7 @@ func NewSupplier(code int64, in SupplierInput, createdBy uuid.UUID) (*Supplier, 
 		IsMEI:                           in.IsMEI,
 		TrackingPlatform:                TrackingNenhum,
 		Blocked:                         false,
+		BlockScope:                      BloqueiaTudo,
 		CreatedAt:                       now,
 		CreatedBy:                       createdBy,
 		UpdatedAt:                       now,

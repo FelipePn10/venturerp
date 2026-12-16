@@ -85,6 +85,11 @@ func toSupplierResponse(s *entity.Supplier) *response.SupplierResponse {
 		SefazUpdateUser:                 s.SefazUpdateUser,
 		Blocked:                         s.Blocked,
 		BlockReason:                     s.BlockReason,
+		BlockScope:                      string(s.BlockScope),
+		TaxRegime:                       string(s.TaxRegime),
+		RegistrationStatus:              s.RegistrationStatus,
+		RegistrationCheckedAt:           s.RegistrationCheckedAt,
+		DefaultPaymentMethod:            string(s.DefaultPaymentMethod),
 		CreatedAt:                       s.CreatedAt,
 		CreatedBy:                       s.CreatedBy,
 		UpdatedAt:                       s.UpdatedAt,
@@ -356,5 +361,17 @@ func toParametersResponse(p *entity.SupplierParameters) *response.SupplierParame
 		DefaultDueBaseDate:        string(p.DefaultDueBaseDate),
 		CreatedAt:                 p.CreatedAt,
 		UpdatedAt:                 p.UpdatedAt,
+	}
+}
+
+func toBankAccountResponse(c *entity.SupplierBankAccount) *response.SupplierBankAccountResponse {
+	if c == nil {
+		return nil
+	}
+	return &response.SupplierBankAccountResponse{
+		ID: c.ID, SupplierID: c.SupplierID, BankCode: c.BankCode, Agency: c.Agency, AgencyDigit: c.AgencyDigit,
+		Account: c.Account, AccountDigit: c.AccountDigit, AccountType: c.AccountType, HolderName: c.HolderName,
+		HolderDocument: c.HolderDocument, PixKeyType: c.PixKeyType, PixKey: c.PixKey, IsDefault: c.IsDefault,
+		IsActive: c.IsActive, CreatedAt: c.CreatedAt,
 	}
 }

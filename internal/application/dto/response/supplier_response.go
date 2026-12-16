@@ -59,6 +59,11 @@ type SupplierResponse struct {
 	SefazUpdateUser                 *string                   `json:"sefaz_update_user,omitempty"`
 	Blocked                         bool                      `json:"blocked"`
 	BlockReason                     *string                   `json:"block_reason,omitempty"`
+	BlockScope                      string                    `json:"block_scope"`
+	TaxRegime                       string                    `json:"tax_regime,omitempty"`
+	RegistrationStatus              *string                   `json:"registration_status,omitempty"`
+	RegistrationCheckedAt           *time.Time                `json:"registration_checked_at,omitempty"`
+	DefaultPaymentMethod            string                    `json:"default_payment_method,omitempty"`
 	CreatedAt                       time.Time                 `json:"created_at"`
 	CreatedBy                       uuid.UUID                 `json:"created_by"`
 	UpdatedAt                       time.Time                 `json:"updated_at"`
@@ -185,4 +190,23 @@ type SupplierParametersResponse struct {
 	DefaultDueBaseDate        string    `json:"default_due_base_date"`
 	CreatedAt                 time.Time `json:"created_at"`
 	UpdatedAt                 time.Time `json:"updated_at"`
+}
+
+// SupplierBankAccountResponse é uma conta ou chave PIX do fornecedor.
+type SupplierBankAccountResponse struct {
+	ID             int64     `json:"id"`
+	SupplierID     int64     `json:"supplier_id"`
+	BankCode       *string   `json:"bank_code,omitempty"`
+	Agency         *string   `json:"agency,omitempty"`
+	AgencyDigit    *string   `json:"agency_digit,omitempty"`
+	Account        *string   `json:"account,omitempty"`
+	AccountDigit   *string   `json:"account_digit,omitempty"`
+	AccountType    *string   `json:"account_type,omitempty"`
+	HolderName     *string   `json:"holder_name,omitempty"`
+	HolderDocument *string   `json:"holder_document,omitempty"`
+	PixKeyType     *string   `json:"pix_key_type,omitempty"`
+	PixKey         *string   `json:"pix_key,omitempty"`
+	IsDefault      bool      `json:"is_default"`
+	IsActive       bool      `json:"is_active"`
+	CreatedAt      time.Time `json:"created_at"`
 }

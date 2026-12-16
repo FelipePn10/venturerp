@@ -54,6 +54,8 @@ type CreateSupplierDTO struct {
 	IsMEI                           bool      `json:"is_mei"`
 	TrackingPlatform                string    `json:"tracking_platform,omitempty"`
 	Homologated                     bool      `json:"homologated"`
+	TaxRegime                       string    `json:"tax_regime,omitempty"`             // SIMPLES | MEI | NORMAL
+	DefaultPaymentMethod            string    `json:"default_payment_method,omitempty"` // BOLETO | PIX | TRANSFERENCIA | ...
 	CreatedBy                       uuid.UUID `json:"-"`
 }
 
@@ -85,11 +87,16 @@ type UpdateSupplierDTO struct {
 	IsMEI                           bool    `json:"is_mei"`
 	TrackingPlatform                string  `json:"tracking_platform,omitempty"`
 	Homologated                     bool    `json:"homologated"`
+	TaxRegime                       string  `json:"tax_regime,omitempty"`
+	DefaultPaymentMethod            string  `json:"default_payment_method,omitempty"`
 }
 
 type BlockSupplierDTO struct {
 	Code   int64  `json:"code"`
 	Reason string `json:"reason"`
+	// Scope diz o que o bloqueio impede: PEDIDO, RECEBIMENTO, PAGAMENTO ou
+	// TUDO (padrão quando omitido).
+	Scope string `json:"scope,omitempty"`
 }
 
 // ─── Supplier Address ──────────────────────────────────────────────────────
@@ -197,4 +204,22 @@ type UpsertSupplierParametersDTO struct {
 	UseStockUOM               bool    `json:"use_stock_uom"`
 	GenericSupplierCode       *int64  `json:"generic_supplier_code,omitempty"`
 	DefaultDueBaseDate        string  `json:"default_due_base_date,omitempty"`
+}
+
+// SupplierBankAccountDTO grava uma conta ou chave PIX do fornecedor. ID só na
+// alteração.
+type SupplierBankAccountDTO struct {
+	ID             int64   `json:"id,omitempty"`
+	SupplierCode   int64   `json:"supplier_code"`
+	BankCode       *string `json:"bank_code,omitempty"`
+	Agency         *string `json:"agency,omitempty"`
+	AgencyDigit    *string `json:"agency_digit,omitempty"`
+	Account        *string `json:"account,omitempty"`
+	AccountDigit   *string `json:"account_digit,omitempty"`
+	AccountType    *string `json:"account_type,omitempty"`
+	HolderName     *string `json:"holder_name,omitempty"`
+	HolderDocument *string `json:"holder_document,omitempty"`
+	PixKeyType     *string `json:"pix_key_type,omitempty"`
+	PixKey         *string `json:"pix_key,omitempty"`
+	IsDefault      bool    `json:"is_default"`
 }

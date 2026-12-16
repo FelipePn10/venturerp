@@ -28,7 +28,7 @@ type SupplierRepository interface {
 	GetSupplierByDocument(ctx context.Context, document string) (*entity.Supplier, error)
 	ListSuppliers(ctx context.Context, onlyActive bool) ([]*entity.Supplier, error)
 	ListEstablishments(ctx context.Context, corporateCode int64) ([]*entity.Supplier, error)
-	BlockSupplier(ctx context.Context, code int64, reason string) error
+	BlockSupplier(ctx context.Context, code int64, reason string, scope entity.BlockScope) error
 	UnblockSupplier(ctx context.Context, code int64) error
 	NextSupplierCode(ctx context.Context) (int64, error)
 	// PropagateStateRegistration updates the IE of every other supplier sharing
@@ -75,6 +75,17 @@ type SupplierRepository interface {
 	UpdateEnterprise(ctx context.Context, e *entity.SupplierEnterprise) (*entity.SupplierEnterprise, error)
 	ListEnterprises(ctx context.Context, supplierID int64) ([]*entity.SupplierEnterprise, error)
 	DeleteEnterprise(ctx context.Context, id int64) error
+
+	// ── Bank accounts / PIX ───────────────────────────────────────────────────────
+	// As escritas conferem que a conta é de fornecedor da empresa do contexto;
+	// id de conta de outra empresa dá "não encontrada". Marcar padrão desmarca
+	// as outras do fornecedor na mesma transação.
+	AddBankAccount(ctx context.Context, supplierCode int64, c *entity.SupplierBankAccount) (*entity.SupplierBankAccount, error)
+	UpdateBankAccount(ctx context.Context, supplierCode int64, c *entity.SupplierBankAccount) (*entity.SupplierBankAccount, error)
+	ListBankAccounts(ctx context.Context, supplierCode int64) ([]*entity.SupplierBankAccount, error)
+	DeactivateBankAccount(ctx context.Context, id int64) error
+	// GetDefaultBankAccount devolve a conta padrão ativa (nil se não houver).
+	GetDefaultBankAccount(ctx context.Context, supplierCode int64) (*entity.SupplierBankAccount, error)
 
 	// ── Parameters ────────────────────────────────────────────────────────────────
 	GetParameters(ctx context.Context, enterpriseCode int64) (*entity.SupplierParameters, error)

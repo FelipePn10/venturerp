@@ -30,12 +30,12 @@ func (r *blockRepo) GetSupplierByCode(_ context.Context, code int64) (*entity.Su
 	return &copied, nil
 }
 
-func (r *blockRepo) BlockSupplier(_ context.Context, code int64, reason string) error {
+func (r *blockRepo) BlockSupplier(_ context.Context, code int64, reason string, scope entity.BlockScope) error {
 	if r.silent {
 		return nil
 	}
 	if s, ok := r.suppliers[code]; ok {
-		s.Blocked, s.BlockReason = true, &reason
+		s.Blocked, s.BlockReason, s.BlockScope = true, &reason, scope
 	}
 	return nil
 }

@@ -1791,7 +1791,7 @@ func (app *application) mount() chi.Router {
 		uploadNFeEntryUC,
 		// Inspecao: o mesmo portão do recebimento físico (FINS0212) — material com
 		// roteiro de inspeção ativo entra no depósito de inspeção e abre a ordem.
-		&fiscalUC.ApproveFiscalEntryUseCase{Regras: fiscalRepository.(fiscalUC.RegrasDaEntrada), FiscalRepo: fiscalRepository, Docs: fiscalEntryDocs, FinancialRepo: fRepo, Tolerancias: purchaseToleranceUC, Inspecao: loteUC, Auth: authService, Terceiros: thirdPartyServiceRepository.(*thirdPartyServiceRepo.Repo)},
+		&fiscalUC.ApproveFiscalEntryUseCase{Regras: fiscalRepository.(fiscalUC.RegrasDaEntrada), FiscalRepo: fiscalRepository, Docs: fiscalEntryDocs, FinancialRepo: fRepo, Tolerancias: purchaseToleranceUC, Inspecao: loteUC, Auth: authService, Terceiros: thirdPartyServiceRepository.(*thirdPartyServiceRepo.Repo), FormaPadrao: suppRepo.(fiscalUC.FormaPadraoDoFornecedor)},
 		&fiscalUC.ListFiscalEntriesUseCase{Repo: fiscalRepository, Auth: authService},
 		&fiscalUC.GetFiscalEntryUseCase{Repo: fiscalRepository, Docs: fiscalEntryDocs, Tolerancias: purchaseToleranceUC, Auth: authService},
 		createFiscalExitUC,
@@ -4376,6 +4376,11 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/enterprises", supplierHandler.ListEnterprises)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/enterprises", supplierHandler.AddEnterprise)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/enterprises", supplierHandler.UpdateEnterprise)
+			// Conta bancária / chave PIX para a remessa de pagamento.
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/bank-accounts", supplierHandler.ListBankAccounts)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/bank-accounts", supplierHandler.AddBankAccount)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/bank-accounts", supplierHandler.UpdateBankAccount)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/bank-accounts/{id}", supplierHandler.DeactivateBankAccount)
 		})
 
 		r.Route("/api/fiscal-classifications", func(r chi.Router) {

@@ -175,7 +175,12 @@ func (r *SupplierRepositorySQLC) CreateSupplier(ctx context.Context, s *entity.S
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.q.CreateSupplier(ctx, sqlc.CreateSupplierParams{
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	row, err := r.q.WithTx(tx).CreateSupplier(ctx, sqlc.CreateSupplierParams{
 		EnterpriseID:                    empresa,
 		Code:                            s.Code,
 		CorporateCode:                   s.CorporateCode,
@@ -207,7 +212,14 @@ func (r *SupplierRepositorySQLC) CreateSupplier(ctx context.Context, s *entity.S
 	if err != nil {
 		return nil, fmt.Errorf("creating supplier: %w", err)
 	}
-	return supplierToEntity(row), nil
+	if err := gravarCamposDoCadastro(ctx, tx, empresa, s); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	out := supplierToEntity(row)
+	return out, r.completarCadastro(ctx, empresa, out)
 }
 
 func (r *SupplierRepositorySQLC) UpdateSupplier(ctx context.Context, s *entity.Supplier) (*entity.Supplier, error) {
@@ -215,7 +227,12 @@ func (r *SupplierRepositorySQLC) UpdateSupplier(ctx context.Context, s *entity.S
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.q.UpdateSupplier(ctx, sqlc.UpdateSupplierParams{
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	row, err := r.q.WithTx(tx).UpdateSupplier(ctx, sqlc.UpdateSupplierParams{
 		EnterpriseID:                    empresa,
 		Code:                            s.Code,
 		CorporateCode:                   s.CorporateCode,
@@ -245,7 +262,14 @@ func (r *SupplierRepositorySQLC) UpdateSupplier(ctx context.Context, s *entity.S
 	if err != nil {
 		return nil, fmt.Errorf("updating supplier: %w", err)
 	}
-	return supplierToEntity(row), nil
+	if err := gravarCamposDoCadastro(ctx, tx, empresa, s); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	out := supplierToEntity(row)
+	return out, r.completarCadastro(ctx, empresa, out)
 }
 
 func (r *SupplierRepositorySQLC) GetSupplierByCode(ctx context.Context, code int64) (*entity.Supplier, error) {
@@ -257,7 +281,8 @@ func (r *SupplierRepositorySQLC) GetSupplierByCode(ctx context.Context, code int
 	if err != nil {
 		return nil, fmt.Errorf("supplier %d not found: %w", code, err)
 	}
-	return supplierToEntity(row), nil
+	out := supplierToEntity(row)
+	return out, r.completarCadastro(ctx, empresa, out)
 }
 
 func (r *SupplierRepositorySQLC) GetSupplierByDocument(ctx context.Context, document string) (*entity.Supplier, error) {
@@ -298,7 +323,7 @@ func (r *SupplierRepositorySQLC) ListSuppliers(ctx context.Context, onlyActive b
 	for _, row := range rows {
 		out = append(out, supplierToEntity(row))
 	}
-	return out, nil
+	return out, r.completarCadastro(ctx, empresa, out...)
 }
 
 func (r *SupplierRepositorySQLC) ListEstablishments(ctx context.Context, corporateCode int64) ([]*entity.Supplier, error) {
@@ -314,41 +339,7 @@ func (r *SupplierRepositorySQLC) ListEstablishments(ctx context.Context, corpora
 	for _, row := range rows {
 		out = append(out, supplierToEntity(row))
 	}
-	return out, nil
-}
-
-func (r *SupplierRepositorySQLC) BlockSupplier(ctx context.Context, code int64, reason string) error {
-	empresa, err := tenant.ID(ctx)
-	if err != nil {
-		return err
-	}
-	linhas, err := r.q.BlockSupplier(ctx, sqlc.BlockSupplierParams{
-		Code:         code,
-		BlockReason:  pgutil.ToPgTextFromString(reason),
-		EnterpriseID: empresa,
-	})
-	if err != nil {
-		return err
-	}
-	if linhas == 0 {
-		return errorsuc.NewNotFoundError(fmt.Sprintf("fornecedor %d não encontrado", code))
-	}
-	return nil
-}
-
-func (r *SupplierRepositorySQLC) UnblockSupplier(ctx context.Context, code int64) error {
-	empresa, err := tenant.ID(ctx)
-	if err != nil {
-		return err
-	}
-	linhas, err := r.q.UnblockSupplier(ctx, sqlc.UnblockSupplierParams{Code: code, EnterpriseID: empresa})
-	if err != nil {
-		return err
-	}
-	if linhas == 0 {
-		return errorsuc.NewNotFoundError(fmt.Sprintf("fornecedor %d não encontrado", code))
-	}
-	return nil
+	return out, r.completarCadastro(ctx, empresa, out...)
 }
 
 func (r *SupplierRepositorySQLC) NextSupplierCode(ctx context.Context) (int64, error) {

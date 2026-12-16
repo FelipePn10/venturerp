@@ -172,6 +172,9 @@ func (uc *SupplierUseCase) CreateSupplier(ctx context.Context, dto request.Creat
 	s.CarrierID = dto.CarrierID
 	s.RegionID = dto.RegionID
 	s.Homologated = dto.Homologated
+	if err := aplicarRegimeEForma(s, dto.TaxRegime, dto.DefaultPaymentMethod); err != nil {
+		return nil, err
+	}
 	if dto.FreightType != "" {
 		s.FreightType = entity.FreightType(dto.FreightType)
 	}
@@ -279,6 +282,9 @@ func (uc *SupplierUseCase) UpdateSupplier(ctx context.Context, dto request.Updat
 	s.AgricultureMinistryRegistration = dto.AgricultureMinistryRegistration
 	s.IsMEI = dto.IsMEI
 	s.Homologated = dto.Homologated
+	if err := aplicarRegimeEForma(s, dto.TaxRegime, dto.DefaultPaymentMethod); err != nil {
+		return nil, err
+	}
 	if dto.FreightType != "" {
 		s.FreightType = entity.FreightType(dto.FreightType)
 	}
@@ -374,7 +380,15 @@ func (uc *SupplierUseCase) BlockSupplier(ctx context.Context, dto request.BlockS
 	if current.Blocked {
 		return errorsuc.NewConflictError(fmt.Sprintf("o fornecedor %d já está bloqueado", dto.Code))
 	}
-	if err := uc.repo.BlockSupplier(ctx, dto.Code, reason); err != nil {
+	escopo := entity.BlockScope(strings.ToUpper(strings.TrimSpace(dto.Scope)))
+	if escopo == "" {
+		escopo = entity.BloqueiaTudo
+	}
+	if !escopo.IsValid() {
+		return errorsuc.NewValidationError(fmt.Sprintf(
+			"abrangência do bloqueio %q não existe — use PEDIDO, RECEBIMENTO, PAGAMENTO ou TUDO", dto.Scope))
+	}
+	if err := uc.repo.BlockSupplier(ctx, dto.Code, reason, escopo); err != nil {
 		return err
 	}
 	return uc.confirmBlockState(ctx, dto.Code, true)
@@ -689,4 +703,35 @@ func orDefault(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// aplicarRegimeEForma confere e aplica o regime tributário e a forma de
+// pagamento padrão. Vazio mantém o que está gravado (como a condição de ICMS).
+// O MEI marcado e o regime MEI andam juntos.
+func aplicarRegimeEForma(s *entity.Supplier, regime, forma string) error {
+	r := entity.TaxRegime(strings.ToUpper(strings.TrimSpace(regime)))
+	if !r.IsValid() {
+		return errorsuc.NewValidationError(fmt.Sprintf(
+			"regime tributário %q não existe — use SIMPLES, MEI ou NORMAL", regime))
+	}
+	if r != "" {
+		s.TaxRegime = r
+	}
+	switch {
+	case s.TaxRegime == entity.RegimeMEI:
+		s.IsMEI = true
+	case s.IsMEI && s.TaxRegime == "":
+		s.TaxRegime = entity.RegimeMEI
+	case s.IsMEI:
+		return errorsuc.NewValidationError("fornecedor marcado como MEI tem regime MEI")
+	}
+	f := entity.PaymentMethod(strings.ToUpper(strings.TrimSpace(forma)))
+	if !f.IsValid() {
+		return errorsuc.NewValidationError(fmt.Sprintf(
+			"forma de pagamento %q não existe — use boleto, PIX, transferência, dinheiro, cartão ou débito automático", forma))
+	}
+	if f != "" {
+		s.DefaultPaymentMethod = f
+	}
+	return nil
 }

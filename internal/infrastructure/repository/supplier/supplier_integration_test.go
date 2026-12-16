@@ -102,7 +102,7 @@ func TestIntegration_Supplier_CRUD(t *testing.T) {
 	}
 
 	// Block / unblock.
-	if err := repo.BlockSupplier(ctx, code, "inadimplência"); err != nil {
+	if err := repo.BlockSupplier(ctx, code, "inadimplência", entity.BloqueiaTudo); err != nil {
 		t.Fatalf("BlockSupplier: %v", err)
 	}
 	got, _ = repo.GetSupplierByCode(ctx, code)

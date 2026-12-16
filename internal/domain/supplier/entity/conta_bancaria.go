@@ -1,0 +1,178 @@
+package entity
+
+import (
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/FelipePn10/panossoerp/internal/domain/domainerr"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
+	"github.com/google/uuid"
+)
+
+// TaxRegime é o regime tributário do fornecedor — o mesmo domínio do cliente.
+// O optante do Simples (e o MEI) é dispensado da retenção de PIS/COFINS/CSLL
+// na fonte (Lei 10.833/2003, art. 30). Vazio = ainda não informado.
+type TaxRegime string
+
+const (
+	RegimeSimples TaxRegime = "SIMPLES"
+	RegimeMEI     TaxRegime = "MEI"
+	RegimeNormal  TaxRegime = "NORMAL"
+)
+
+func (r TaxRegime) IsValid() bool {
+	switch r {
+	case "", RegimeSimples, RegimeMEI, RegimeNormal:
+		return true
+	}
+	return false
+}
+
+// PaymentMethod é a forma de pagamento padrão do fornecedor: o título da nota
+// de entrada que chega sem forma herda esta. Vazio = não informada.
+type PaymentMethod string
+
+func (m PaymentMethod) IsValid() bool {
+	switch m {
+	case "", "BOLETO", "PIX", "TRANSFERENCIA", "DINHEIRO", "CARTAO", "DEBITO_AUTOMATICO":
+		return true
+	}
+	return false
+}
+
+// BlockScope diz o que o bloqueio do fornecedor impede.
+type BlockScope string
+
+const (
+	BloqueiaPedido      BlockScope = "PEDIDO"
+	BloqueiaRecebimento BlockScope = "RECEBIMENTO"
+	BloqueiaPagamento   BlockScope = "PAGAMENTO"
+	BloqueiaTudo        BlockScope = "TUDO"
+)
+
+func (s BlockScope) IsValid() bool {
+	switch s {
+	case BloqueiaPedido, BloqueiaRecebimento, BloqueiaPagamento, BloqueiaTudo:
+		return true
+	}
+	return false
+}
+
+// SupplierBankAccount é uma conta ou chave PIX para pagar o fornecedor. A
+// remessa de pagamento ao banco usa a padrão.
+type SupplierBankAccount struct {
+	ID             int64
+	SupplierID     int64
+	BankCode       *string
+	Agency         *string
+	AgencyDigit    *string
+	Account        *string
+	AccountDigit   *string
+	AccountType    *string
+	HolderName     *string
+	HolderDocument *string
+	PixKeyType     *string
+	PixKey         *string
+	IsDefault      bool
+	IsActive       bool
+	CreatedAt      time.Time
+	CreatedBy      *uuid.UUID
+}
+
+type SupplierBankAccountInput struct {
+	BankCode, Agency, AgencyDigit, Account, AccountDigit, AccountType *string
+	HolderName, HolderDocument                                        *string
+	PixKeyType, PixKey                                                *string
+	IsDefault                                                         bool
+}
+
+var (
+	reBanco     = regexp.MustCompile(`^\d{3}$`)
+	reTelefone  = regexp.MustCompile(`^\+55\d{10,11}$`)
+	reAleatoria = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+)
+
+func vazio(s *string) bool { return s == nil || strings.TrimSpace(*s) == "" }
+
+func limpo(s *string) *string {
+	if vazio(s) {
+		return nil
+	}
+	v := strings.TrimSpace(*s)
+	return &v
+}
+
+// NewSupplierBankAccount confere a conta ou a chave PIX. Precisa de uma das
+// duas: conta (banco de 3 dígitos, agência e número) ou chave PIX conforme o
+// tipo.
+func NewSupplierBankAccount(in SupplierBankAccountInput) (*SupplierBankAccount, error) {
+	c := &SupplierBankAccount{
+		BankCode: limpo(in.BankCode), Agency: limpo(in.Agency), AgencyDigit: limpo(in.AgencyDigit),
+		Account: limpo(in.Account), AccountDigit: limpo(in.AccountDigit), AccountType: limpo(in.AccountType),
+		HolderName: limpo(in.HolderName), HolderDocument: limpo(in.HolderDocument),
+		PixKeyType: limpo(in.PixKeyType), PixKey: limpo(in.PixKey),
+		IsDefault: in.IsDefault, IsActive: true,
+	}
+	temConta := c.BankCode != nil || c.Agency != nil || c.Account != nil
+	temPix := c.PixKey != nil || c.PixKeyType != nil
+	if !temConta && !temPix {
+		return nil, domainerr.NewValidation("informe a conta ou a chave PIX do fornecedor")
+	}
+	if temConta {
+		switch {
+		case c.BankCode == nil || !reBanco.MatchString(*c.BankCode):
+			return nil, domainerr.NewValidation("o código do banco tem 3 dígitos (ex.: 001, 341)")
+		case c.Agency == nil:
+			return nil, domainerr.NewValidation("informe a agência da conta")
+		case c.Account == nil:
+			return nil, domainerr.NewValidation("informe o número da conta")
+		}
+		if c.AccountType != nil {
+			switch *c.AccountType {
+			case "CORRENTE", "POUPANCA", "PAGAMENTO":
+			default:
+				return nil, domainerr.NewValidation("tipo de conta inválido: use corrente, poupança ou pagamento")
+			}
+		}
+	}
+	if temPix {
+		if c.PixKeyType == nil {
+			return nil, domainerr.NewValidation("informe o tipo da chave PIX")
+		}
+		if c.PixKey == nil {
+			return nil, domainerr.NewValidation("informe a chave PIX")
+		}
+		chave := *c.PixKey
+		switch *c.PixKeyType {
+		case "CNPJ":
+			chave = NormalizarDocumento(DocumentCNPJ, chave)
+			if !validation.ValidateCNPJ(chave) {
+				return nil, domainerr.NewValidation("a chave PIX não é um CNPJ válido")
+			}
+		case "CPF":
+			chave = NormalizarDocumento(DocumentCPF, chave)
+			if !validation.ValidateCPF(chave) {
+				return nil, domainerr.NewValidation("a chave PIX não é um CPF válido")
+			}
+		case "EMAIL":
+			if !strings.Contains(chave, "@") || strings.ContainsAny(chave, " ") {
+				return nil, domainerr.NewValidation("a chave PIX não é um e-mail válido")
+			}
+			chave = strings.ToLower(chave)
+		case "TELEFONE":
+			if !reTelefone.MatchString(chave) {
+				return nil, domainerr.NewValidation("a chave PIX de telefone vai no formato +55 com DDD (ex.: +5554999998888)")
+			}
+		case "ALEATORIA":
+			if !reAleatoria.MatchString(chave) {
+				return nil, domainerr.NewValidation("a chave PIX aleatória tem o formato 123e4567-e89b-12d3-a456-426614174000")
+			}
+			chave = strings.ToLower(chave)
+		default:
+			return nil, domainerr.NewValidation("tipo da chave PIX inválido: use CNPJ, CPF, e-mail, telefone ou aleatória")
+		}
+		c.PixKey = &chave
+	}
+	return c, nil
+}
