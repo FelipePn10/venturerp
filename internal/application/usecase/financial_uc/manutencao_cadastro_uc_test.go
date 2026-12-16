@@ -26,6 +26,7 @@ type manutRepo struct {
 	repository.FinancialRepository
 	planos   map[string]*entity.PlanoContas // por código
 	usos     []entity.UsoCadastro
+	usosDe   map[int64][]entity.UsoCadastro // por id; vence usos
 	filhas   int64
 	salvo    *entity.PlanoContas
 	excluido bool
@@ -49,8 +50,19 @@ func (r *manutRepo) GetPlanoContasPorCodigo(_ context.Context, codigo string) (*
 	}
 	return nil, errorsuc.NewNotFoundError("plano de contas não encontrado")
 }
-func (r *manutRepo) UsosPlanoContas(context.Context, int64) ([]entity.UsoCadastro, error) {
+func (r *manutRepo) UsosPlanoContas(_ context.Context, id int64) ([]entity.UsoCadastro, error) {
+	if u, ok := r.usosDe[id]; ok {
+		return u, nil
+	}
 	return r.usos, nil
+}
+func (r *manutRepo) ListPlanoContasComInativos(context.Context) ([]*entity.PlanoContas, error) {
+	out := make([]*entity.PlanoContas, 0, len(r.planos))
+	for _, p := range r.planos {
+		c := *p
+		out = append(out, &c)
+	}
+	return out, nil
 }
 func (r *manutRepo) FilhasAtivasPlanoContas(context.Context, string) (int64, error) {
 	return r.filhas, nil
@@ -101,7 +113,7 @@ func ehValidacao(err error) bool {
 func TestUpdatePlanoContas_EmUsoSoMudaDescricaoESituacao(t *testing.T) {
 	ctx := context.Background()
 	repo := novoRepoPlanos()
-	repo.usos = []entity.UsoCadastro{{Onde: "títulos a pagar", Quantidade: 4}}
+	repo.usosDe = map[int64][]entity.UsoCadastro{3: {{Onde: "títulos a pagar", Quantidade: 4}}}
 	uc := &UpdatePlanoContasUseCase{Repo: repo, Auth: manutAuth{editar: true}}
 
 	// Renomear e desativar: permitido mesmo em uso.
@@ -113,12 +125,11 @@ func TestUpdatePlanoContas_EmUsoSoMudaDescricaoESituacao(t *testing.T) {
 		t.Fatalf("não gravou descrição/situação: %+v", out)
 	}
 
-	// Trocar tipo, código ou conta-pai: recusado com a lista de usos.
+	// Trocar tipo, código ou natureza: recusado com a lista de usos.
 	casos := []request.UpdatePlanoContasDTO{
 		{Codigo: "3.1.01", Descricao: "Energia", Tipo: "RECEITA", Natureza: "DEBITO", ParentCode: pv("3.1")},
 		{Codigo: "3.1.02", Descricao: "Energia", Tipo: "DESPESA", Natureza: "DEBITO", ParentCode: pv("3.1")},
 		{Codigo: "3.1.01", Descricao: "Energia", Tipo: "DESPESA", Natureza: "CREDITO", ParentCode: pv("3.1")},
-		{Codigo: "3.1.01", Descricao: "Energia", Tipo: "DESPESA", Natureza: "DEBITO", ParentCode: pv("3")},
 	}
 	for i, dto := range casos {
 		_, err := uc.Execute(ctx, 3, dto)
@@ -233,5 +244,92 @@ func TestCreatePlanoContas_ConfereContaPai(t *testing.T) {
 	}
 	if repo.salvo.Nivel != 3 {
 		t.Fatalf("nível deveria vir do código (3), veio %d", repo.salvo.Nivel)
+	}
+}
+
+// A conta pai só arruma a árvore: muda mesmo com títulos, mas o pai novo tem de
+// ser do mesmo tipo e não pode receber lançamento próprio (caso Usimac, 4.1.01).
+func TestUpdatePlanoContas_EmUsoTrocaContaPaiComTravas(t *testing.T) {
+	ctx := context.Background()
+	repo := novoRepoPlanos()
+	repo.planos["3.2"] = &entity.PlanoContas{ID: 5, Codigo: "3.2", Descricao: "Administrativas", Tipo: "DESPESA", Natureza: "DEBITO", ParentCode: pv("3"), Nivel: 2, IsActive: true}
+	repo.planos["5"] = &entity.PlanoContas{ID: 6, Codigo: "5", Descricao: "Receitas", Tipo: "RECEITA", Natureza: "CREDITO", Nivel: 1, IsActive: true}
+	repo.planos["3.9"] = &entity.PlanoContas{ID: 7, Codigo: "3.9", Descricao: "Diversas", Tipo: "DESPESA", Natureza: "DEBITO", ParentCode: pv("3"), Nivel: 2, IsActive: true}
+	repo.usosDe = map[int64][]entity.UsoCadastro{
+		3: {{Onde: "títulos a pagar", Quantidade: 4}},
+		5: {{Onde: "contas filhas", Quantidade: 2}},
+		7: {{Onde: "títulos a pagar", Quantidade: 1}},
+	}
+	uc := &UpdatePlanoContasUseCase{Repo: repo, Auth: manutAuth{editar: true}}
+	dto := func(pai string) request.UpdatePlanoContasDTO {
+		return request.UpdatePlanoContasDTO{Codigo: "3.1.01", Descricao: "Energia", Tipo: "DESPESA", Natureza: "DEBITO", ParentCode: pv(pai)}
+	}
+
+	out, err := uc.Execute(ctx, 3, dto("3.2"))
+	if err != nil {
+		t.Fatalf("trocar o pai de conta em uso deveria passar: %v", err)
+	}
+	if out.ParentCode == nil || *out.ParentCode != "3.2" || out.Nivel != 3 {
+		t.Fatalf("não gravou o pai novo: %+v", out)
+	}
+	ruins := map[string]string{"5": "mesmo tipo", "3.9": "recebe lançamentos", "9": "inativa", "8": "não existe"}
+	for pai, motivo := range ruins {
+		if _, err := uc.Execute(ctx, 3, dto(pai)); !ehValidacao(err) || !strings.Contains(err.Error(), motivo) {
+			t.Fatalf("pai %s: esperava recusa por %q, veio %v", pai, motivo, err)
+		}
+	}
+	// Grupo com filhas (sem título próprio) também muda de pai.
+	if _, err := uc.Execute(ctx, 2, request.UpdatePlanoContasDTO{Codigo: "3.1", Descricao: "Operacionais", Tipo: "DESPESA", Natureza: "DEBITO", ParentCode: pv("3.2")}); err != nil {
+		t.Fatalf("mover grupo sem lançamento próprio deveria passar: %v", err)
+	}
+}
+
+func TestCreatePlanoContas_PaiPeloCodigo(t *testing.T) {
+	ctx := context.Background()
+	repo := novoRepoPlanos()
+	uc := &CreatePlanoContasUseCase{Repo: repo, Auth: manutAuth{}}
+	out, err := uc.Execute(ctx, request.CreatePlanoContasDTO{Codigo: "3.1.02", Descricao: "Água", Tipo: "DESPESA", Natureza: "DEBITO"})
+	if err != nil || out.ParentCode == nil || *out.ParentCode != "3.1" {
+		t.Fatalf("esperava pai 3.1 pelo código, veio %+v / %v", out, err)
+	}
+	// Pai pelo código de outro tipo não é adivinhado: fica sem pai.
+	out, err = uc.Execute(ctx, request.CreatePlanoContasDTO{Codigo: "3.1.03", Descricao: "Venda de sucata", Tipo: "RECEITA", Natureza: "CREDITO"})
+	if err != nil || out.ParentCode != nil {
+		t.Fatalf("pai de outro tipo não deveria ser sugerido: %+v / %v", out, err)
+	}
+	// Pai com lançamento próprio é recusado também na inclusão.
+	repo.usosDe = map[int64][]entity.UsoCadastro{3: {{Onde: "títulos a pagar", Quantidade: 1}}}
+	if _, err := uc.Execute(ctx, request.CreatePlanoContasDTO{Codigo: "3.1.01.01", Descricao: "x", Tipo: "DESPESA", Natureza: "DEBITO", ParentCode: pv("3.1.01")}); !ehValidacao(err) {
+		t.Fatalf("pai com lançamento deveria ser recusado: %v", err)
+	}
+}
+
+// Grupo cadastrado com o tipo errado (a "4 CONTA" RECEITA com filhas DESPESA da
+// Usimac) tem conserto: sem lançamento próprio e com as filhas todas do tipo novo.
+func TestUpdatePlanoContas_AgrupadoraCorrigeTipo(t *testing.T) {
+	ctx := context.Background()
+	repo := novoRepoPlanos()
+	repo.planos["3"].Tipo, repo.planos["3"].Natureza = "RECEITA", "CREDITO"
+	repo.usosDe = map[int64][]entity.UsoCadastro{1: {{Onde: "contas filhas", Quantidade: 1}}}
+	uc := &UpdatePlanoContasUseCase{Repo: repo, Auth: manutAuth{editar: true}}
+	corrigir := request.UpdatePlanoContasDTO{Codigo: "3", Descricao: "Despesas", Tipo: "DESPESA", Natureza: "DEBITO"}
+	if out, err := uc.Execute(ctx, 1, corrigir); err != nil || out.Tipo != "DESPESA" {
+		t.Fatalf("grupo sem lançamento deveria corrigir o tipo: %+v %v", out, err)
+	}
+	// Filha de outro tipo: recusa.
+	repo.planos["3"].Tipo, repo.planos["3"].Natureza = "RECEITA", "CREDITO"
+	repo.planos["3.5"] = &entity.PlanoContas{ID: 9, Codigo: "3.5", Descricao: "Receita", Tipo: "RECEITA", Natureza: "CREDITO", ParentCode: pv("3"), Nivel: 2, IsActive: true}
+	if _, err := uc.Execute(ctx, 1, corrigir); !ehConflito(err) || !strings.Contains(err.Error(), "3.5") {
+		t.Fatalf("filha de outro tipo deveria travar dizendo qual: %v", err)
+	}
+	delete(repo.planos, "3.5")
+	// Grupo com lançamento próprio: recusa. Trocar o código: recusa.
+	repo.usosDe[1] = []entity.UsoCadastro{{Onde: "contas filhas", Quantidade: 1}, {Onde: "títulos a pagar", Quantidade: 2}}
+	if _, err := uc.Execute(ctx, 1, corrigir); !ehConflito(err) {
+		t.Fatalf("grupo com lançamento deveria travar: %v", err)
+	}
+	repo.usosDe[1] = []entity.UsoCadastro{{Onde: "contas filhas", Quantidade: 1}}
+	if _, err := uc.Execute(ctx, 1, request.UpdatePlanoContasDTO{Codigo: "8", Descricao: "Despesas", Tipo: "DESPESA", Natureza: "DEBITO"}); !ehConflito(err) {
+		t.Fatalf("trocar o código de grupo com filhas deveria travar: %v", err)
 	}
 }

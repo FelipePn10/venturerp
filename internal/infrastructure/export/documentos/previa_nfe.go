@@ -228,7 +228,7 @@ func (Gerador) PreviaNFe(d response.PreviaNFeResponse) []byte {
 	var chaves []string
 	for _, n := range referenciadas {
 		if c := txtJ(n["chave_nfe"]); c != "" {
-			chaves = append(chaves, chaveNFe(c))
+			chaves = append(chaves, notaPelaChave(c))
 		} else if nn := txtJ(n["numero"]); nn != "" {
 			chaves = append(chaves, nn)
 		}
@@ -350,4 +350,23 @@ func dataISO(s string) string {
 		return s
 	}
 	return s[8:10] + "/" + s[5:7] + "/" + s[0:4]
+}
+
+// notaPelaChave: "NF-e 17242, série 2", como a prévia da tela (DanfePrevia.tsx).
+// Só a chave na folha obrigava quem confere a decifrar o número de origem.
+func notaPelaChave(c string) string {
+	d := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, c)
+	if len(d) != 44 {
+		return chaveNFe(c)
+	}
+	n, s := strings.TrimLeft(d[25:34], "0"), strings.TrimLeft(d[22:25], "0")
+	if s == "" {
+		s = "0"
+	}
+	return fmt.Sprintf("NF-e %s, série %s", n, s)
 }

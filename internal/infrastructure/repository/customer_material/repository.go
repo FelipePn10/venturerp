@@ -68,16 +68,25 @@ r.sales_order_code, (
 	WHERE so.code = r.sales_order_code AND emp.id = r.enterprise_id
 ), r.blocked, r.block_reason, r.closed_at, r.closed_by::text, r.close_reason,
 r.notes, r.created_by::text, r.created_at, r.updated_at,
-pendente.id, pendente.numero_nf, pendente.serie, pendente.status, pendente.motivo_rejeicao`
+pendente.id, pendente.numero_nf, pendente.serie, pendente.status, pendente.motivo_rejeicao, pendente.de_outra`
 
 // fromRemessa traz a nota da remessa que ainda não foi autorizada.
 const fromRemessa = `public.customer_material_remittances r
 LEFT JOIN LATERAL (
-	SELECT fe.id, fe.numero_nf, fe.serie, fe.status, fe.motivo_rejeicao
+	SELECT fe.id, fe.numero_nf, fe.serie, fe.status, fe.motivo_rejeicao,
+	       fe.customer_material_remittance_id IS DISTINCT FROM r.id AS de_outra
 	  FROM public.fiscal_exits fe
-	 WHERE fe.customer_material_remittance_id = r.id AND fe.enterprise_id = r.enterprise_id
+	 WHERE fe.enterprise_id = r.enterprise_id
 	   AND fe.is_active AND fe.status IN ('DRAFT', 'REJECTED', 'AGUARDANDO_AUTORIZACAO')
-	 ORDER BY fe.id DESC LIMIT 1
+	   -- A nota pode ser de outra remessa e devolver material desta (nota que junta
+	   -- duas NF-e do cliente): a pendência aparece nas duas.
+	   AND (fe.customer_material_remittance_id = r.id OR EXISTS (
+	         SELECT 1 FROM public.customer_material_movements m
+	           JOIN public.customer_material_items i ON i.id = m.remittance_item_id AND i.enterprise_id = m.enterprise_id
+	          WHERE m.fiscal_exit_id = fe.id AND m.enterprise_id = fe.enterprise_id
+	            AND i.remittance_id = r.id AND m.reversed_at IS NULL))
+	 -- A de outra remessa primeiro: é ela que impede esta de abrir nota própria.
+	 ORDER BY (fe.customer_material_remittance_id IS DISTINCT FROM r.id) DESC, fe.id DESC LIMIT 1
 ) pendente ON TRUE`
 
 const colunasItem = `i.id, i.enterprise_id, i.remittance_id, i.line_number, i.customer_item_code,
@@ -96,16 +105,17 @@ func scanRemessa(row pgx.Row) (*entity.Remessa, error) {
 	var status string
 	var notaID, notaNumero *int64
 	var notaSerie, notaStatus, notaMotivo *string
+	var notaDeOutra *bool
 	if err := row.Scan(&r.ID, &r.EnterpriseID, &r.CustomerCode, &r.CustomerName, &r.NFeNumber, &r.NFeSeries, &r.NFeKey,
 		&r.CFOP, &r.IssueDate, &r.ReceivedAt, &r.FiscalReturnDeadline, &r.TotalValue, &status,
 		&r.SalesOrderCode, &r.SalesOrderNumber, &r.Blocked, &r.BlockReason, &r.ClosedAt, &r.ClosedBy, &r.CloseReason,
 		&r.Notes, &r.CreatedBy, &r.CreatedAt, &r.UpdatedAt,
-		&notaID, &notaNumero, &notaSerie, &notaStatus, &notaMotivo); err != nil {
+		&notaID, &notaNumero, &notaSerie, &notaStatus, &notaMotivo, &notaDeOutra); err != nil {
 		return nil, err
 	}
 	r.Status = entity.StatusRemessa(status)
 	if notaID != nil {
-		r.NotaPendente = &entity.NotaPendente{ID: *notaID, MotivoRejeicao: notaMotivo}
+		r.NotaPendente = &entity.NotaPendente{ID: *notaID, MotivoRejeicao: notaMotivo, DeOutraRemessa: notaDeOutra != nil && *notaDeOutra}
 		if notaNumero != nil {
 			r.NotaPendente.Numero = *notaNumero
 		}

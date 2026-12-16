@@ -60,3 +60,13 @@ func TestPreviaNFeGeraPDF(t *testing.T) {
 		t.Fatal("payload inválido derrubou o PDF")
 	}
 }
+
+// O PDF cita a nota de origem pelo número, como a prévia da tela (Usimac).
+func TestNotaPelaChave(t *testing.T) {
+	if got := notaPelaChave("4126 1111 4447 7700 0161 5500 2000 0172 4210 0000 0015"); got != "NF-e 17242, série 2" {
+		t.Fatalf("veio %q", got)
+	}
+	if got := notaPelaChave("123"); got != "123" {
+		t.Fatalf("chave incompleta deveria sair como veio: %q", got)
+	}
+}

@@ -225,8 +225,11 @@ func TestObservacaoCitaANFDeEntrada(t *testing.T) {
 			t.Errorf("%s: a chave não vai nos dados adicionais: %q", nome, nota.Observacao)
 		}
 	}
-	if got := citacaoDaNFDeEntrada(&entity.Remessa{NFeNumber: 5}); got != "RETORNO REF NF 5" {
+	if got := citacaoDaNFDeEntrada([]*entity.Remessa{{NFeNumber: 5}}); got != "RETORNO REF NF 5" {
 		t.Errorf("citação: %q", got)
+	}
+	if got := citacaoDaNFDeEntrada([]*entity.Remessa{{NFeNumber: 17242}, {NFeNumber: 17250}}); got != "RETORNO REF NF 17242, 17250" {
+		t.Errorf("citação de duas NFs: %q", got)
 	}
 }
 
@@ -509,5 +512,33 @@ func TestDevolucaoRepetidaDoMesmoItemETipoEhRecusada(t *testing.T) {
 	ehValidacao(t, err, "aparece duas vezes")
 	if notas.saida != nil || len(repo.baixas) != 0 {
 		t.Fatal("gravou antes de recusar")
+	}
+}
+
+// Toda nota cita o pedido de compra do cliente (ajuste da Usimac) — inclusive a
+// sem serviço, que não leva o pedido de venda e por isso a NF-e não o acharia.
+func TestFaturarCitaOPedidoDeCompraDoCliente(t *testing.T) {
+	uc, repo, notas := montarFaturamento()
+	pedidoDaRemessa := int64(4321)
+	repo.remessa.SalesOrderCode = &pedidoDaRemessa
+	uc.Pedidos = pedidosFalsos{4321: {Code: 4321, PedidoCompra: "PC-77"}}
+	if _, err := uc.Faturar(context.Background(), pedidoSemServico(), autorValido); err != nil {
+		t.Fatal(err)
+	}
+	obs := notas.saida.InformacoesComplementares
+	if obs == nil || !strings.HasSuffix(*obs, " - PEDIDO DE COMPRA: PC-77") {
+		t.Fatalf("observação sem o pedido de compra: %v", obs)
+	}
+	// Pedido sem PC do cliente, ou remessa sem pedido: o texto fica como era.
+	for nome, pedidos := range map[string]pedidosFalsos{"sem PC": {4321: {Code: 4321}}, "sem pedido": {}} {
+		uc, repo, notas := montarFaturamento()
+		repo.remessa.SalesOrderCode = &pedidoDaRemessa
+		uc.Pedidos = pedidos
+		if _, err := uc.Faturar(context.Background(), pedidoSemServico(), autorValido); err != nil {
+			t.Fatalf("%s: %v", nome, err)
+		}
+		if o := notas.saida.InformacoesComplementares; o != nil && strings.Contains(*o, "PEDIDO DE COMPRA") {
+			t.Fatalf("%s: citou pedido de compra inexistente: %s", nome, *o)
+		}
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -73,7 +74,11 @@ type DadosDoDestinatario = fiscal_uc.DadosFiscaisDoDestinatario
 // PedidoDeFaturamento é o que a tela envia.
 type PedidoDeFaturamento struct {
 	RemittanceID int64
-	Servico      ServicoFaturado
+	// RemessasAdicionais: outras remessas (NF-e) do mesmo cliente cujo material
+	// volta nesta nota — o produto feito de matéria-prima vinda em duas notas.
+	// O serviço é cobrado uma vez só; a nota referencia todas as NF-e.
+	RemessasAdicionais []int64
+	Servico            ServicoFaturado
 	// SemServico emite a nota que só devolve sobra e sucata (5903), sem cobrar
 	// nada: Servico tem de vir vazio.
 	SemServico bool
@@ -113,6 +118,10 @@ func (uc *UseCase) Faturar(ctx context.Context, pedido PedidoDeFaturamento, usua
 	}
 
 	remessa, err := uc.Repo.BuscarPorID(ctx, pedido.RemittanceID)
+	if err != nil {
+		return nil, err
+	}
+	remessas, err := uc.remessasDaNota(ctx, remessa, pedido.RemessasAdicionais)
 	if err != nil {
 		return nil, err
 	}
@@ -174,14 +183,20 @@ func (uc *UseCase) Faturar(ctx context.Context, pedido PedidoDeFaturamento, usua
 	if config.ObsRetornoSemServico != nil {
 		emitente.ObservacaoSemServico = *config.ObsRetornoSemServico
 	}
-	var nota *NotaDeRetorno
+	servicoDaNota := &servico
 	if pedido.SemServico {
-		nota, err = MontarNotaDeRetornoSemServico(remessa, emitente, destinatario.UF, pedido.Devolucoes)
-	} else {
-		nota, err = MontarNotaDeRetorno(remessa, emitente, destinatario.UF, servico, pedido.Devolucoes)
+		servicoDaNota = nil
 	}
+	nota, err := montarNota(remessas, emitente, destinatario.UF, servicoDaNota, pedido.Devolucoes)
 	if err != nil {
 		return nil, err
+	}
+	pedidoCompra, err := uc.pedidoDeCompraDaNota(ctx, remessas)
+	if err != nil {
+		return nil, err
+	}
+	if pedidoCompra != "" {
+		nota.Observacao += " - PEDIDO DE COMPRA: " + pedidoCompra
 	}
 
 	// 2. RETOMA o rascunho pendente desta remessa, se houver.
@@ -232,7 +247,95 @@ func (uc *UseCase) Faturar(ctx context.Context, pedido PedidoDeFaturamento, usua
 		return nil, err
 	}
 
-	return uc.concluirFaturamento(ctx, pedido, nota, criada, usuario, retomada)
+	return uc.concluirFaturamento(ctx, remessas, nota, criada, usuario, retomada)
+}
+
+// pedidoDeCompraDaNota: o pedido de compra do cliente, que toda nota cita
+// (ajuste da Usimac). A nota sem serviço não leva o pedido de venda, e sem
+// isto a NF-e não o acharia. As remessas da nota são do mesmo pedido ou de nenhum.
+func (uc *UseCase) pedidoDeCompraDaNota(ctx context.Context, remessas []*entity.Remessa) (string, error) {
+	if uc.Pedidos == nil {
+		return "", nil
+	}
+	for _, r := range remessas {
+		if r.SalesOrderCode == nil {
+			continue
+		}
+		p, err := uc.Pedidos.PedidoDeBeneficiamento(ctx, *r.SalesOrderCode, r.ID)
+		if err != nil {
+			if errorsuc.EhNaoEncontrado(err) {
+				return "", nil
+			}
+			return "", fmt.Errorf("ler o pedido de compra do cliente: %w", err)
+		}
+		return strings.TrimSpace(p.PedidoCompra), nil
+	}
+	return "", nil
+}
+
+const maxRemessasAdicionais = 30
+
+// remessasDaNota devolve a principal e as adicionais, conferidas: mesmo cliente,
+// mesmo pedido (ou nenhum) e sem outra nota em aberto. Bloqueio, cancelamento,
+// encerramento e saldo são conferidos na montagem da nota.
+func (uc *UseCase) remessasDaNota(ctx context.Context, principal *entity.Remessa, adicionais []int64) ([]*entity.Remessa, error) {
+	// Limite da requisição: cada remessa é uma leitura, e a NF-e aceita poucas
+	// dezenas de notas referenciadas na prática.
+	if len(adicionais) > maxRemessasAdicionais {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf(
+			"uma nota junta no máximo %d outras remessas: divida o retorno em mais de uma nota", maxRemessasAdicionais))
+	}
+	// A principal que já está na nota de OUTRA remessa não abre nota própria: o
+	// material ficaria em duas notas abertas. A nota dela mesma segue a regra de
+	// sempre (o rascunho é retomado).
+	if p := principal.NotaPendente; p != nil && p.DeOutraRemessa {
+		return nil, errorsuc.NewConflictError(fmt.Sprintf(
+			"a remessa da NF %d já está na nota %d/%s, de outra NF-e do cliente, ainda não autorizada: transmita ou descarte essa nota antes",
+			principal.NFeNumber, p.Numero, p.Serie))
+	}
+	out := []*entity.Remessa{principal}
+	vistas := map[int64]bool{principal.ID: true}
+	var rascunho *fiscalentity.FiscalExit
+	for _, id := range adicionais {
+		if vistas[id] {
+			continue
+		}
+		vistas[id] = true
+		r, err := uc.Repo.BuscarPorID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if r.CustomerCode != principal.CustomerCode {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf(
+				"a remessa da NF %d é de outro cliente: a nota de retorno junta só material do mesmo cliente", r.NFeNumber))
+		}
+		if r.SalesOrderCode != nil && principal.SalesOrderCode != nil && *r.SalesOrderCode != *principal.SalesOrderCode {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf(
+				"a remessa da NF %d é de outro pedido de beneficiamento: junte só remessas do mesmo pedido", r.NFeNumber))
+		}
+		if r.NotaPendente != nil {
+			// A pendência que é o próprio rascunho desta remessa (retomada do
+			// faturamento) não impede. Lido do vínculo da nota, não da pendência
+			// exibida, que mostra a nota mais recente.
+			if rascunho == nil {
+				if rascunho, err = uc.Notas.RascunhoDeBeneficiamento(ctx, principal.ID); err != nil {
+					return nil, fmt.Errorf("procurar nota em aberto desta remessa: %w", err)
+				}
+			}
+			if rascunho != nil && rascunho.ID == r.NotaPendente.ID {
+				out = append(out, r)
+				continue
+			}
+			return nil, errorsuc.NewConflictError(fmt.Sprintf(
+				"a remessa da NF %d já está na nota %d/%s, ainda não autorizada: transmita ou descarte essa nota antes",
+				r.NFeNumber, r.NotaPendente.Numero, r.NotaPendente.Serie))
+		}
+		out = append(out, r)
+	}
+	// Ordem fixa: a observação ("RETORNO REF NF a, b") não pode mudar com a ordem
+	// em que a tela marcou as remessas, senão a retomada vê "outro conteúdo".
+	sort.SliceStable(out[1:], func(i, j int) bool { return out[1+i].NFeNumber < out[1+j].NFeNumber })
+	return out, nil
 }
 
 // tentativasDeNumerar cobre a disputa rara pelo número; passar disso é outra falha.
@@ -364,7 +467,7 @@ func (uc *UseCase) gravarLinhas(ctx context.Context, notaID int64, nota *NotaDeR
 
 // concluirFaturamento baixa o saldo vinculado à nota e monta o resultado.
 func (uc *UseCase) concluirFaturamento(
-	ctx context.Context, pedido PedidoDeFaturamento, nota *NotaDeRetorno,
+	ctx context.Context, remessas []*entity.Remessa, nota *NotaDeRetorno,
 	criada *fiscalentity.FiscalExit, usuario string, retomada bool,
 ) (*ResultadoDoFaturamento, error) {
 	// 4. Baixa o saldo, vinculado à nota. Idempotente: se esta etapa falhar, basta
@@ -402,9 +505,14 @@ func (uc *UseCase) concluirFaturamento(
 	}
 
 	_ = retomada // a retomada já foi decidida antes; aqui só o resultado importa
-	atualizada, err := uc.Repo.BuscarPorID(ctx, pedido.RemittanceID)
-	if err != nil {
-		return nil, err
+	// O saldo que fica é o de todas as remessas da nota, não só o da principal.
+	saldo := decimal.Zero
+	for _, r := range remessas {
+		atualizada, err := uc.Repo.BuscarPorID(ctx, r.ID)
+		if err != nil {
+			return nil, err
+		}
+		saldo = saldo.Add(atualizada.SaldoTotal())
 	}
 
 	return &ResultadoDoFaturamento{
@@ -413,7 +521,7 @@ func (uc *UseCase) concluirFaturamento(
 		Serie:         criada.Serie,
 		Nota:          nota,
 		Movimentos:    movimentos,
-		SaldoRestante: atualizada.SaldoTotal(),
+		SaldoRestante: saldo,
 	}, nil
 }
 

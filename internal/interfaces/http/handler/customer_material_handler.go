@@ -88,7 +88,9 @@ type devolucaoRequest struct {
 }
 
 type faturarRequest struct {
-	Servico struct {
+	// Outras remessas (NF-e) do mesmo cliente cujo material volta nesta nota.
+	RemessasAdicionais []int64 `json:"remessas_adicionais"`
+	Servico            struct {
 		CodigoItem string `json:"codigo_item"`
 		Descricao  string `json:"descricao"`
 		Unidade    string `json:"unidade"`
@@ -182,6 +184,8 @@ type notaPendenteResponse struct {
 	Series          string  `json:"series"`
 	Status          string  `json:"status"`
 	RejectionReason *string `json:"rejection_reason"`
+	// A nota é de outra remessa e leva material desta junto.
+	FromOtherRemittance bool `json:"from_other_remittance"`
 }
 
 type remessaResponse struct {
@@ -495,10 +499,11 @@ func (h *CustomerMaterialHandler) Faturar(w http.ResponseWriter, r *http.Request
 	}
 
 	pedido := customer_material_uc.PedidoDeFaturamento{
-		RemittanceID: id,
-		SemServico:   body.SemServico,
-		Serie:        body.Serie,
-		DataEmissao:  emissao,
+		RemittanceID:       id,
+		RemessasAdicionais: body.RemessasAdicionais,
+		SemServico:         body.SemServico,
+		Serie:              body.Serie,
+		DataEmissao:        emissao,
 		Servico: customer_material_uc.ServicoFaturado{
 			CodigoItem: body.Servico.CodigoItem,
 			Descricao:  body.Servico.Descricao,
@@ -620,7 +625,7 @@ func montarRemessa(r *cmentity.Remessa) remessaResponse {
 		Itens:      make([]itemRemessaResponse, 0, len(r.Itens)),
 	}
 	if n := r.NotaPendente; n != nil {
-		out.PendingExit = &notaPendenteResponse{ID: n.ID, Number: n.Numero, Series: n.Serie, Status: n.Status, RejectionReason: n.MotivoRejeicao}
+		out.PendingExit = &notaPendenteResponse{ID: n.ID, Number: n.Numero, Series: n.Serie, Status: n.Status, RejectionReason: n.MotivoRejeicao, FromOtherRemittance: n.DeOutraRemessa}
 	}
 	for _, item := range r.Itens {
 		out.Itens = append(out.Itens, itemRemessaResponse{

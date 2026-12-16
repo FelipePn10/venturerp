@@ -199,6 +199,11 @@ real está certa e que **não há hoje situação em que os 5,93% sejam destacad
   "... - RETORNO REF NF 17242" (pedido da Usimac em 07/12/2026, no mesmo texto das
   notas que ela emitia antes do sistema). A chave de 44 dígitos fica só no `NFref`; a prévia do DANFE mostra a nota
   referenciada como "NF-e 17242, série 2".
+- **Pedido de compra do cliente** (v1.19.36): a nota cita "PEDIDO DE COMPRA: X" quando a
+  remessa tem pedido com o número do cliente — também a nota sem serviço, que não leva o
+  pedido de venda. Em toda NF-e, `completarDadosAdicionais` (fiscal_uc) acrescenta na
+  transmissão o número das NF referenciadas e o pedido de compra que ainda não estiverem
+  no texto, sem passar dos 5.000 caracteres do infCpl.
 
 ### Nota sem serviço (só sobra e sucata)
 
@@ -278,6 +283,20 @@ tela VBEN0100 tem a aba **Faturamento**, que propõe devolver o saldo
 inteiro de cada linha e deixa escolher, por linha, entre processado (5902), sobra e
 sucata (5903). A opção **Nota sem serviço** esconde o serviço e deixa só sobra e
 sucata.
+
+### Uma nota, várias remessas (v1.19.36)
+
+O produto que usa matéria-prima de duas NF-e do cliente volta numa nota só:
+`remessas_adicionais` (até 30 ids) junta outras remessas do **mesmo cliente**, do mesmo
+pedido ou sem pedido, sem bloqueio e sem nota aberta. O serviço é cobrado uma vez; as
+linhas de devolução podem ser de qualquer remessa da nota; a observação cita todas
+("RETORNO REF NF 17242, 17250", em ordem de número) e o `NFref` leva a chave de cada uma,
+tirada dos movimentos da nota (`ChavesDasRemessasDaNota`) — a leitura da nota não carrega
+`customer_material_remittance_id`, então não filtre por ele. A pendência aparece em todas
+as remessas (`pending_exit.from_other_remittance` marca a nota de outra remessa); a
+remessa que está na nota de outra não abre nota própria (409) até a nota ser autorizada
+ou descartada. Transmitir e descartar funcionam por qualquer uma delas, e o descarte
+devolve o saldo de todas.
 
 ### A ordem das operações é a proteção
 

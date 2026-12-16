@@ -207,6 +207,10 @@ func (uc *AuthorizeFiscalExitUseCase) Execute(ctx context.Context, id int64) (*r
 	if err := referenciarDevolucaoDeVenda(ctx, uc.Repo, exit, items, &payload); err != nil {
 		return nil, err
 	}
+	if err := referenciarRemessasDoBeneficiamento(ctx, uc.Repo, exit, &payload); err != nil {
+		return nil, err
+	}
+	completarDadosAdicionais(&payload)
 	if err := recusarCFOPs(ctx, uc.CFOPs, exit, items, &payload); err != nil {
 		return nil, err
 	}

@@ -112,6 +112,9 @@ type NotaPendente struct {
 	Serie          string
 	Status         string
 	MotivoRejeicao *string
+	// DeOutraRemessa: a nota é de outra remessa e devolve material desta junto
+	// (nota que junta várias NF-e do cliente).
+	DeOutraRemessa bool
 }
 
 // SaldoTotal soma o saldo em poder da empresa em todas as linhas.
