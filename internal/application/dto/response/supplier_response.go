@@ -188,6 +188,7 @@ type SupplierParametersResponse struct {
 	UseStockUOM               bool      `json:"use_stock_uom"`
 	GenericSupplierCode       *int64    `json:"generic_supplier_code,omitempty"`
 	DefaultDueBaseDate        string    `json:"default_due_base_date"`
+	DocumentAlertDays         int       `json:"document_alert_days"`
 	CreatedAt                 time.Time `json:"created_at"`
 	UpdatedAt                 time.Time `json:"updated_at"`
 }
@@ -209,4 +210,19 @@ type SupplierBankAccountResponse struct {
 	IsDefault      bool      `json:"is_default"`
 	IsActive       bool      `json:"is_active"`
 	CreatedAt      time.Time `json:"created_at"`
+}
+
+// SupplierDocumentResponse é um documento do fornecedor com a situação da
+// validade (SEM_VALIDADE, VIGENTE, A_VENCER ou VENCIDO).
+type SupplierDocumentResponse struct {
+	ID          int64      `json:"id"`
+	SupplierID  int64      `json:"supplier_id"`
+	DocType     string     `json:"doc_type"`
+	Description *string    `json:"description,omitempty"`
+	Number      *string    `json:"number,omitempty"`
+	IssuedAt    *string    `json:"issued_at,omitempty"`
+	ValidUntil  *string    `json:"valid_until,omitempty"`
+	ArquivoID   *uuid.UUID `json:"arquivo_id,omitempty"`
+	Situacao    string     `json:"situacao"`
+	CreatedAt   time.Time  `json:"created_at"`
 }

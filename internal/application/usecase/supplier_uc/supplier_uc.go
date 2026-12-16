@@ -679,6 +679,9 @@ func (uc *SupplierUseCase) UpsertParameters(ctx context.Context, dto request.Ups
 		return nil, err
 	}
 	dto.EnterpriseCode = enterpriseCode
+	if dto.DocumentAlertDays != nil && (*dto.DocumentAlertDays < 0 || *dto.DocumentAlertDays > 365) {
+		return nil, errorsuc.NewValidationError("a antecedência do aviso de documento vai de 0 a 365 dias")
+	}
 	saved, err := uc.repo.UpsertParameters(ctx, &entity.SupplierParameters{
 		EnterpriseCode:            dto.EnterpriseCode,
 		DefaultFinancialAccount:   dto.DefaultFinancialAccount,
@@ -691,6 +694,7 @@ func (uc *SupplierUseCase) UpsertParameters(ctx context.Context, dto request.Ups
 		UseStockUOM:               dto.UseStockUOM,
 		GenericSupplierCode:       dto.GenericSupplierCode,
 		DefaultDueBaseDate:        entity.BaseDate(orDefault(dto.DefaultDueBaseDate, string(entity.BaseDateEmissao))),
+		DocumentAlertDays:         diasDeAviso(dto.DocumentAlertDays),
 	})
 	if err != nil {
 		return nil, err
@@ -734,4 +738,12 @@ func aplicarRegimeEForma(s *entity.Supplier, regime, forma string) error {
 		s.DefaultPaymentMethod = f
 	}
 	return nil
+}
+
+// diasDeAviso: -1 diz ao repositório que mantenha o valor gravado.
+func diasDeAviso(d *int) int {
+	if d == nil {
+		return -1
+	}
+	return *d
 }

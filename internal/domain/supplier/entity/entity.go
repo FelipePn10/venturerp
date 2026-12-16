@@ -493,6 +493,8 @@ type SupplierParameters struct {
 	UseStockUOM               bool
 	GenericSupplierCode       *int64
 	DefaultDueBaseDate        BaseDate
-	CreatedAt                 time.Time
-	UpdatedAt                 time.Time
+	// DocumentAlertDays: antecedência, em dias, do aviso de documento a vencer.
+	DocumentAlertDays int
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }

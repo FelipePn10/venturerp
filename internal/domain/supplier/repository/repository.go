@@ -87,6 +87,16 @@ type SupplierRepository interface {
 	// GetDefaultBankAccount devolve a conta padrão ativa (nil se não houver).
 	GetDefaultBankAccount(ctx context.Context, supplierCode int64) (*entity.SupplierBankAccount, error)
 
+	// ── Documents (certidões, certificações, licenças) ───────────────────────────
+	// Mesma conferência de empresa das contas bancárias; anexo de outra empresa
+	// é recusado pelo banco.
+	AddDocument(ctx context.Context, supplierCode int64, d *entity.SupplierDocument) (*entity.SupplierDocument, error)
+	UpdateDocument(ctx context.Context, supplierCode int64, d *entity.SupplierDocument) (*entity.SupplierDocument, error)
+	ListDocuments(ctx context.Context, supplierCode int64) ([]*entity.SupplierDocument, error)
+	DeactivateDocument(ctx context.Context, id int64) error
+	// DocumentAlertDays devolve a antecedência do aviso da empresa (30 sem parâmetros).
+	DocumentAlertDays(ctx context.Context) (int, error)
+
 	// ── Parameters ────────────────────────────────────────────────────────────────
 	GetParameters(ctx context.Context, enterpriseCode int64) (*entity.SupplierParameters, error)
 	UpsertParameters(ctx context.Context, p *entity.SupplierParameters) (*entity.SupplierParameters, error)

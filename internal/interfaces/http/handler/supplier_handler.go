@@ -448,3 +448,59 @@ func (h *SupplierHandler) DeactivateBankAccount(w http.ResponseWriter, r *http.R
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// ── Documentos (certidões, certificações, licenças) ─────────────────────────
+
+func (h *SupplierHandler) AddDocument(w http.ResponseWriter, r *http.Request) {
+	var dto request.SupplierDocumentDTO
+	if !security.DecodeBody(w, r, &dto) {
+		return
+	}
+	dto.ID = 0
+	res, err := h.uc.AddDocument(r.Context(), dto)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusCreated, res)
+}
+
+func (h *SupplierHandler) UpdateDocument(w http.ResponseWriter, r *http.Request) {
+	var dto request.SupplierDocumentDTO
+	if !security.DecodeBody(w, r, &dto) {
+		return
+	}
+	res, err := h.uc.UpdateDocument(r.Context(), dto)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+func (h *SupplierHandler) ListDocuments(w http.ResponseWriter, r *http.Request) {
+	code, err := parseSupplierCode(r)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "código de fornecedor inválido")
+		return
+	}
+	res, err := h.uc.ListDocuments(r.Context(), code)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+func (h *SupplierHandler) DeactivateDocument(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		jsonError(w, http.StatusBadRequest, "documento inválido")
+		return
+	}
+	if err := h.uc.DeactivateDocument(r.Context(), id); err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

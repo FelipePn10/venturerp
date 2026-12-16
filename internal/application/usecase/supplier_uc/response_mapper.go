@@ -359,6 +359,7 @@ func toParametersResponse(p *entity.SupplierParameters) *response.SupplierParame
 		UseStockUOM:               p.UseStockUOM,
 		GenericSupplierCode:       p.GenericSupplierCode,
 		DefaultDueBaseDate:        string(p.DefaultDueBaseDate),
+		DocumentAlertDays:         p.DocumentAlertDays,
 		CreatedAt:                 p.CreatedAt,
 		UpdatedAt:                 p.UpdatedAt,
 	}

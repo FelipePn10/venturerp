@@ -204,6 +204,9 @@ type UpsertSupplierParametersDTO struct {
 	UseStockUOM               bool    `json:"use_stock_uom"`
 	GenericSupplierCode       *int64  `json:"generic_supplier_code,omitempty"`
 	DefaultDueBaseDate        string  `json:"default_due_base_date,omitempty"`
+	// DocumentAlertDays: antecedência do aviso de documento a vencer (0–365).
+	// Omitido mantém o gravado.
+	DocumentAlertDays *int `json:"document_alert_days,omitempty"`
 }
 
 // SupplierBankAccountDTO grava uma conta ou chave PIX do fornecedor. ID só na
@@ -222,4 +225,17 @@ type SupplierBankAccountDTO struct {
 	PixKeyType     *string `json:"pix_key_type,omitempty"`
 	PixKey         *string `json:"pix_key,omitempty"`
 	IsDefault      bool    `json:"is_default"`
+}
+
+// SupplierDocumentDTO grava um documento do fornecedor. Datas em AAAA-MM-DD;
+// o arquivo é enviado antes pelo serviço de arquivos. ID só na alteração.
+type SupplierDocumentDTO struct {
+	ID           int64      `json:"id,omitempty"`
+	SupplierCode int64      `json:"supplier_code"`
+	DocType      string     `json:"doc_type"`
+	Description  *string    `json:"description,omitempty"`
+	Number       *string    `json:"number,omitempty"`
+	IssuedAt     *string    `json:"issued_at,omitempty"`
+	ValidUntil   *string    `json:"valid_until,omitempty"`
+	ArquivoID    *uuid.UUID `json:"arquivo_id,omitempty"`
 }

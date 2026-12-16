@@ -4381,6 +4381,11 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/bank-accounts", supplierHandler.AddBankAccount)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/bank-accounts", supplierHandler.UpdateBankAccount)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/bank-accounts/{id}", supplierHandler.DeactivateBankAccount)
+			// Certidões, certificações e licenças com validade.
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/documents", supplierHandler.ListDocuments)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/documents", supplierHandler.AddDocument)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/documents", supplierHandler.UpdateDocument)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/documents/{id}", supplierHandler.DeactivateDocument)
 		})
 
 		r.Route("/api/fiscal-classifications", func(r chi.Router) {

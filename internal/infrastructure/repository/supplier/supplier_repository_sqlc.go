@@ -840,16 +840,23 @@ func (r *SupplierRepositorySQLC) GetParameters(ctx context.Context, enterpriseCo
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Empresa que ainda não salvou parâmetros vê os padrões. Responder "não
 		// encontrado" fazia a tela abrir com erro antes de a pessoa fazer qualquer coisa.
-		return &entity.SupplierParameters{EnterpriseCode: enterpriseCode, DefaultDueBaseDate: entity.BaseDateEmissao}, nil
+		return &entity.SupplierParameters{EnterpriseCode: enterpriseCode, DefaultDueBaseDate: entity.BaseDateEmissao, DocumentAlertDays: 30}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return parametersToEntity(row), nil
+	out := parametersToEntity(row)
+	out.DocumentAlertDays, err = r.diasDeAvisoDaEmpresa(ctx, enterpriseCode)
+	return out, err
 }
 
 func (r *SupplierRepositorySQLC) UpsertParameters(ctx context.Context, p *entity.SupplierParameters) (*entity.SupplierParameters, error) {
-	row, err := r.q.UpsertSupplierParameters(ctx, sqlc.UpsertSupplierParametersParams{
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	row, err := r.q.WithTx(tx).UpsertSupplierParameters(ctx, sqlc.UpsertSupplierParametersParams{
 		EnterpriseCode:            p.EnterpriseCode,
 		DefaultFinancialAccount:   pgutil.ToPgTextFromPtr(p.DefaultFinancialAccount),
 		UniqueItemCodePerSupplier: p.UniqueItemCodePerSupplier,
@@ -865,7 +872,18 @@ func (r *SupplierRepositorySQLC) UpsertParameters(ctx context.Context, p *entity
 	if err != nil {
 		return nil, fmt.Errorf("upserting parameters: %w", err)
 	}
-	return parametersToEntity(row), nil
+	if p.DocumentAlertDays >= 0 {
+		if _, err := tx.Exec(ctx, `UPDATE supplier_parameters SET document_alert_days = $2 WHERE enterprise_code = $1`,
+			p.EnterpriseCode, p.DocumentAlertDays); err != nil {
+			return nil, fmt.Errorf("gravando a antecedência do aviso de documento: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	out := parametersToEntity(row)
+	out.DocumentAlertDays, err = r.diasDeAvisoDaEmpresa(ctx, p.EnterpriseCode)
+	return out, err
 }
 
 // ─── Mappers ──────────────────────────────────────────────────────────────────
