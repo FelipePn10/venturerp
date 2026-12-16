@@ -226,6 +226,7 @@ type SupplierDocumentResponse struct {
 	IssuedAt    *string    `json:"issued_at,omitempty"`
 	ValidUntil  *string    `json:"valid_until,omitempty"`
 	ArquivoID   *uuid.UUID `json:"arquivo_id,omitempty"`
+	ArquivoNome *string    `json:"arquivo_nome,omitempty"`
 	Situacao    string     `json:"situacao"`
 	CreatedAt   time.Time  `json:"created_at"`
 }

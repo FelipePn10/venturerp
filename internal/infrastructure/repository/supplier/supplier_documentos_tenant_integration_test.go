@@ -71,6 +71,9 @@ func TestIntegration_SupplierDocs_TwoEnterprises(t *testing.T) {
 	if err != nil || len(l) != 1 || l[0].DocType != "CND_FEDERAL" {
 		t.Fatalf("A lista %+v (%v)", l, err)
 	}
+	if l[0].ArquivoNome == nil || *l[0].ArquivoNome != "cnd.pdf" {
+		t.Fatalf("o documento não traz o nome do anexo: %v", l[0].ArquivoNome)
+	}
 	// Antecedência do aviso da empresa A em 5 dias: vencendo em 10, fica vigente.
 	repo := supplierrepo.New(sqlc.New(pool), pool)
 	params, err := repo.GetParameters(a.Ctx, a.Code)

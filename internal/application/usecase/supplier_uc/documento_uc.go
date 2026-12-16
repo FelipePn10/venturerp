@@ -54,7 +54,7 @@ func dataTexto(t *time.Time) *string {
 func toDocumentResponse(d *entity.SupplierDocument, hoje time.Time, diasAviso int) *response.SupplierDocumentResponse {
 	return &response.SupplierDocumentResponse{ID: d.ID, SupplierID: d.SupplierID, DocType: d.DocType,
 		Description: d.Description, Number: d.Number, IssuedAt: dataTexto(d.IssuedAt), ValidUntil: dataTexto(d.ValidUntil),
-		ArquivoID: d.ArquivoID, Situacao: entity.SituacaoDocumento(d.ValidUntil, hoje, diasAviso), CreatedAt: d.CreatedAt}
+		ArquivoID: d.ArquivoID, ArquivoNome: d.ArquivoNome, Situacao: entity.SituacaoDocumento(d.ValidUntil, hoje, diasAviso), CreatedAt: d.CreatedAt}
 }
 
 func (uc *SupplierUseCase) respostaDocumento(ctx context.Context, d *entity.SupplierDocument) (*response.SupplierDocumentResponse, error) {

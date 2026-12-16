@@ -14,12 +14,13 @@ import (
 )
 
 const colunasDocumento = `d.id, d.supplier_id, d.doc_type, d.description, d.number, d.issued_at, d.valid_until,
-	d.arquivo_id, d.is_active, d.created_at, d.created_by`
+	d.arquivo_id, d.is_active, d.created_at, d.created_by,
+	(SELECT a.nome FROM arquivos a WHERE a.id = d.arquivo_id AND a.enterprise_id = d.enterprise_id)`
 
 func lerDocumento(row pgx.Row) (*entity.SupplierDocument, error) {
 	var d entity.SupplierDocument
 	if err := row.Scan(&d.ID, &d.SupplierID, &d.DocType, &d.Description, &d.Number, &d.IssuedAt, &d.ValidUntil,
-		&d.ArquivoID, &d.IsActive, &d.CreatedAt, &d.CreatedBy); err != nil {
+		&d.ArquivoID, &d.IsActive, &d.CreatedAt, &d.CreatedBy, &d.ArquivoNome); err != nil {
 		return nil, err
 	}
 	return &d, nil

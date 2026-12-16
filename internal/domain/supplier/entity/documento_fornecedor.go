@@ -27,6 +27,8 @@ type SupplierDocument struct {
 	IssuedAt    *time.Time
 	ValidUntil  *time.Time
 	ArquivoID   *uuid.UUID
+	// ArquivoNome: nome do anexo, só leitura (vem de arquivos).
+	ArquivoNome *string
 	IsActive    bool
 	CreatedAt   time.Time
 	CreatedBy   *uuid.UUID
