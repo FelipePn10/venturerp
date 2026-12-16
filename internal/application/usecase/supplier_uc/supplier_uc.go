@@ -29,6 +29,8 @@ type SupplierUseCase struct {
 	TabelasDeCompra ports.TabelaDeCompraPorID
 	// receita consulta o CNPJ na Receita (situação, regime, endereço). Opcional.
 	receita cnpjservice.Provider
+	// Arquivos abre o anexo dos documentos. Opcional: sem ele, o download responde que o armazenamento não está configurado.
+	Arquivos LeitorDeArquivos
 }
 
 func NewSupplierUseCase(repo repository.SupplierRepository, auth ...ports.AuthService) *SupplierUseCase {

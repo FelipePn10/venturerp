@@ -1022,6 +1022,7 @@ func (app *application) mount() chi.Router {
 		}
 		return t.IsActive, nil
 	}
+	supplierUC.Arquivos = arquivoUC
 	supplierHandler := handler.NewSupplierHandler(supplierUC)
 
 	// fiscal classifications (Cadastro de Classificações Fiscais)
@@ -4390,6 +4391,7 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/documents", supplierHandler.AddDocument)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/documents", supplierHandler.UpdateDocument)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/documents/{id}", supplierHandler.DeactivateDocument)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/documents/{id}/arquivo", supplierHandler.DocumentFile)
 		})
 
 		r.Route("/api/fiscal-classifications", func(r chi.Router) {

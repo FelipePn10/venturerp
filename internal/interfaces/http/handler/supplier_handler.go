@@ -505,6 +505,17 @@ func (h *SupplierHandler) DeactivateDocument(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// DocumentFile serve o anexo do documento do fornecedor.
+func (h *SupplierHandler) DocumentFile(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		jsonError(w, http.StatusBadRequest, "documento inválido")
+		return
+	}
+	a, c, err := h.uc.OpenDocumentFile(r.Context(), id)
+	servir(w, r, a, c, err)
+}
+
 // History lista o histórico do cadastro (?limit=, padrão 200).
 func (h *SupplierHandler) History(w http.ResponseWriter, r *http.Request) {
 	code, err := parseSupplierCode(r)

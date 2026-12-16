@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/FelipePn10/panossoerp/internal/domain/supplier/entity"
+	"github.com/google/uuid"
 )
 
 type SupplierRepository interface {
@@ -94,6 +95,8 @@ type SupplierRepository interface {
 	UpdateDocument(ctx context.Context, supplierCode int64, d *entity.SupplierDocument) (*entity.SupplierDocument, error)
 	ListDocuments(ctx context.Context, supplierCode int64) ([]*entity.SupplierDocument, error)
 	DeactivateDocument(ctx context.Context, id int64) error
+	// DocumentFile devolve o anexo do documento ativo da empresa (nil = sem anexo).
+	DocumentFile(ctx context.Context, id int64) (*uuid.UUID, error)
 	// DocumentAlertDays devolve a antecedência do aviso da empresa (30 sem parâmetros).
 	DocumentAlertDays(ctx context.Context) (int, error)
 

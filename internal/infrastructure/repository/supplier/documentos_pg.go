@@ -8,6 +8,7 @@ import (
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/supplier/entity"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -134,4 +135,18 @@ func (r *SupplierRepositorySQLC) diasDeAvisoDaEmpresa(ctx context.Context, enter
 		return 30, nil
 	}
 	return dias, err
+}
+
+func (r *SupplierRepositorySQLC) DocumentFile(ctx context.Context, id int64) (*uuid.UUID, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var f *uuid.UUID
+	err = r.pool.QueryRow(ctx, `SELECT arquivo_id FROM supplier_documents
+		 WHERE id = $1 AND enterprise_id = $2 AND is_active`, id, empresa).Scan(&f)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errorsuc.NewNotFoundError(fmt.Sprintf("documento %d não encontrado", id))
+	}
+	return f, err
 }

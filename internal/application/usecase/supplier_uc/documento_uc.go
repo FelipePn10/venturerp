@@ -3,12 +3,15 @@ package supplier_uc
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
+	"github.com/FelipePn10/panossoerp/internal/domain/arquivo"
 	"github.com/FelipePn10/panossoerp/internal/domain/supplier/entity"
+	"github.com/google/uuid"
 )
 
 func dataDoDTO(campo string, v *string) (*time.Time, error) {
@@ -123,4 +126,28 @@ func (uc *SupplierUseCase) DeactivateDocument(ctx context.Context, id int64) err
 		return errorsuc.NewValidationError(fmt.Sprintf("documento %d inválido", id))
 	}
 	return uc.repo.DeactivateDocument(ctx, id)
+}
+
+// LeitorDeArquivos abre o conteúdo de um arquivo da empresa.
+type LeitorDeArquivos interface {
+	Abrir(ctx context.Context, id uuid.UUID) (*arquivo.Arquivo, io.ReadSeekCloser, error)
+}
+
+// OpenDocumentFile abre o anexo do documento do fornecedor. O download vai
+// pelo módulo dono do arquivo: a conferência de empresa é a do documento.
+func (uc *SupplierUseCase) OpenDocumentFile(ctx context.Context, id int64) (*arquivo.Arquivo, io.ReadSeekCloser, error) {
+	if id <= 0 {
+		return nil, nil, errorsuc.NewValidationError(fmt.Sprintf("documento %d inválido", id))
+	}
+	f, err := uc.repo.DocumentFile(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if f == nil {
+		return nil, nil, errorsuc.NewNotFoundError("documento sem arquivo anexado")
+	}
+	if uc.Arquivos == nil {
+		return nil, nil, errorsuc.NewValidationError("o armazenamento de arquivos não está configurado")
+	}
+	return uc.Arquivos.Abrir(ctx, *f)
 }

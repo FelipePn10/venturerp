@@ -101,6 +101,13 @@ func TestIntegration_SupplierDocs_TwoEnterprises(t *testing.T) {
 	if err := pool.QueryRow(bg, `SELECT arquivo_em_uso($1)`, anexoA).Scan(&emUso); err != nil || !emUso {
 		t.Fatalf("anexo do documento não conta como em uso (%v)", err)
 	}
+	// O anexo só se abre pela empresa dona do documento.
+	if f, err := repo.DocumentFile(a.Ctx, doc.ID); err != nil || f == nil || *f != anexoA {
+		t.Fatalf("A abre o anexo do próprio documento: %v (%v)", f, err)
+	}
+	if f, err := repo.DocumentFile(b.Ctx, doc.ID); err == nil {
+		t.Fatalf("B chegou ao anexo do documento da A: %v", f)
+	}
 	if err := uc.DeactivateDocument(a.Ctx, doc.ID); err != nil {
 		t.Fatal(err)
 	}
