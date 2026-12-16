@@ -92,3 +92,34 @@ func TestIntegration_SupplierHistory(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// A consulta à Receita grava situação, data e regime só no fornecedor da
+// empresa do contexto, e fica no histórico com o motivo.
+func TestIntegration_Supplier_GravarConsultaReceita(t *testing.T) {
+	pool := testutil.Pool(t)
+	bg := context.Background()
+	a, b := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		_, _ = pool.Exec(bg, `DELETE FROM suppliers WHERE enterprise_id = ANY($1)`, []int64{a.ID, b.ID})
+	})
+	repo := supplierrepo.New(sqlc.New(pool), pool)
+	f, err := supplier_uc.NewSupplierUseCase(repo).CreateSupplier(a.Ctx, novoFornecedorDTO(cnpjTeste))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.GravarConsultaReceita(b.Ctx, f.Code, "BAIXADA", "NORMAL"); err == nil {
+		t.Fatal("B gravou a consulta no fornecedor da A")
+	}
+	if err := repo.GravarConsultaReceita(a.Ctx, f.Code, "ATIVA", "MEI"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetSupplierByCode(a.Ctx, f.Code)
+	if err != nil || got.RegistrationStatus == nil || *got.RegistrationStatus != "ATIVA" || got.RegistrationCheckedAt == nil ||
+		got.TaxRegime != "MEI" || !got.IsMEI {
+		t.Fatalf("gravado: %+v (%v)", got, err)
+	}
+	var motivo string
+	if err := pool.QueryRow(bg, `SELECT motivo FROM supplier_history WHERE enterprise_id = $1 AND supplier_code = $2
+		AND campo = 'registration_status'`, a.ID, f.Code).Scan(&motivo); err != nil || motivo != "consulta à Receita" {
+		t.Fatalf("histórico da consulta: %q (%v)", motivo, err)
+	}
+}

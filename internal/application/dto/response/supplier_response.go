@@ -73,6 +73,8 @@ type SupplierResponse struct {
 	Emails                          []SupplierEmailResponse   `json:"emails,omitempty"`
 	DueDates                        []SupplierDueDateResponse `json:"due_dates,omitempty"`
 	Contacts                        []SupplierContactResponse `json:"contacts,omitempty"`
+	// Avisos da operação (ex.: situação irregular na Receita); não impedem nada.
+	Avisos []string `json:"avisos,omitempty"`
 }
 
 // SupplierAddressResponse is the API representation of a supplier address.

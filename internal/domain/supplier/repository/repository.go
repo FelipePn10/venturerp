@@ -97,6 +97,10 @@ type SupplierRepository interface {
 	// DocumentAlertDays devolve a antecedência do aviso da empresa (30 sem parâmetros).
 	DocumentAlertDays(ctx context.Context) (int, error)
 
+	// GravarConsultaReceita grava a situação na Receita, a data da consulta e o
+	// regime (o MEI acompanha o regime).
+	GravarConsultaReceita(ctx context.Context, code int64, status string, regime entity.TaxRegime) error
+
 	// ── History ────────────────────────────────────────────────────────────────
 	// ListHistory: o histórico do cadastro, do mais recente ao mais antigo.
 	ListHistory(ctx context.Context, supplierCode int64, limit int) ([]*entity.SupplierHistoryEntry, error)

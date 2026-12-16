@@ -526,3 +526,18 @@ func (h *SupplierHandler) History(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonResponse(w, http.StatusOK, res)
 }
+
+// AtualizarDaReceita consulta o CNPJ e grava situação, regime e (se faltar) o endereço.
+func (h *SupplierHandler) AtualizarDaReceita(w http.ResponseWriter, r *http.Request) {
+	code, err := parseSupplierCode(r)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "código de fornecedor inválido")
+		return
+	}
+	res, err := h.uc.AtualizarDaReceita(r.Context(), code)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}

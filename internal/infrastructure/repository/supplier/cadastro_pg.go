@@ -351,3 +351,26 @@ func (r *SupplierRepositorySQLC) ListHistory(ctx context.Context, supplierCode i
 	}
 	return out, rows.Err()
 }
+
+// GravarConsultaReceita grava situação, data da consulta e regime (o MEI
+// acompanha o regime), com o motivo "consulta à Receita" no histórico.
+func (r *SupplierRepositorySQLC) GravarConsultaReceita(ctx context.Context, code int64, status string, regime entity.TaxRegime) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	return r.comAutor(ctx, "consulta à Receita", func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE suppliers
+			   SET registration_status = NULLIF($3, ''), registration_checked_at = NOW(),
+			       tax_regime = NULLIF($4, ''), is_mei = ($4 = 'MEI'), updated_at = NOW()
+			 WHERE code = $1 AND enterprise_id = $2`, code, empresa, status, string(regime))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errorsuc.NewNotFoundError(fmt.Sprintf("fornecedor %d não encontrado", code))
+		}
+		return nil
+	})
+}

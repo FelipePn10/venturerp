@@ -13,6 +13,8 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/domain/supplier/repository"
 	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 	"github.com/FelipePn10/panossoerp/internal/shared/ptrutil"
+
+	cnpjservice "github.com/FelipePn10/panossoerp/internal/domain/cnpj/service"
 )
 
 // SupplierUseCase consolidates all supplier-related operations.
@@ -25,6 +27,8 @@ type SupplierUseCase struct {
 	// TabelasDeCompra traduz o id da tabela de preço do vínculo no código.
 	// Opcional: sem ele, as defaults não trazem tabela de preço.
 	TabelasDeCompra ports.TabelaDeCompraPorID
+	// receita consulta o CNPJ na Receita (situação, regime, endereço). Opcional.
+	receita cnpjservice.Provider
 }
 
 func NewSupplierUseCase(repo repository.SupplierRepository, auth ...ports.AuthService) *SupplierUseCase {

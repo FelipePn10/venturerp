@@ -1011,7 +1011,7 @@ func (app *application) mount() chi.Router {
 
 	// supplier (created before purchase order so it can provide purchasing defaults)
 	suppRepo := supplierRepo.New(queries, app.db.Pool)
-	supplierUC := supplier_uc.NewSupplierUseCase(suppRepo, authService)
+	supplierUC := supplier_uc.NewSupplierUseCase(suppRepo, authService).WithReceita(cnpjProvider)
 	supplierUC.TransportadoraAtiva = func(ctx context.Context, supplierCode int64) (bool, error) {
 		t, err := shippingCarrierRepo.New(app.db.Pool).ObterPorFornecedor(ctx, supplierCode)
 		if err != nil {
@@ -4384,6 +4384,7 @@ func (app *application) mount() chi.Router {
 			// Certidões, certificações e licenças com validade.
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/documents", supplierHandler.ListDocuments)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/history", supplierHandler.History)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/receita", supplierHandler.AtualizarDaReceita)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/documents", supplierHandler.AddDocument)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/documents", supplierHandler.UpdateDocument)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/documents/{id}", supplierHandler.DeactivateDocument)
