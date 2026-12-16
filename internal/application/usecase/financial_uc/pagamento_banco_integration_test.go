@@ -79,7 +79,7 @@ func TestPagamentoPeloBanco(t *testing.T) {
 	semCPF := liquido("CAIO SEM CPF", "", "237", "2201", "7788-9", "", "800")
 	forn := titulo(a.ID, "NF 77 Aço Forte", "1500.75", true)
 	exec(`UPDATE contas_pagar SET fornecedor_id = $1 WHERE id = $2`,
-		id(`INSERT INTO suppliers(code,name,document_number,created_by,enterprise_id) VALUES($1,'Aço Forte','12345678000195',$2,$3) RETURNING id`, testutil.UniqueCode(), ator, a.ID), forn)
+		id(`INSERT INTO suppliers(code,name,document_number,created_by,enterprise_id) VALUES($1,'Aço Forte','12345678000195',$2,$3) RETURNING code`, testutil.UniqueCode(), ator, a.ID), forn)
 	guia := titulo(a.ID, "INSS 11/2026", "15558.82", true)
 	naoAprovado := titulo(a.ID, "NF 99", "10", false)
 	titulo(b.ID, "NF B", "10", true)

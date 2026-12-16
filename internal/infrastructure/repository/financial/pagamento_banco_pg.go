@@ -30,21 +30,31 @@ type consulta interface {
 }
 
 // Título em aberto, ainda fora de remessa, com o favorecido: o líquido da folha
-// traz o funcionário (CPF, conta, PIX); os demais, o fornecedor.
+// traz o funcionário (CPF, conta, PIX); os demais, o fornecedor e a conta
+// bancária/PIX padrão dele (mig 553). contas_pagar.fornecedor_id é o CÓDIGO do
+// fornecedor (suppliers.code), não o id.
 const sqlTitulos = `
 SELECT cp.id, COALESCE(cp.numero_documento, ''), cp.data_vencimento,
        cp.valor_bruto - COALESCE(cp.valor_pago, 0) - COALESCE(cp.desconto, 0) - COALESCE(cp.valor_adiantamento_abatido, 0),
        UPPER(COALESCE(cp.status_aprovacao, '')) = 'APROVADO',
        CASE WHEN pl.id IS NOT NULL THEN 'FOLHA' ELSE 'CONTAS_PAGAR' END,
        COALESCE(NULLIF(e.social_name, ''), e.name, s.name, cp.numero_documento, ''),
-       COALESCE(pd.cpf, s.document_number, cp.fornecedor_cnpj, ''),
-       COALESCE(pd.bank_code, ''), COALESCE(pd.bank_agency, ''), COALESCE(pd.bank_account, ''), COALESCE(pd.pix_key, ''),
+       COALESCE(pd.cpf, NULLIF(s.document_digits, ''), cp.fornecedor_cnpj, ''),
+       COALESCE(pd.bank_code, sb.bank_code, ''), COALESCE(pd.bank_agency, sb.agency, ''),
+       COALESCE(pd.bank_account, sb.account, ''), COALESCE(pd.pix_key, sb.pix_key, ''),
        COALESCE(cp.codigo_barras, '')
   FROM contas_pagar cp
   LEFT JOIN payroll_lines pl ON pl.conta_pagar_id = cp.id AND pl.enterprise_id = cp.enterprise_id AND pl.kind = 'LIQUIDO'
   LEFT JOIN employees e ON e.id = pl.employee_id AND e.enterprise_id = cp.enterprise_id
   LEFT JOIN employee_personal_data pd ON pd.employee_id = e.id AND pd.enterprise_id = e.enterprise_id
-  LEFT JOIN suppliers s ON s.id = cp.fornecedor_id AND s.enterprise_id = cp.enterprise_id
+  LEFT JOIN suppliers s ON pl.id IS NULL AND s.code = cp.fornecedor_id AND s.enterprise_id = cp.enterprise_id
+  LEFT JOIN LATERAL (
+        SELECT b.bank_code, b.agency || COALESCE('-' || b.agency_digit, '') AS agency,
+               b.account || COALESCE('-' || b.account_digit, '') AS account, b.pix_key
+          FROM supplier_bank_accounts b
+         WHERE b.supplier_id = s.id AND b.enterprise_id = s.enterprise_id AND b.is_active
+         ORDER BY b.is_default DESC, b.id
+         LIMIT 1) sb ON TRUE
  WHERE cp.enterprise_id = $1 AND cp.is_active AND UPPER(cp.status) IN ('PENDENTE', 'APROVADO', 'VENCIDO')
    AND NOT EXISTS (SELECT 1 FROM payment_remittance_items i
                     WHERE i.conta_pagar_id = cp.id AND i.status IN ('ENVIADO', 'AGENDADO', 'PAGO'))`

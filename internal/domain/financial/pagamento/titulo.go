@@ -29,7 +29,7 @@ type Titulo struct {
 }
 
 // Resolver escolhe o meio: código de barras (boleto/tributo) primeiro; senão a
-// conta do favorecido (crédito em conta no mesmo banco, TED em outro) e, sem
+// conta do favorecido (funcionário ou fornecedor) (crédito em conta no mesmo banco, TED em outro) e, sem
 // conta, a chave PIX. Sem nada disso, Problema diz o que falta.
 func (t *Titulo) Resolver(bancoEmpresa string) {
 	t.Meio, t.Problema = "", ""
@@ -47,15 +47,35 @@ func (t *Titulo) Resolver(bancoEmpresa string) {
 			t.Problema = "o valor do código de barras (" + t.ValorCodigo.StringFixed(2) + ") difere do saldo do título"
 		}
 	case t.Origem != "FOLHA":
-		t.Problema = "informe a linha digitável do boleto ou da guia"
+		t.resolverFornecedor(bancoEmpresa)
 	case len(digitos(t.CPFCNPJ)) != 11:
 		t.Problema = "funcionário sem CPF no cadastro"
-	case digitos(t.Banco) != "" && digitos(t.Agencia) != "" && digitos(t.Conta) != "":
+	case t.temConta():
 		t.Meio = MeioPelaConta(bancoEmpresa, t.Banco)
 	case strings.TrimSpace(t.ChavePix) != "":
 		t.Meio = PIX
 	default:
 		t.Problema = "funcionário sem conta nem chave PIX no cadastro"
+	}
+}
+
+func (t *Titulo) temConta() bool {
+	return digitos(t.Banco) != "" && digitos(t.Agencia) != "" && digitos(t.Conta) != ""
+}
+
+// resolverFornecedor: título de fornecedor sem boleto é pago na conta ou na
+// chave PIX padrão do cadastro do fornecedor (VSUP0500).
+func (t *Titulo) resolverFornecedor(bancoEmpresa string) {
+	temPix := strings.TrimSpace(t.ChavePix) != ""
+	switch d := len(digitos(t.CPFCNPJ)); {
+	case !t.temConta() && !temPix:
+		t.Problema = "informe a linha digitável do boleto ou da guia, ou cadastre a conta/PIX do fornecedor"
+	case d != 11 && d != 14:
+		t.Problema = "fornecedor sem CNPJ/CPF no cadastro"
+	case t.temConta():
+		t.Meio = MeioPelaConta(bancoEmpresa, t.Banco)
+	default:
+		t.Meio = PIX
 	}
 }
 

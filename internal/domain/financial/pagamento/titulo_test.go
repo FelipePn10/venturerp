@@ -23,6 +23,12 @@ func TestResolver(t *testing.T) {
 		{"sem CPF", func(x *Titulo) { x.CPFCNPJ = ""; x.ChavePix = "a@b.com" }, "", "sem CPF"},
 		{"não aprovado", func(x *Titulo) { x.Aprovado = false; x.ChavePix = "a@b.com" }, "", "não aprovado"},
 		{"fornecedor sem código", func(x *Titulo) { x.Origem = "CONTAS_PAGAR" }, "", "linha digitável"},
+		{"fornecedor com conta", func(x *Titulo) {
+			x.Origem, x.CPFCNPJ, x.Banco, x.Agencia, x.Conta = "CONTAS_PAGAR", "52454668000102", "237", "2201", "7788-9"
+		}, TED, ""},
+		{"fornecedor com PIX", func(x *Titulo) { x.Origem, x.CPFCNPJ, x.ChavePix = "CONTAS_PAGAR", "52454668000102", "pagar@aco.com" }, PIX, ""},
+		{"fornecedor com PIX sem documento", func(x *Titulo) { x.Origem, x.CPFCNPJ, x.ChavePix = "CONTAS_PAGAR", "", "pagar@aco.com" }, "", "sem CNPJ/CPF"},
+		{"fornecedor com boleto e PIX", func(x *Titulo) { x.Origem, x.CodigoBarras, x.ChavePix = "CONTAS_PAGAR", cb, "pagar@aco.com" }, Boleto, ""},
 		{"boleto", func(x *Titulo) { x.Origem = "CONTAS_PAGAR"; x.CodigoBarras = cb }, Boleto, ""},
 		{"boleto com outro valor", func(x *Titulo) { x.CodigoBarras = cb; x.Saldo = decimal.NewFromInt(10) }, Boleto, "difere"},
 	}
