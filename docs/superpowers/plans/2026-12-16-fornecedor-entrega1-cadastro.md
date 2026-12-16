@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Cadastro de fornecedor nível enterprise: dados fiscais/Receita, banco/PIX, retenções, compras, homologação por categoria com documentos que vencem, histórico de alterações, bloqueio tipificado, CNPJ único — e a VSUP0500 refeita em abas + tela de saneamento VSUP0510.
+**Goal:** Cadastro de fornecedor com o que é usado ou exigido por lei: CNPJ único, situação na Receita e regime, banco/PIX e forma de pagamento, escopo do bloqueio, documentos com validade, histórico de alterações e pendências do cadastro — e a VSUP0500 refeita em abas.
 
 **Architecture:** Evolui `suppliers` (opção A do desenho) por migração nova; tabelas filhas por fornecedor seguem a convenção do pai (`enterprise_id`). Histórico por gatilho no molde do `item_historico` (mig 439). Regras no domínio/use case; handler fino. Frontend no padrão da VCLI0500 (abas + fieldsets).
 
@@ -11,6 +11,13 @@
 **Spec:** `docs/superpowers/specs/2026-12-16-fornecedor-enterprise-design.md` (seções 5, 10.1, 11)
 
 **Branches:** backend `/home/felipepanosso/GolandProjects/panossoerp-ajustes` e frontend `/home/felipepanosso/Documentos/front/erp/app-venture-ajustes`, ambos em `feat/fornecedor-enterprise` (de origin/main). Nunca tocar a develop. Sem push/PR/release sem o dono pedir.
+
+
+## Corte por necessidade (decisão do dono, 16/12/2026)
+
+Critério: entra só o que algum fluxo usa ou a lei exige.
+Fora: CNAE/abertura (só exibição) · % de retenção no cadastro (a lei define por tipo de serviço; a nota traz o valor; regime basta para a dispensa do Simples) · comprador, moeda, incoterm, pedido mínimo (nenhum fluxo usa) · prazo no fornecedor (já existe por item na VSUP0130) · e-mail do pedido (envio já usa e-mails/contatos) · categoria do bloqueio e ligação com cliente · homologação por categoria (já existe `supplier_homologations`, usada na Entrega 3) · Visão 360 · tela VSUP0510 (vira painel na VSUP0500).
+Fica e onde é usado: CNPJ normalizado/único (casamento da nota de entrada) · banco/PIX + forma padrão (remessa CNAB; título da nota sem forma) · situação na Receita (nota de inapto é inidônea — Lei 9.430 art. 82) · regime (dispensa de retenção do Simples — Lei 10.833 art. 30; usado na Entrega 2) · `block_scope` (trava da Entrega 2) · documentos com validade (CND/CNDT/CRF — Lei 8.212 art. 31, Lei 12.440; certificados ISO/IATF) · histórico (troca de conta bancária) · pendências do cadastro.
 
 ## Global Constraints
 
@@ -28,7 +35,7 @@
 ## Review Focus
 
 1. CNPJ digitado com máscara × sem máscara (`52.454.668/0001-02` × `52454668000102`) — devem ser o mesmo fornecedor em cadastro, busca, nota de entrada e índice único. (Task 1)
-2. Fornecedor de uma empresa acessado pelo id de filho (conta bancária, documento, categoria) a partir de outra empresa — deve dar "não encontrado". (Tasks 2, 3)
+2. Fornecedor de uma empresa acessado pelo id de filho (conta bancária, documento) a partir de outra empresa — deve dar "não encontrado". (Tasks 2, 3)
 3. Documento vencido ou sem validade informada — saneamento e alerta tratam "sem validade" como "não vence", nunca como vencido. (Tasks 3, 7)
 4. Duas contas bancárias marcadas como padrão — só uma pode ser padrão; marcar outra desmarca a anterior. (Task 2)
 5. Título do contas a pagar com `fornecedor_id` = código que coincide com o `id` de outro fornecedor — a remessa tem de pegar o fornecedor pelo código. (Task 6)
@@ -80,50 +87,50 @@ func TestNormalizarDocumento(t *testing.T) {
 - [ ] **Step 6: Teste da migração** `TestIntegration_Migracao552_IndiceUnico`: inserir direto duas linhas ativas com mesmo CNPJ na mesma empresa → `23505`.
 - [ ] **Step 7:** gofmt/vet/testes → PASS. Commit `feat(fornecedor): CNPJ normalizado e único por empresa`.
 
-### Task 2: Dados novos do cadastro + contas bancárias/PIX
+### Task 2: Regime, Receita, forma de pagamento, escopo do bloqueio + contas bancárias/PIX
 
 **Files:**
 - Modify: `migrations/000552_...up.sql` (colunas), `entity.go`, `request/supplier_dto.go`, `response/supplier_response.go`, `supplier_uc.go`, `response_mapper.go`, `queries/supplier.sql`, repo sqlc, `supplier_handler.go`, `api/api.go`
-- Create: `internal/domain/supplier/entity/conta_bancaria.go`, testes correspondentes
+- Modify: `internal/application/usecase/fiscal_uc/approve_fiscal_entry_uc.go:~579` (forma de pagamento padrão no título)
+- Create: `internal/domain/supplier/entity/conta_bancaria.go` + teste
 - Test: `entity/conta_bancaria_test.go`, `repository/supplier/supplier_banco_tenant_integration_test.go`
 
-Colunas novas em `suppliers` (todas opcionais, CHECK onde houver domínio):
-`tax_regime VARCHAR(10) CHECK IN ('SIMPLES','MEI','NORMAL')`, `main_cnae VARCHAR(10)`, `opening_date DATE`, `registration_status VARCHAR(40)`, `registration_checked_at TIMESTAMPTZ`, `buyer_user_id UUID REFERENCES users(id)`, `lead_time_days INT CHECK (>=0)`, `currency CHAR(3) DEFAULT 'BRL'`, `incoterm VARCHAR(3) CHECK IN ('EXW','FCA','FOB','CFR','CIF','CPT','CIP','DAP','DPU','DDP')`, `min_order_value NUMERIC(15,2)`, `purchase_order_email VARCHAR(255)`, `default_payment_method VARCHAR(20) CHECK IN ('BOLETO','PIX','TRANSFERENCIA','DINHEIRO','CARTAO','DEBITO_AUTOMATICO')`, `block_category VARCHAR(12) CHECK IN ('QUALIDADE','FINANCEIRO','FISCAL','CADASTRAL','OUTROS')`, `block_scope VARCHAR(12) NOT NULL DEFAULT 'TUDO' CHECK IN ('PEDIDO','RECEBIMENTO','PAGAMENTO','TUDO')`, `linked_customer_code BIGINT` (sem FK; conferido no use case: cliente da mesma empresa e mesmo `document_digits`), retenções: `ret_irrf_pct, ret_inss_pct, ret_iss_pct, ret_pis_pct, ret_cofins_pct, ret_csll_pct NUMERIC(7,4) CHECK (0..100)`.
+Colunas novas em `suppliers` (só estas):
+`tax_regime VARCHAR(10) CHECK IN ('SIMPLES','MEI','NORMAL')`, `registration_status VARCHAR(40)`, `registration_checked_at TIMESTAMPTZ`, `default_payment_method VARCHAR(20) CHECK IN ('BOLETO','PIX','TRANSFERENCIA','DINHEIRO','CARTAO','DEBITO_AUTOMATICO')`, `block_scope VARCHAR(12) NOT NULL DEFAULT 'TUDO' CHECK IN ('PEDIDO','RECEBIMENTO','PAGAMENTO','TUDO')`.
 
-Tabela `supplier_bank_accounts`: `id, enterprise_id NOT NULL, supplier_id NOT NULL FK suppliers ON DELETE CASCADE, bank_code CHAR(3), agency VARCHAR(10), agency_digit VARCHAR(2), account VARCHAR(20), account_digit VARCHAR(2), account_type VARCHAR(10) CHECK IN ('CORRENTE','POUPANCA','PAGAMENTO'), holder_name VARCHAR(200), holder_document VARCHAR(20), pix_key_type VARCHAR(10) CHECK IN ('CNPJ','CPF','EMAIL','TELEFONE','ALEATORIA'), pix_key VARCHAR(140), is_default BOOLEAN NOT NULL DEFAULT FALSE, is_active, created_at, created_by`; CHECK: tem (banco+agência+conta) **ou** pix; índice único parcial `(supplier_id) WHERE is_default AND is_active`.
+Tabela `supplier_bank_accounts`: `id, enterprise_id NOT NULL, supplier_id NOT NULL FK suppliers ON DELETE CASCADE, bank_code CHAR(3), agency VARCHAR(10), agency_digit VARCHAR(2), account VARCHAR(20), account_digit VARCHAR(2), account_type VARCHAR(10) CHECK IN ('CORRENTE','POUPANCA','PAGAMENTO'), holder_name VARCHAR(200), holder_document VARCHAR(20), pix_key_type VARCHAR(10) CHECK IN ('CNPJ','CPF','EMAIL','TELEFONE','ALEATORIA'), pix_key VARCHAR(140), is_default BOOLEAN NOT NULL DEFAULT FALSE, is_active, created_at, created_by`; CHECK: tem (banco+agência+conta) **ou** PIX; índice único parcial `(supplier_id) WHERE is_default AND is_active`.
 
 **Interfaces:**
-- Produces: `entity.NewSupplierBankAccount(in SupplierBankAccountInput) (*SupplierBankAccount, error)` — valida: chave PIX conforme tipo (CNPJ/CPF dígitos com DV, e-mail com `@`, telefone `+55` + 10–11 dígitos, aleatória UUID); conta exige banco 3 dígitos + agência + conta.
-- Produces (repo): `AddBankAccount`, `UpdateBankAccount`, `ListBankAccounts(ctx, supplierID)`, `DeactivateBankAccount(ctx, id)`, `GetDefaultBankAccount(ctx, supplierCode int64) (*entity.SupplierBankAccount, error)`. Marcar padrão desmarca as outras na mesma transação.
-- Produces (HTTP): `POST /api/suppliers/bank-accounts`, `PUT /api/suppliers/bank-accounts`, `GET /api/suppliers/{code}/bank-accounts`, `DELETE /api/suppliers/bank-accounts/{id}` (inativa).
+- Produces: `entity.NewSupplierBankAccount(in SupplierBankAccountInput) (*SupplierBankAccount, error)` — chave PIX conforme tipo (CNPJ/CPF dígitos com DV, e-mail com `@`, telefone `+55` + 10–11 dígitos, aleatória UUID); conta exige banco 3 dígitos + agência + conta.
+- Produces (repo): `AddBankAccount`, `UpdateBankAccount`, `ListBankAccounts(ctx, supplierID)`, `DeactivateBankAccount(ctx, id)`, `GetDefaultBankAccount(ctx, supplierCode int64)`. Marcar padrão desmarca as outras na mesma transação.
+- Produces (HTTP): `POST/PUT /api/suppliers/bank-accounts`, `GET /api/suppliers/{code}/bank-accounts`, `DELETE /api/suppliers/bank-accounts/{id}` (inativa).
+- Produces: bloqueio passa a receber `scope` (`PATCH /{code}/block` com `{reason, scope}`; padrão `TUDO`). O efeito no fluxo é da Entrega 2.
+- Título da nota: parcela sem `FormaPagamento` herda `default_payment_method` do fornecedor da nota.
 
-- [ ] **Step 1:** Testes de unidade `TestNewSupplierBankAccount` com casos: PIX CNPJ com DV errado → erro; e-mail sem `@` → erro; conta sem agência → erro; só PIX válido → ok; retenção `ret_irrf_pct = 101` → erro em `NewSupplier`.
+- [ ] **Step 1:** Testes de unidade `TestNewSupplierBankAccount`: PIX CNPJ com DV errado → erro; e-mail sem `@` → erro; conta sem agência → erro; só PIX válido → ok; `block_scope` inválido → erro.
 - [ ] **Step 2:** Rodar → FAIL.
-- [ ] **Step 3:** Implementar entidade, migração, queries, repo, use case (auth `CanUpdate…` igual aos demais métodos do `SupplierUseCase`), handler e rotas.
-- [ ] **Step 4:** Integração `TestIntegration_SupplierBank_TwoEnterprises`: A cria conta; B não lista, não atualiza nem inativa pelo id (erro "não encontrado"); marcar a 2ª como padrão desmarca a 1ª (Review Focus 4).
-- [ ] **Step 5:** Integração `TestIntegration_Supplier_CamposNovos`: grava e lê de volta todos os campos novos; `linked_customer_code` de cliente com outro CNPJ → erro de validação.
-- [ ] **Step 6:** gofmt/vet/testes → PASS. Commit `feat(fornecedor): dados fiscais, compras, retenções e contas bancárias/PIX`.
+- [ ] **Step 3:** Implementar entidade, migração, queries, repo, use case (mesma checagem de permissão dos demais métodos do `SupplierUseCase`), handler, rotas e a herança da forma de pagamento.
+- [ ] **Step 4:** Integração `TestIntegration_SupplierBank_TwoEnterprises`: A cria conta; B não lista, não atualiza nem inativa pelo id; marcar a 2ª como padrão desmarca a 1ª (Review Focus 4).
+- [ ] **Step 5:** Teste do título: nota aprovada com parcela sem forma e fornecedor com `PIX` padrão → título com `forma_pagamento = 'PIX'`; parcela com forma informada mantém a dela.
+- [ ] **Step 6:** gofmt/vet/testes → PASS. Commit `feat(fornecedor): regime, forma de pagamento, escopo do bloqueio e contas bancárias/PIX`.
 
-### Task 3: Homologação por categoria e documentos com validade
+### Task 3: Documentos do fornecedor com validade
 
 **Files:**
-- Create: `migrations/000553_fornecedor_homologacao_documentos.up.sql`/`.down.sql`, `internal/domain/supplier/entity/homologacao.go`, testes
+- Create: `migrations/000553_fornecedor_documentos.up.sql`/`.down.sql`, `internal/domain/supplier/entity/documento.go` + teste
 - Modify: repo/uc/handler/rotas do fornecedor
 
-Tabelas:
-- `supplier_category_approvals`: `id, enterprise_id, supplier_id FK, item_classification_id BIGINT NOT NULL` (FK composta `(enterprise_id, item_classification_id)` se `item_classifications` tiver unique `(enterprise_id,id)`; senão gatilho), `status VARCHAR(12) CHECK IN ('EM_AVALIACAO','HOMOLOGADO','CONDICIONAL','REPROVADO','SUSPENSO')`, `valid_until DATE`, `notes`, `decided_by UUID`, `decided_at`; único `(supplier_id, item_classification_id)`.
-- `supplier_documents`: `id, enterprise_id, supplier_id FK, doc_type VARCHAR(20) CHECK IN ('ISO9001','IATF16949','ISO14001','ALVARA','LICENCA_AMBIENTAL','CND_FEDERAL','CND_ESTADUAL','CND_MUNICIPAL','CRF_FGTS','CNDT','CONTRATO_SOCIAL','OUTRO')`, `description`, `number`, `issued_at DATE`, `valid_until DATE NULL`, `arquivo_id BIGINT NULL` com FK `(enterprise_id, arquivo_id) REFERENCES arquivos(enterprise_id, id)`, `is_active`, `created_*`.
-- Parâmetro novo em `supplier_parameters`: `document_alert_days INT NOT NULL DEFAULT 30`.
-- `suppliers.homologated` passa a ser **derivado** na leitura (existe categoria `HOMOLOGADO` vigente) — coluna mantida por compatibilidade, atualizada pelo use case ao gravar categoria.
+Tabela `supplier_documents`: `id, enterprise_id, supplier_id FK, doc_type VARCHAR(20) CHECK IN ('CND_FEDERAL','CNDT','CRF_FGTS','ISO9001','IATF16949','ISO14001','LICENCA_AMBIENTAL','ALVARA','OUTRO')`, `description`, `number`, `issued_at DATE`, `valid_until DATE NULL`, `arquivo_id BIGINT NULL` com FK `(enterprise_id, arquivo_id) REFERENCES arquivos(enterprise_id, id)`, `is_active`, `created_*`. Parâmetro novo em `supplier_parameters`: `document_alert_days INT NOT NULL DEFAULT 30`.
+Homologação: **não** criar tabela; a homologação existente (`supplier_homologations`) continua sendo a fonte.
 
 **Interfaces:**
 - Produces: `entity.SituacaoDocumento(validUntil *time.Time, hoje time.Time, diasAviso int) string` → `"SEM_VALIDADE" | "VIGENTE" | "A_VENCER" | "VENCIDO"`.
-- Produces (HTTP): `POST/PUT /api/suppliers/category-approvals`, `GET /api/suppliers/{code}/category-approvals`, `POST/PUT /api/suppliers/documents`, `GET /api/suppliers/{code}/documents`, `DELETE /api/suppliers/documents/{id}`.
+- Produces (HTTP): `POST/PUT /api/suppliers/documents`, `GET /api/suppliers/{code}/documents`, `DELETE /api/suppliers/documents/{id}` (inativa). Envio do arquivo usa o serviço de arquivos existente (`arquivo_uc`), a tela só manda o `arquivo_id`.
 
-- [ ] **Step 1:** `TestSituacaoDocumento`: nil → `SEM_VALIDADE`; ontem → `VENCIDO`; hoje+10 com aviso 30 → `A_VENCER`; hoje+31 → `VIGENTE`; hoje → `A_VENCER` (vence hoje ainda vale). Datas montadas em fuso da empresa (`time.Date` explícito, nunca `time.Now()` cru no assert).
+- [ ] **Step 1:** `TestSituacaoDocumento`: nil → `SEM_VALIDADE`; ontem → `VENCIDO`; hoje+10 com aviso 30 → `A_VENCER`; hoje+31 → `VIGENTE`; hoje → `A_VENCER`. Datas com `time.Date` explícito.
 - [ ] **Step 2–3:** FAIL → implementar entidade, migração, repo, uc, handler.
-- [ ] **Step 4:** Integração `TestIntegration_SupplierDocs_TwoEnterprises` (B não vê/altera/apaga documento nem categoria de A pelo id; `arquivo_id` de arquivo da empresa B em documento de A → `23503`).
-- [ ] **Step 5:** gofmt/vet/testes → PASS. Commit `feat(fornecedor): homologação por categoria e documentos com validade`.
+- [ ] **Step 4:** Integração `TestIntegration_SupplierDocs_TwoEnterprises` (B não vê/altera/inativa documento de A pelo id; `arquivo_id` de arquivo da empresa B em documento de A → `23503`).
+- [ ] **Step 5:** gofmt/vet/testes → PASS. Commit `feat(fornecedor): documentos com validade`.
 
 ### Task 4: Histórico de alterações
 
@@ -141,19 +148,19 @@ Também registrar alterações de `supplier_bank_accounts` (campo `conta_bancari
 - [ ] **Step 1:** Integração `TestIntegration_SupplierHistory`: cria (1 `CRIACAO`), altera nome e regime (2 `ALTERACAO` com antes/depois), bloqueia com motivo (`BLOQUEIO`), troca PIX da conta (`ALTERACAO`, campo `conta_bancaria:<id>`); `UPDATE supplier_history` → erro; empresa B lista histórico do código de A → vazio.
 - [ ] **Step 2–4:** FAIL → implementar → PASS. Commit `feat(fornecedor): histórico de alterações do cadastro`.
 
-### Task 5: Consulta na Receita preenchendo o cadastro
+### Task 5: Consulta na Receita grava situação e regime
 
 **Files:**
-- Modify: `internal/application/usecase/supplier_uc/` (novo `receita_uc.go`), `api/api.go` (injetar o `cnpjProvider` já criado na linha ~467), handler
-- Test: `supplier_uc/receita_uc_test.go` (fake do provider)
+- Create: `internal/application/usecase/supplier_uc/receita_uc.go` + `receita_uc_test.go` (provider falso)
+- Modify: `api/api.go` (injetar o `cnpjProvider` já criado na linha ~467), handler, rota
 
 **Interfaces:**
-- Consumes: o mesmo port que `customer_uc` usa do `cnpjProvider` (descobrir o nome em `internal/application/usecase/customer_uc` — `WithLifecycle(..., cnpjProvider, ...)`); não criar port novo se o existente servir.
+- Consumes: o mesmo port que `customer_uc` usa do `cnpjProvider` (`WithLifecycle(..., cnpjProvider, ...)`); não criar port novo se o existente servir.
 - Produces: `func (uc *SupplierUseCase) AtualizarDaReceita(ctx context.Context, code int64) (*response.SupplierResponse, error)` e `POST /api/suppliers/{code}/receita`.
-- Regra: preenche `registration_status`, `registration_checked_at`, `main_cnae`, `opening_date`, `tax_regime` (Simples/MEI quando a consulta disser), e **endereço comercial padrão só se o fornecedor não tiver nenhum**; não sobrescreve razão social nem endereço existente; situação diferente de ATIVA → devolve aviso no response (`avisos []string`), não bloqueia.
+- Regra: grava `registration_status`, `registration_checked_at`, `tax_regime` (SIMPLES/MEI quando a consulta indicar; senão NORMAL); cria endereço comercial padrão **só se o fornecedor não tiver nenhum**; não sobrescreve razão social nem endereço existente; situação ≠ ATIVA → `avisos` no response ("a nota de fornecedor inapto é inidônea"), sem bloquear.
 
-- [ ] **Step 1:** Testes com provider falso: CNPJ ATIVA preenche CNAE/abertura/regime; fornecedor sem endereço ganha endereço; com endereço não muda; situação BAIXADA → `avisos` contém "situação na Receita: BAIXADA"; CPF → erro de validação "consulta da Receita é só para CNPJ".
-- [ ] **Step 2–4:** FAIL → implementar → PASS. Commit `feat(fornecedor): consulta da Receita preenche o cadastro`.
+- [ ] **Step 1:** Testes: ATIVA + Simples grava regime SIMPLES; fornecedor sem endereço ganha endereço; com endereço não muda; BAIXADA/INAPTA → `avisos` contém a situação; CPF → erro de validação "a consulta da Receita é só para CNPJ".
+- [ ] **Step 2–4:** FAIL → implementar → PASS. Commit `feat(fornecedor): consulta da Receita grava situação, regime e endereço`.
 
 ### Task 6: Remessa de pagamento usa o fornecedor certo e o banco/PIX dele
 
@@ -166,67 +173,53 @@ Corrigir `LEFT JOIN suppliers s ON s.id = cp.fornecedor_id` → `s.code = cp.for
 - [ ] **Step 1:** Integração (Review Focus 5): dois fornecedores onde o `code` de um = `id` do outro; título com `fornecedor_id` = código do primeiro → título lido traz nome/CNPJ/PIX do primeiro.
 - [ ] **Step 2–4:** FAIL → corrigir → PASS. Commit `fix(financeiro): remessa ao banco pega o fornecedor pelo código e a conta dele`.
 
-### Task 7: Saneamento do cadastro (backend) + alertas de documento
+### Task 7: Pendências do cadastro (backend) + alertas de documento
 
 **Files:**
-- Create: `internal/domain/supplier/entity/saneamento.go` (molde `customer/entity/saneamento.go`), teste
-- Modify: repo (`ListSaneamento`), uc (`Saneamento`), handler, rota `GET /api/suppliers/saneamento` (antes de `/{code}` no chi)
-- Modify: `internal/infrastructure/repository/notification/repository.go` (pendência nova) + migração `000555_fornecedor_alertas.up.sql` registrando eventos no `notification_event_catalog`
+- Create: `internal/domain/supplier/entity/saneamento.go` (molde `customer/entity/saneamento.go`) + teste
+- Modify: repo (`ListSaneamento`), uc (`Saneamento`), handler, rota `GET /api/suppliers/saneamento` (registrada antes de `/{code}`)
+- Modify: `internal/infrastructure/repository/notification/repository.go` + migração `000555_fornecedor_alertas.up.sql` (eventos no `notification_event_catalog`)
 
 **Interfaces:**
-- Produces: `entity.PendenciasDoFornecedor(f SaneamentoFornecedor, hoje time.Time, diasAviso int) []PendenciaCadastro` com códigos fixos:
-  `SEM_ENDERECO`, `SEM_CONTATO`, `SEM_EMAIL_PEDIDO` (nem `purchase_order_email` nem contato com e-mail), `SEM_CONTA_PAGAMENTO` (sem conta/PIX ativo), `IE_OBRIGATORIA` (contribuinte sem IE), `RECEITA_NAO_CONSULTADA` (nunca ou há mais de 6 meses), `RECEITA_IRREGULAR` (status ≠ ATIVA), `DOCUMENTO_VENCIDO`, `DOCUMENTO_A_VENCER`, `HOMOLOGACAO_VENCIDA`. Cada pendência tem `Nivel` (`IMPEDE`/`AVISA`), `Mensagem` e `ComoResolver` em pt-BR de usuário.
-- Eventos de notificação: `CADASTRO_FORNECEDOR_DOCUMENTO_A_VENCER`, `CADASTRO_FORNECEDOR_DOCUMENTO_VENCIDO` (agregado `FORNECEDOR`, dedup `fornecedor:<code>:<doc_id>:<evento>`).
+- Produces: `entity.PendenciasDoFornecedor(f SaneamentoFornecedor, hoje time.Time, diasAviso int) []PendenciaCadastro`, só com pendências que travam ou atrapalham algum fluxo:
+  `SEM_ENDERECO` (impressão do pedido), `SEM_EMAIL` (envio do pedido: nem e-mail nem contato com e-mail), `SEM_CONTA_PAGAMENTO` (forma padrão PIX/TRANSFERENCIA sem conta/PIX ativo), `IE_OBRIGATORIA` (contribuinte sem IE), `RECEITA_IRREGULAR` (status ≠ ATIVA), `RECEITA_NAO_CONSULTADA` (nunca ou há mais de 6 meses), `DOCUMENTO_VENCIDO`, `DOCUMENTO_A_VENCER`. Cada uma com `Nivel` (`IMPEDE`/`AVISA`), `Mensagem` e `ComoResolver` em pt-BR de usuário.
+- Eventos: `CADASTRO_FORNECEDOR_DOCUMENTO_A_VENCER`, `CADASTRO_FORNECEDOR_DOCUMENTO_VENCIDO` (agregado `FORNECEDOR`, dedup `fornecedor:<code>:<doc_id>:<evento>`).
 
-- [ ] **Step 1:** `TestPendenciasDoFornecedor` tabela de casos, incluindo documento sem validade → nenhuma pendência de documento (Review Focus 3).
+- [ ] **Step 1:** `TestPendenciasDoFornecedor` em tabela, incluindo documento sem validade → nenhuma pendência de documento (Review Focus 3).
 - [ ] **Step 2–3:** FAIL → implementar.
 - [ ] **Step 4:** Integração: saneamento da empresa B não lista fornecedor de A; agendador gera 1 outbox para documento a vencer e não duplica na 2ª execução.
-- [ ] **Step 5:** PASS. Commit `feat(fornecedor): saneamento do cadastro e alerta de documento a vencer`.
+- [ ] **Step 5:** PASS. Commit `feat(fornecedor): pendências do cadastro e alerta de documento a vencer`.
 
-### Task 8: Visão 360 (backend)
 
-**Files:** uc `visao_uc.go`, repo `visao_pg.go`, handler, rota `GET /api/suppliers/{code}/overview`, teste de integração.
 
-**Interfaces:**
-- Produces: `response.SupplierOverviewResponse{ PedidosAbertos int; ValorPedidosAbertos decimal; Compras12Meses decimal; TitulosEmAberto int; ValorTitulosEmAberto decimal; UltimoRecebimento *time.Time; ItensFornecidos int; DocumentosVencendo int; Pendencias []PendenciaCadastro }` (IQF entra na Entrega 3 — campo não criado agora).
-- Fontes: `purchase_orders`/`purchase_order_items` (`enterprise_code` = `tenant.Code`!), `contas_pagar` (`fornecedor_id` = código, `enterprise_id`), `item_preferred_suppliers` (`enterprise_id`), movimento de estoque da entrada por pedido para último recebimento.
-
-- [ ] **Step 1:** Integração com `DuasEmpresas` (códigos ≠ ids): pedido de A não soma na visão do mesmo código consultado por B; valores batem com o semeado.
-- [ ] **Step 2–4:** FAIL → implementar → PASS. Commit `feat(fornecedor): visão 360 do fornecedor`.
-
-### Task 9: Frontend — serviço e VSUP0500 em abas
+### Task 8: Frontend — serviço e VSUP0500 em abas
 
 **Files (frontend):**
-- Modify: `src/services/supplierService.ts` (tipos e chamadas das Tasks 2–8)
-- Rewrite: `src/components/screens/suprimento/Vsup0500Page.tsx` → casca com lista + cabeçalho + abas; abas em arquivos próprios em `src/components/screens/suprimento/fornecedor/`: `AbaDados.tsx`, `AbaFiscal.tsx`, `AbaCompras.tsx`, `AbaFinanceiro.tsx`, `AbaEnderecos.tsx`, `AbaContatos.tsx`, `AbaQualidade.tsx`, `AbaVisao.tsx`, `AbaHistorico.tsx`, `ConfiguracoesFornecedor.tsx` (tipos, tipos de contato, parâmetros — modal aberto pelo botão "Configurações"), `formato.ts` (puro: máscara CNPJ/CPF, validação PIX, rótulos de situação)
-- Create: `scripts/test-fornecedor-formato.mjs` + entrada `"test:fornecedor-formato"` no `package.json`
+- Modify: `src/services/supplierService.ts` (tipos e chamadas das Tasks 2–7)
+- Rewrite: `src/components/screens/suprimento/Vsup0500Page.tsx` → casca com lista + cabeçalho + abas; abas em `src/components/screens/suprimento/fornecedor/`: `AbaDados.tsx`, `AbaFiscal.tsx`, `AbaCompras.tsx`, `AbaFinanceiro.tsx`, `AbaEnderecos.tsx`, `AbaContatos.tsx`, `AbaDocumentos.tsx`, `AbaHistorico.tsx`, `PendenciasDoCadastro.tsx` (painel), `ConfiguracoesFornecedor.tsx` (tipos, tipos de contato, parâmetros — modal do botão "Configurações"), `formato.ts` (puro)
+- Create: `scripts/test-fornecedor-formato.mjs` + `"test:fornecedor-formato"` no `package.json`
 
-Layout e conteúdo: seção 5 do desenho (mock ASCII). Regras de tela:
-- Abas: Dados · Fiscal · Compras · Financeiro · Endereços · Contatos · Qualidade · Visão 360 · Histórico (as que precisam de código ficam desabilitadas no "Novo", como `precisaCodigo` da VCLI0500).
-- Telefones/e-mails soltos aparecem dentro de Contatos como contato "Geral" (as rotas antigas continuam).
-- Vencimentos/janela de recebimento na aba Compras.
-- "Específicos" (vitícola, M.A., GLN, rastreio) num fieldset recolhido na aba Fiscal, aberto automaticamente se algum estiver preenchido.
-- Cabeçalho mostra situação, bloqueio (categoria + escopo) e aviso de documento vencendo.
-- Botão "Consultar Receita" na aba Fiscal (Task 5); "Bloquear" pede categoria, escopo e motivo.
+Regras de tela:
+- Abas: Dados · Fiscal · Compras · Financeiro · Endereços · Contatos · Documentos · Histórico (as que precisam de código ficam desabilitadas no "Novo", como `precisaCodigo` da VCLI0500).
+- Compras: condição de pagamento, frete, tipo, vencimentos/janela de recebimento e vínculo por empresa (pasta Empresas atual).
+- Telefones/e-mails soltos aparecem em Contatos como contato "Geral" (rotas antigas continuam).
+- "Específicos" (vitícola, M.A., GLN, rastreio): fieldset recolhido na aba Fiscal, aberto sozinho se algum estiver preenchido.
+- Cabeçalho: situação, bloqueio (escopo + motivo), situação na Receita e aviso de documento vencendo.
+- Botão "Consultar Receita" na aba Fiscal; "Bloquear" pede escopo e motivo.
+- Botão "Pendências do cadastro" na barra abre o painel com a lista da empresa agrupada por pendência; clique abre o fornecedor na aba certa.
 
-- [ ] **Step 1:** `test-fornecedor-formato.mjs` falhando: `mascararDocumento('52454668000102','CNPJ') === '52.454.668/0001-02'`; `validarPix('EMAIL','a@b.com') === null`; `validarPix('CNPJ','52454668000103')` devolve mensagem; `rotuloSituacaoDocumento('A_VENCER') === 'Vence em breve'`.
+- [ ] **Step 1:** `test-fornecedor-formato.mjs` falhando: `mascararDocumento('52454668000102','CNPJ') === '52.454.668/0001-02'`; `validarPix('EMAIL','a@b.com') === null`; `validarPix('CNPJ','52454668000103')` devolve mensagem; `rotuloSituacaoDocumento('A_VENCER') === 'Vence em breve'`; `abaDaPendencia('SEM_CONTA_PAGAMENTO') === 'financeiro'`.
 - [ ] **Step 2:** `npm run test:fornecedor-formato` → FAIL.
-- [ ] **Step 3:** Implementar `formato.ts`, serviço, abas e casca.
+- [ ] **Step 3:** Implementar `formato.ts`, serviço, abas, painel e casca.
 - [ ] **Step 4:** `npm run test:fornecedor-formato && npm run lint && npm run build` → PASS.
-- [ ] **Step 5:** Verificação visual: subir API local da branch (+ banco de teste) e o Vite; abrir VSUP0500, criar fornecedor com CNPJ mascarado, consultar Receita, cadastrar PIX, documento vencendo em 10 dias, bloquear com categoria. Screenshot com Playwright (`playwright-cli`) e conferir. Ver memória `telas-unificadas-ambiente-teste`.
-- [ ] **Step 6:** Commit `feat(vsup0500): cadastro de fornecedor em abas, financeiro, qualidade, visão 360 e histórico`.
+- [ ] **Step 5:** Verificação visual: API local da branch + banco de teste + Vite; criar fornecedor com CNPJ mascarado, consultar Receita, cadastrar PIX, documento vencendo em 10 dias, bloquear com escopo, abrir pendências. Screenshots com `playwright-cli`. Ver memória `telas-unificadas-ambiente-teste`.
+- [ ] **Step 6:** Commit `feat(vsup0500): cadastro de fornecedor em abas, financeiro, documentos, histórico e pendências`.
 
-### Task 10: Frontend — VSUP0510 Saneamento do Cadastro de Fornecedores
 
-**Files:** `src/components/screens/suprimento/Vsup0510Page.tsx` (molde `cliente/Vcli0510Page.tsx`), registro em `src/types/erpScreen.ts` (código `VSUP0510`, título "Saneamento do Cadastro de Fornecedores", módulo `suprimento`) e no `ScreenHostPage.tsx`; atalho na VSUP0500.
 
-- [ ] **Step 1:** Lista agrupada por pendência com contagem, filtro por nível, clique abre o fornecedor na VSUP0500 na aba certa.
-- [ ] **Step 2:** `npm run lint && npm run build && npm run test:screen-search` → PASS. Verificação visual com o fornecedor criado na Task 9.
-- [ ] **Step 3:** Commit `feat(vsup0510): saneamento do cadastro de fornecedores`.
+### Task 9: Documentação e revisão final
 
-### Task 11: Documentação e revisão final
-
-- [ ] **Step 1:** Atualizar `HELP_TELAS_ERP.md` (VSUP0500 e VSUP0510) e a página das telas no venture-help se existir — linguagem de usuário, sem rota/JSON. Atualizar `docs/dev/` do módulo de suprimentos só no que mudou de comportamento (CNPJ único, remessa).
+- [ ] **Step 1:** Atualizar `HELP_TELAS_ERP.md` (VSUP0500) e a página das telas no venture-help se existir — linguagem de usuário, sem rota/JSON. Atualizar `docs/dev/` do módulo de suprimentos só no que mudou de comportamento (CNPJ único, remessa).
 - [ ] **Step 2:** Regressão: `gofmt -l .` vazio; `go vet ./...`; `go test ./... -short`; `TZ=UTC go test -tags=integration -short ./internal/... ./api/...` e `TZ=Asia/Tokyo ...` → PASS. Frontend: `npm run lint && npm run build` e os `test:*` de suprimentos/compras.
 - [ ] **Step 3:** Revisão do diff inteiro pelo agente `venture-code-reviewer`; corrigir o que for real.
 - [ ] **Step 4:** Commit final; **não** dar push nem abrir PR — apresentar ao dono.
@@ -234,5 +227,5 @@ Layout e conteúdo: seção 5 do desenho (mock ASCII). Regras de tela:
 ---
 
 ## Self-review (feito)
-- Cobertura do desenho §5: identificação ✔(T1,T5) · financeiro ✔(T2,T6) · retenções ✔(T2; uso na nota de serviço = Entrega 2) · compras ✔(T2) · qualidade/homologação ✔(T3,T7) · ligação cliente ✔(T2) · histórico ✔(T4) · bloqueio tipificado ✔(T2 colunas; efeito no fluxo = Entrega 2) · o que sai da frente ✔(T9) · layout + Visão 360 ✔(T8,T9) · saneamento (§10.1) ✔(T7,T10).
-- Fica para as próximas entregas (planos próprios): trava do bloqueio por escopo em pedido/cotação/OS/nota e aviso de retenção na nota de serviço (Entrega 2); IQF/avaliação (Entrega 3); VSUP0130 (junto da Entrega 3, que traz o IQF da grade).
+- Cobertura do desenho §5 após o corte: identificação ✔(T1,T5) · financeiro ✔(T2,T6) · bloqueio com escopo ✔(T2; efeito = Entrega 2) · documentos ✔(T3,T7) · histórico ✔(T4) · o que sai da frente ✔(T8) · layout ✔(T8) · pendências (§10.1) ✔(T7,T8).
+- Próximas entregas (planos próprios): trava do bloqueio por escopo em pedido/cotação/OS/nota + aviso de retenção indevida a optante do Simples (Entrega 2); IQF/avaliação do recebimento e VSUP0130 (Entrega 3).

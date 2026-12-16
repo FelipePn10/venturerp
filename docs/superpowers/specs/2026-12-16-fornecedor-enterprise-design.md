@@ -82,6 +82,8 @@ O vínculo cliente↔fornecedor de mesmo CNPJ é feito por ligação, não por f
 
 ## 5. Entrega 1 — Cadastro completo (VSUP0500)
 
+> **Corte do dono (16/12/2026):** entra só o que algum fluxo usa ou a lei exige. O corte item a item está no plano `docs/superpowers/plans/2026-12-16-fornecedor-entrega1-cadastro.md` e prevalece sobre a lista abaixo (saíram CNAE/abertura, % de retenção, comprador, prazo, moeda/incoterm, pedido mínimo, e-mail do pedido, categoria do bloqueio, ligação com cliente, homologação por categoria, Visão 360 e a tela VSUP0510).
+
 ### Dados novos (migrações novas, nunca alterar as aplicadas)
 - **Identificação**: CNPJ/CPF **único por empresa** entre ativos (índice parcial; antes, relatório de duplicados e saneamento — ver riscos). CNAE principal, regime tributário (Simples, Presumido, Real, MEI), data de abertura, situação na Receita + data da consulta (reaproveitar consulta CNPJ que já existe para cliente).
 - **Financeiro** (nova aba): contas bancárias (banco, agência, conta, tipo, titular, CPF/CNPJ do titular, padrão) e chave PIX (tipo + chave); forma de pagamento padrão. O contas a pagar gerado pela nota passa a sugerir a conta/PIX padrão.
