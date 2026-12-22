@@ -172,7 +172,7 @@ func (h *Health) AddAbsence(ctx context.Context, employeeID int64, a *entity.Abs
 	return tx.Commit(ctx)
 }
 
-func (h *Health) DeleteAbsence(ctx context.Context, employeeID, id int64) error {
+func (h *Health) DeleteAbsence(ctx context.Context, employeeID, id int64, by uuid.UUID) error {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
 		return err
@@ -188,14 +188,24 @@ func (h *Health) DeleteAbsence(ctx context.Context, employeeID, id int64) error 
 	if err := mesDoPontoFechado(ctx, h.pool, empresa, employeeID, de, ate); err != nil {
 		return err
 	}
-	tag, err := h.pool.Exec(ctx, `DELETE FROM employee_absences WHERE enterprise_id = $1 AND employee_id = $2 AND id = $3`, empresa, employeeID, id)
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// A delegação pode ter aprovado algo (histórico imutável): fica cancelada.
+	if _, err := tx.Exec(ctx, `UPDATE aprovacao_delegacoes SET cancelada_at = NOW(), cancelada_by = $3
+		 WHERE enterprise_id = $1 AND absence_id = $2 AND cancelada_at IS NULL`, empresa, id, by); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM employee_absences WHERE enterprise_id = $1 AND employee_id = $2 AND id = $3`, empresa, employeeID, id)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return errorsuc.NewNotFoundError("ausência não encontrada")
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // AbsenceFile devolve o arquivo da ausência (nil = sem arquivo).

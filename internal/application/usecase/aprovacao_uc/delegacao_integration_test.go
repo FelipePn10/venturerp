@@ -167,6 +167,29 @@ func TestDelegacaoDeAprovacao(t *testing.T) {
 	if _, err := uc.Aprovar(daSub, s3.ID, aprovacao_uc.DecisaoDTO{}); err == nil {
 		t.Fatal("o substituto aprovou com a delegação cancelada")
 	}
+
+	// ── QA-101: titular desligado ou sem login não aprova por procuração ──
+	if _, err := uc.CriarDelegacao(ctx(a, titular, "USER"), aprovacao_uc.DelegacaoDTO{Substituto: substituto.String(), Inicio: dia(0), Fim: dia(5)}); err != nil {
+		t.Fatal(err)
+	}
+	var func_ int64
+	if err := pool.QueryRow(base, `INSERT INTO employees(code,name,created_by,enterprise_id,user_id,situation) VALUES($1,'TITULAR',$2,$3,$4,'INACTIVE') RETURNING id`,
+		testutil.UniqueCode(), testutil.Actor(t, pool), a.ID, titular).Scan(&func_); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(base, `DELETE FROM employees WHERE id = $1`, func_) })
+	if _, err := uc.Aprovar(daSub, s3.ID, aprovacao_uc.DecisaoDTO{}); err == nil {
+		t.Fatal("o substituto aprovou em nome de titular desligado")
+	}
+	testutil.Exec(t, pool, `UPDATE employees SET situation = 'ACTIVE' WHERE id = $1`, func_)
+	testutil.Exec(t, pool, `UPDATE users SET is_active = FALSE WHERE id = $1`, titular)
+	if _, err := uc.Aprovar(daSub, s3.ID, aprovacao_uc.DecisaoDTO{}); err == nil {
+		t.Fatal("o substituto aprovou em nome de titular com o login desativado")
+	}
+	testutil.Exec(t, pool, `UPDATE users SET is_active = TRUE WHERE id = $1`, titular)
+	if _, err := uc.Aprovar(daSub, s3.ID, aprovacao_uc.DecisaoDTO{}); err != nil {
+		t.Fatalf("titular ativo de novo: a delegação volta a valer: %v", err)
+	}
 	t.Log("✓ substituto aprova em nome do titular só no período, com segregação, e só na empresa")
 }
 

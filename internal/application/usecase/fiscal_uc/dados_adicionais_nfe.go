@@ -16,9 +16,23 @@ import (
 func completarDadosAdicionais(p *focusnfe.NFEPayload) {
 	txt := strings.TrimSpace(p.InformacoesAdicionais)
 	var refs []string
+	// O mesmo número em duas séries: o número sozinho no texto não diz qual é.
+	vezes := map[int64]int{}
+	for _, r := range p.NotasReferenciadas {
+		if numero, _, ok := numeroDaChave(r.ChaveNFe); ok {
+			vezes[numero]++
+		}
+	}
 	for _, r := range p.NotasReferenciadas {
 		numero, serie, ok := numeroDaChave(r.ChaveNFe)
-		if ok && !citaNumero(txt, numero) {
+		if !ok {
+			continue
+		}
+		citada := citaNumero(txt, numero)
+		if vezes[numero] > 1 {
+			citada = citaNumeroESerie(txt, numero, serie)
+		}
+		if !citada {
 			refs = append(refs, fmt.Sprintf("NF-e %d série %d", numero, serie))
 		}
 	}
@@ -65,9 +79,18 @@ func citaNumero(txt string, numero int64) bool {
 	return false
 }
 
-// citaPedido: o número do pedido aparece como palavra inteira, não dentro de outra.
+// citaPedido: o número do pedido aparece logo depois de um rótulo de pedido
+// ("PEDIDO", "PED", "OC", "ORDEM DE COMPRA", "PO"), como palavra inteira. O
+// número solto não conta: "ART. 402" ou "CAT 22/2007" é lei, não o pedido.
 func citaPedido(txt, po string) bool {
-	return regexp.MustCompile(`(?i)(^|[^0-9A-Z])` + regexp.QuoteMeta(po) + `([^0-9A-Z]|$)`).MatchString(txt)
+	return regexp.MustCompile(`(?i)(^|[^0-9A-Z])(PEDIDO(\s+DE\s+COMPRA)?|PED|O\.?C|ORDEM\s+DE\s+COMPRA|P\.?O)\b[\s.:#Nº°O-]{0,6}` +
+		regexp.QuoteMeta(po) + `([^0-9A-Z]|$)`).MatchString(txt)
+}
+
+// citaNumeroESerie: "NF 17242 SÉRIE 2", "NF-e 17242/2", "NF 17242 S 2".
+func citaNumeroESerie(txt string, numero, serie int64) bool {
+	return regexp.MustCompile(`(?i)\bNF(?:-?E)?\b\.?\s*(?:N[º°O.]?\s*)?0*` + strconv.FormatInt(numero, 10) +
+		`\s*(?:/|-|S[ÉE]RIE|S\.?)\s*0*` + strconv.FormatInt(serie, 10) + `\b`).MatchString(txt)
 }
 
 func juntarInfCpl(txt, mais string) string {

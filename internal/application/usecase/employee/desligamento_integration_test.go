@@ -87,7 +87,7 @@ func TestDesligamentoAssistidoEAlcadaDoGestor(t *testing.T) {
 		testutil.UniqueCode(), item, actor, a.ID, ana.id)
 
 	store := repo.NewHandover(pool)
-	uc := &employee.HandoverUseCase{Store: store, Employees: repo.NewRepository(pool), Auth: fakeAuth{user: actor}}
+	uc := &employee.HandoverUseCase{Store: store, Employees: repo.NewRepository(pool), Auth: fakeAuth{user: actor, admin: true}}
 	lista, err := uc.Pendencies(a.Ctx, ana.code)
 	if err != nil {
 		t.Fatal(err)

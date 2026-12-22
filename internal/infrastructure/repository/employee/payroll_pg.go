@@ -358,6 +358,15 @@ func (s *Safety) CancelPayroll(ctx context.Context, id int64, by uuid.UUID) erro
 	if status != entity.PayrollPosted {
 		return errorsuc.NewConflictError("a folha já está cancelada")
 	}
+	var noBanco int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM payment_remittance_items
+		 WHERE enterprise_id = $1 AND status IN ('ENVIADO', 'AGENDADO')
+		   AND conta_pagar_id IN (SELECT conta_pagar_id FROM payroll_lines WHERE enterprise_id = $1 AND run_id = $2)`, empresa, id).Scan(&noBanco); err != nil {
+		return err
+	}
+	if noBanco > 0 {
+		return errorsuc.NewConflictError(fmt.Sprintf("%d título(s) desta folha estão numa remessa enviada ao banco: cancele a remessa (e o agendamento no banco) antes", noBanco))
+	}
 	// Trava os títulos: a baixa que corre junto não pode terminar em título pago e cancelado.
 	var pagos int
 	if err := tx.QueryRow(ctx, `

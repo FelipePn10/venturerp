@@ -297,42 +297,59 @@ func (r *ShopFloor) VerifyPIN(ctx context.Context, employeeID int64, pin string)
 	if err != nil {
 		return err
 	}
-	var (
-		nome   string
-		hash   *string
-		travou *time.Time
-	)
-	err = r.db.QueryRow(ctx, `SELECT name, pin_hash, pin_locked_until FROM employees WHERE enterprise_id = $1 AND id = $2`, empresa, employeeID).
-		Scan(&nome, &hash, &travou)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errorsuc.NewValidationError("funcionário não encontrado nesta empresa")
+	b, ok := r.db.(beginner)
+	if !ok {
+		return fmt.Errorf("PIN: repositório sem transação")
 	}
+	// A linha fica travada da leitura até a contagem: tentativas simultâneas
+	// fazem fila e cada uma vê a trava e a contagem da anterior.
+	var recusa error
+	err = pgx.BeginFunc(ctx, b, func(tx pgx.Tx) error {
+		var (
+			nome   string
+			hash   *string
+			travou *time.Time
+		)
+		err := tx.QueryRow(ctx, `SELECT name, pin_hash, pin_locked_until FROM employees WHERE enterprise_id = $1 AND id = $2 FOR UPDATE`, empresa, employeeID).
+			Scan(&nome, &hash, &travou)
+		if errors.Is(err, pgx.ErrNoRows) {
+			recusa = errorsuc.NewValidationError("funcionário não encontrado nesta empresa")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if travou != nil && travou.After(time.Now()) {
+			recusa = errorsuc.NewValidationError(fmt.Sprintf("o crachá de %s está travado por PIN errado; tente de novo às %s", nome, travou.Local().Format("15:04")))
+			return nil
+		}
+		if hash == nil {
+			recusa = errorsuc.NewValidationError(fmt.Sprintf("%s ainda não tem PIN: cadastre no funcionário", nome))
+			return nil
+		}
+		if pin != "" && bcrypt.CompareHashAndPassword([]byte(*hash), []byte(pin)) == nil {
+			_, err = tx.Exec(ctx, `UPDATE employees SET pin_failed_attempts = 0, pin_locked_until = NULL WHERE id = $1 AND pin_failed_attempts > 0`, employeeID)
+			return err
+		}
+		// Erro conta; no limite trava e zera a contagem para a próxima janela.
+		var tentativas int
+		if err := tx.QueryRow(ctx, `UPDATE employees SET
+			    pin_locked_until = CASE WHEN pin_failed_attempts + 1 >= $2 THEN NOW() + make_interval(mins => $3) ELSE pin_locked_until END,
+			    pin_failed_attempts = CASE WHEN pin_failed_attempts + 1 >= $2 THEN 0 ELSE pin_failed_attempts + 1 END
+			  WHERE id = $1 RETURNING pin_failed_attempts`, employeeID, entity.MaxPINAttempts, int(entity.PINLockout.Minutes())).Scan(&tentativas); err != nil {
+			return err
+		}
+		if tentativas == 0 {
+			recusa = errorsuc.NewValidationError(fmt.Sprintf("PIN de %s errado %d vezes: crachá travado por %d minutos", nome, entity.MaxPINAttempts, int(entity.PINLockout.Minutes())))
+		} else {
+			recusa = errorsuc.NewValidationError(fmt.Sprintf("PIN de %s não confere", nome))
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if travou != nil && travou.After(time.Now()) {
-		return errorsuc.NewValidationError(fmt.Sprintf("o crachá de %s está travado por PIN errado; tente de novo às %s", nome, travou.Local().Format("15:04")))
-	}
-	if hash == nil {
-		return errorsuc.NewValidationError(fmt.Sprintf("%s ainda não tem PIN: cadastre no funcionário", nome))
-	}
-	if pin != "" && bcrypt.CompareHashAndPassword([]byte(*hash), []byte(pin)) == nil {
-		_, err = r.db.Exec(ctx, `UPDATE employees SET pin_failed_attempts = 0, pin_locked_until = NULL WHERE id = $1 AND pin_failed_attempts > 0`, employeeID)
-		return err
-	}
-	// Erro conta; no limite trava e zera a contagem para a próxima janela.
-	var tentativas int
-	err = r.db.QueryRow(ctx, `UPDATE employees SET
-		    pin_locked_until = CASE WHEN pin_failed_attempts + 1 >= $2 THEN NOW() + make_interval(mins => $3) END,
-		    pin_failed_attempts = CASE WHEN pin_failed_attempts + 1 >= $2 THEN 0 ELSE pin_failed_attempts + 1 END
-		  WHERE id = $1 RETURNING pin_failed_attempts`, employeeID, entity.MaxPINAttempts, int(entity.PINLockout.Minutes())).Scan(&tentativas)
-	if err != nil {
-		return err
-	}
-	if tentativas == 0 {
-		return errorsuc.NewValidationError(fmt.Sprintf("PIN de %s errado %d vezes: crachá travado por %d minutos", nome, entity.MaxPINAttempts, int(entity.PINLockout.Minutes())))
-	}
-	return errorsuc.NewValidationError(fmt.Sprintf("PIN de %s não confere", nome))
+	return recusa
 }
 
 func (r *ShopFloor) FindByBadge(ctx context.Context, badge string) (*entity.Employee, error) {
@@ -355,7 +372,7 @@ func (r *ShopFloor) Crew(ctx context.Context, employeeIDs []int64, orderOperatio
 	}
 	rows, err := r.db.Query(ctx, `
 		SELECT e.id, e.code, e.name,
-		       e.situation = 'ACTIVE' AND (e.termination_date IS NULL OR e.termination_date > $3::date),
+		       e.situation = 'ACTIVE' AND (e.termination_date IS NULL OR e.termination_date >= $3::date), -- o último dia ainda é trabalhado
 		       -- Custo carregado: custo-hora do salário mais os encargos da empresa (migração 539).
 		       round(e.hourly_cost * (1 + (SELECT pct FROM erp_encargos_folha($1)) / 100), 4),
 		       COALESCE((SELECT array_agg(DISTINCT q.name)

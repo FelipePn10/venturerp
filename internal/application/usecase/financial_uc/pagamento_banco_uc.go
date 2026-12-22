@@ -3,6 +3,7 @@ package financial_uc
 import (
 	"context"
 	"fmt"
+	"github.com/FelipePn10/panossoerp/internal/pkg/datetime"
 	"strconv"
 	"time"
 
@@ -82,12 +83,12 @@ type PagamentoBancoUseCase struct {
 	Now   func() time.Time
 }
 
-func (uc *PagamentoBancoUseCase) hoje() time.Time {
+func (uc *PagamentoBancoUseCase) hoje(ctx context.Context) time.Time {
 	t := time.Now()
 	if uc.Now != nil {
 		t = uc.Now()
 	}
-	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	return datetime.HojeNaEmpresa(ctx, uc.Store, t)
 }
 
 func (uc *PagamentoBancoUseCase) Titulos(ctx context.Context, conta int64, ate string) ([]pagamento.Titulo, error) {
@@ -154,7 +155,7 @@ func (uc *PagamentoBancoUseCase) Gerar(ctx context.Context, dto GerarRemessaDTO)
 	if err != nil {
 		return nil, errorsuc.NewValidationError("data de pagamento inválida: use AAAA-MM-DD")
 	}
-	if data.Before(uc.hoje()) {
+	if data.Before(uc.hoje(ctx)) {
 		return nil, errorsuc.NewValidationError("a data de pagamento não pode ser anterior a hoje: o banco recusa")
 	}
 	if len(dto.Convenio) > 20 || len(dto.AgenciaDV) > 1 {
@@ -230,6 +231,12 @@ func (uc *PagamentoBancoUseCase) Retorno(ctx context.Context, conteudo string) (
 			continue
 		}
 		rotulo = fmt.Sprintf("%s (%s)", it.Documento, it.Favorecido)
+		// Remessa cancelada aqui: agendamento ou recusa atrasados não voltam a
+		// valer (o título já está livre, talvez em outra remessa).
+		if it.StatusRemessa == "CANCELADA" && o.Situacao != pagamento.Pago {
+			out.Falhas = append(out.Falhas, rotulo+": a remessa foi cancelada aqui — se o banco ainda vai pagar, cancele o agendamento no banco")
+			continue
+		}
 		switch o.Situacao {
 		case pagamento.Pago:
 			if it.Status == "PAGO" {
@@ -242,7 +249,7 @@ func (uc *PagamentoBancoUseCase) Retorno(ctx context.Context, conteudo string) (
 			}
 			if it.StatusTitulo != "PAGO" {
 				err := uc.Baixa.Execute(ctx, it.ContaPagarID, request.BaixarContaPagarDTO{ContaBancariaID: it.ContaBancariaID, ValorPago: o.Valor,
-					DataPagamento: o.Data.Format("2006-01-02")})
+					DataPagamento: o.Data.Format("2006-01-02"), ValorTotalDoBanco: true})
 				if err != nil {
 					out.Falhas = append(out.Falhas, fmt.Sprintf("%s: %v", rotulo, err))
 					continue

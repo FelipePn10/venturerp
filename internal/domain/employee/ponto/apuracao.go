@@ -160,7 +160,12 @@ func Apurar(batidas []Batida, de, ate time.Time, r Regras) []Dia {
 				x.Ocorrencias = append(x.Ocorrencias, fmt.Sprintf("marcação ímpar (%d): inclua a que falta ou desconsidere a errada", len(j)))
 			}
 			if len(j) >= 4 && x.Trabalhada > 6*60 {
-				if iv := j[2].Momento.Sub(j[1].Momento); iv < time.Hour {
+				// Vale o maior intervalo: o café curto antes do almoço não é o intervalo do art. 71.
+				var iv time.Duration
+				for k := 2; k+1 < len(j); k += 2 {
+					iv = max(iv, j[k].Momento.Sub(j[k-1].Momento))
+				}
+				if iv < time.Hour {
 					x.Ocorrencias = append(x.Ocorrencias, fmt.Sprintf("intervalo de %d min, menor que 1 h (art. 71)", int(iv.Minutes())))
 				}
 			}
@@ -210,3 +215,14 @@ func Horas(m int) string {
 }
 
 func horas(m int) string { return fmt.Sprintf("%d:%02d", m/60, m%60) }
+
+// InicioDaJornada: a primeira batida da jornada a que em pertence, pela mesma
+// regra da apuração (a saída da madrugada é da jornada da véspera).
+func InicioDaJornada(bs []Batida, em time.Time) time.Time {
+	for _, j := range agrupar(append([]Batida(nil), bs...)) {
+		if !em.Before(j[0].Momento) && !em.After(j[len(j)-1].Momento) {
+			return j[0].Momento
+		}
+	}
+	return em
+}

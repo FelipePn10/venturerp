@@ -12,6 +12,8 @@ import (
 const (
 	chaveNF17242 = "41261111444777000161550020000172421000000015"
 	chaveNF17250 = "41261111444777000161550020000172501000000019"
+	// A mesma numeração na série 3 (o DV não é conferido aqui).
+	chaveNF17242Serie3 = "41261111444777000161550030000172421000000015"
 )
 
 func TestCompletarDadosAdicionais(t *testing.T) {
@@ -26,7 +28,14 @@ func TestCompletarDadosAdicionais(t *testing.T) {
 		{"número parecido não conta", "LOTE 172420", "", "LOTE 172420 - REF. NF-e 17242 série 2", []string{chaveNF17242}},
 		{"número solto não é citação", "CAT 22/2007 PEDIDO 17242", "", "CAT 22/2007 PEDIDO 17242 - REF. NF-e 17242 série 2", []string{chaveNF17242}},
 		{"NF com nº e ponto de milhar", "DEVOLUCAO REF. NF-e nº 17.242", "", "DEVOLUCAO REF. NF-e nº 17.242", []string{chaveNF17242}},
-		{"pedido curto dentro de outro número", "CAT 22/2007", "22", "CAT 22/2007", nil},
+		// QA-121: número de lei não é citação do pedido — só conta com rótulo de pedido.
+		{"pedido igual a número de lei", "CAT 22/2007", "22", "CAT 22/2007 - PEDIDO DE COMPRA: 22", nil},
+		{"artigo com o número do pedido", "ICMS DIFERIDO ART. 402 CAT 22/2007", "402", "ICMS DIFERIDO ART. 402 CAT 22/2007 - PEDIDO DE COMPRA: 402", nil},
+		{"pedido com rótulo e nº", "SEU PEDIDO Nº 402", "402", "SEU PEDIDO Nº 402", nil},
+		{"ordem de compra abreviada", "CONFORME OC 402", "402", "CONFORME OC 402", nil},
+		// Mesmo número em séries diferentes: sem a série no texto, as duas entram.
+		{"mesmo número, outra série", "RETORNO REF NF 17242", "", "RETORNO REF NF 17242 - REF. NF-e 17242 série 2, NF-e 17242 série 3", []string{chaveNF17242, chaveNF17242Serie3}},
+		{"série citada", "RETORNO REF NF 17242 SÉRIE 2", "", "RETORNO REF NF 17242 SÉRIE 2 - REF. NF-e 17242 série 3", []string{chaveNF17242, chaveNF17242Serie3}},
 		{"pedido curto não confunde", "ART 122", "22", "ART 122 - PEDIDO DE COMPRA: 22", nil},
 	}
 	for _, c := range casos {

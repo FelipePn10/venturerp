@@ -849,6 +849,52 @@ FOR UPDATE OF i`, ids, enterpriseID)
 		}
 	}
 
+	// Uma nota em aberto por remessa, conferido aqui dentro: as remessas ficam
+	// travadas até o COMMIT e a outra nota, se gravou antes, já aparece.
+	idsRemessa := make([]int64, 0, len(remessas))
+	vistas := map[int64]bool{}
+	for _, rid := range remessas {
+		if !vistas[rid] {
+			vistas[rid] = true
+			idsRemessa = append(idsRemessa, rid)
+		}
+	}
+	sort.Slice(idsRemessa, func(i, j int) bool { return idsRemessa[i] < idsRemessa[j] })
+	var nfFechada *int64
+	var situacao string
+	err = tx.QueryRow(ctx, `WITH t AS (SELECT id, nfe_number, status::text AS status FROM public.customer_material_remittances
+		 WHERE id = ANY($1) AND enterprise_id = $2 ORDER BY id FOR UPDATE)
+		SELECT nfe_number, status FROM t WHERE status IN ('CANCELADA', 'ENCERRADA') ORDER BY nfe_number LIMIT 1`,
+		idsRemessa, enterpriseID).Scan(&nfFechada, &situacao)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("travar as remessas da nota: %w", err)
+	}
+	if err == nil {
+		return nil, errorsuc.NewConflictError(fmt.Sprintf("a remessa da NF %d está %s", valorOuZero(nfFechada), strings.ToLower(situacao)))
+	}
+	var nfOcupada, numeroOutra *int64
+	var serieOutra *string
+	err = tx.QueryRow(ctx, `
+SELECT r.nfe_number, fe.numero_nf::bigint, fe.serie
+  FROM public.customer_material_remittances r
+  JOIN public.fiscal_exits fe ON fe.enterprise_id = r.enterprise_id AND fe.id <> $3
+       AND fe.is_active AND fe.status IN ('DRAFT', 'REJECTED', 'AGUARDANDO_AUTORIZACAO')
+       AND (fe.customer_material_remittance_id = r.id OR EXISTS (
+             SELECT 1 FROM public.customer_material_movements m
+               JOIN public.customer_material_items i ON i.id = m.remittance_item_id AND i.enterprise_id = m.enterprise_id
+              WHERE m.fiscal_exit_id = fe.id AND m.enterprise_id = fe.enterprise_id
+                AND i.remittance_id = r.id AND m.reversed_at IS NULL))
+ WHERE r.id = ANY($1) AND r.enterprise_id = $2
+ ORDER BY r.nfe_number LIMIT 1`, idsRemessa, enterpriseID, fiscalExitID).Scan(&nfOcupada, &numeroOutra, &serieOutra)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("conferir outra nota aberta nas remessas: %w", err)
+	}
+	if err == nil {
+		return nil, errorsuc.NewConflictError(fmt.Sprintf(
+			"a remessa da NF %d já está na nota %d/%s, ainda não autorizada: transmita ou descarte essa nota antes",
+			valorOuZero(nfOcupada), valorOuZero(numeroOutra), strings.TrimSpace(textoOuVazio(serieOutra))))
+	}
+
 	criados := make([]*entity.Movimento, 0, len(linhas))
 	consumido := map[int64]decimal.Decimal{}
 
@@ -1174,4 +1220,18 @@ ORDER BY m.id`, colunasMovimento), fiscalExitID, enterpriseID)
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+func valorOuZero(v *int64) int64 {
+	if v == nil {
+		return 0
+	}
+	return *v
+}
+
+func textoOuVazio(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
 }

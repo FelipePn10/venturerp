@@ -2,6 +2,7 @@ package employee
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -24,7 +25,7 @@ type HealthStore interface {
 	AbsencesBetween(ctx context.Context, from, to time.Time) ([]entity.Absence, error)
 	AddAbsence(ctx context.Context, employeeID int64, a *entity.Absence, by uuid.UUID, conferir func([]entity.AcquisitionPeriod) error) error
 	AcquisitionPeriods(ctx context.Context, employeeID int64, until time.Time) ([]entity.AcquisitionPeriod, error)
-	DeleteAbsence(ctx context.Context, employeeID, id int64) error
+	DeleteAbsence(ctx context.Context, employeeID, id int64, by uuid.UUID) error
 	AbsenceFile(ctx context.Context, employeeID, id int64) (*uuid.UUID, error)
 	Exams(ctx context.Context, employeeID int64, on time.Time) ([]entity.OccupationalExam, error)
 	ExamsDue(ctx context.Context, on time.Time) ([]entity.OccupationalExam, error)
@@ -259,6 +260,15 @@ func (uc *HealthUseCase) substitutoDasAprovacoes(ctx context.Context, e *entity.
 	if code == e.Code {
 		return errorsuc.NewValidationError("o substituto nas aprovações é outra pessoa")
 	}
+	// Mesma regra da delegação (VAPR0100): só o próprio titular ou o
+	// administrador entrega as aprovações de alguém a outra pessoa.
+	ator, err := uc.Auth.UserID(ctx)
+	if err != nil {
+		return errorsuc.ErrUnauthorized
+	}
+	if ator != *e.UserID && !ehAdmin(ctx, uc.Auth) {
+		return fmt.Errorf("%w: só o administrador delega as aprovações de outra pessoa", errorsuc.ErrUnauthorized)
+	}
 	s, err := uc.pessoa(ctx, code)
 	if err != nil {
 		return err
@@ -283,7 +293,11 @@ func (uc *HealthUseCase) DeleteAbsence(ctx context.Context, code, id int64) erro
 	if err != nil {
 		return err
 	}
-	return uc.Store.DeleteAbsence(ctx, e.ID, id)
+	actor, err := uc.Auth.UserID(ctx)
+	if err != nil {
+		return errorsuc.ErrUnauthorized
+	}
+	return uc.Store.DeleteAbsence(ctx, e.ID, id, actor)
 }
 
 func (uc *HealthUseCase) abrir(ctx context.Context, id *uuid.UUID, err error) (*arquivo.Arquivo, io.ReadSeekCloser, error) {

@@ -1108,16 +1108,16 @@ func custoRealDaOrdem(ctx context.Context, q leitorDeLinha, productionOrderID in
 		   JOIN public.production_orders o ON o.id = op.production_order_id AND o.enterprise_id = op.enterprise_id
 		   LEFT JOIN public.work_center_costs w ON w.work_center_id = op.work_center_id AND w.enterprise_id = op.enterprise_id
 		   LEFT JOIN LATERAL (`+maoDeObraPorPessoa+` AND l.order_operation_id = op.id AND l.source IN ('ETAPA', 'LEITURA')) p ON TRUE
-		  WHERE op.production_order_id = $1 AND op.work_center_id IS NOT NULL`, productionOrderID).
+		  WHERE op.production_order_id = $1 AND (op.work_center_id IS NOT NULL OR p.n > 0)`, productionOrderID).
 		Scan(&horasNasEtapas, &real.MachineCostReal, &real.LaborCostReal)
 	if err != nil {
 		return real, fmt.Errorf("computing actual conversion cost: %w", err)
 	}
 	if !horasNasEtapas.IsPositive() {
 		err = q.QueryRow(ctx,
-			`SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (a.end_time - a.start_time)) / 3600.0 * COALESCE(NULLIF(wcc.machine_cost_per_hour, 0), wcc.cost_per_hour, 0)), 0),
+			`SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (a.end_time - a.start_time + CASE WHEN a.end_time < a.start_time THEN INTERVAL '24 hours' ELSE INTERVAL '0' END)) / 3600.0 * COALESCE(NULLIF(wcc.machine_cost_per_hour, 0), wcc.cost_per_hour, 0)), 0),
 			        COALESCE(SUM(CASE WHEN p.n > 0 THEN p.custo
-			                          ELSE COALESCE(EXTRACT(EPOCH FROM (a.end_time - a.start_time)) / 3600.0, 0) * COALESCE(wcc.labor_cost_per_hour, 0) END), 0)
+			                          ELSE COALESCE(EXTRACT(EPOCH FROM (a.end_time - a.start_time + CASE WHEN a.end_time < a.start_time THEN INTERVAL '24 hours' ELSE INTERVAL '0' END)) / 3600.0, 0) * COALESCE(wcc.labor_cost_per_hour, 0) END), 0)
 			   FROM public.production_appointments a
 			   JOIN public.production_orders o ON o.id = a.production_order_id
 			   LEFT JOIN public.machines m ON m.id = a.machine_id

@@ -146,6 +146,7 @@ var pendencias = map[entity.HandoverKind]pendencia{
 			                 WHERE x.machine_service_id = r.machine_service_id AND x.employee_id = $6)`,
 			`UPDATE machine_service_responsibles SET employee_id = $6 WHERE enterprise_id = $1 AND employee_id = $3`,
 		},
+		somar: true,
 	},
 	entity.HandoverWarranty: {
 		lista: `SELECT 'Garantia ' || code::text || ' · ' || name FROM technical_assistance_warranty_responsibles
@@ -243,6 +244,23 @@ func (h *Handover) Transfer(ctx context.Context, de, para entity.HandoverPerson,
 		out[k] = movidas
 	}
 	return out, tx.Commit(ctx)
+}
+
+// ManagesIndirectly sobe a chefia do funcionário procurando managerID acima do
+// gestor direto.
+func (h *Handover) ManagesIndirectly(ctx context.Context, managerID, employeeID int64) (bool, error) {
+	empresaID, err := tenant.ID(ctx)
+	if err != nil {
+		return false, err
+	}
+	var abaixo bool
+	err = h.pool.QueryRow(ctx, `WITH RECURSIVE acima(id, nivel) AS (
+		    SELECT manager_employee_id, 1 FROM employees WHERE enterprise_id = $1 AND id = $3
+		    UNION ALL
+		    SELECT e.manager_employee_id, a.nivel + 1 FROM employees e JOIN acima a ON e.id = a.id
+		     WHERE e.enterprise_id = $1 AND a.nivel < 50)
+		SELECT EXISTS (SELECT 1 FROM acima WHERE id = $2 AND nivel >= 2)`, empresaID, managerID, employeeID).Scan(&abaixo)
+	return abaixo, err
 }
 
 // HasRoleToday diz se o funcionário tem o papel valendo hoje.

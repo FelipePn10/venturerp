@@ -398,3 +398,14 @@ SELECT h.changed_at, h.changed_by, COALESCE(u.email, ''), COALESCE(h.contract_ty
 	}
 	return out, rows.Err()
 }
+
+// LoginEhAdministrador: o login tem papel de administrador nesta empresa.
+func (r *Repository) LoginEhAdministrador(ctx context.Context, userID uuid.UUID) (bool, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return false, err
+	}
+	var adm bool
+	err = r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_enterprises WHERE user_id = $1 AND enterprise_id = $2 AND role = 'ADMIN')`, userID, empresa).Scan(&adm)
+	return adm, err
+}

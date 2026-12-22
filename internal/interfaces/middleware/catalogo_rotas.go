@@ -208,6 +208,11 @@ var rotasLivres = []struct {
 	// pelo módulo — o aprovador de crédito pode ter perfil só financeiro.
 	{http.MethodGet, regexp.MustCompile(`^/api/aprovacoes/solicitacoes(/[^/]+)?$`)},
 	{http.MethodPost, regexp.MustCompile(`^/api/aprovacoes/solicitacoes/[^/]+/(aprovar|reprovar)$`)},
+	// Delegação: o próprio aprovador passa as aprovações nas férias; o caso de
+	// uso só deixa o titular (ou o administrador) criar e cancelar.
+	{http.MethodGet, regexp.MustCompile(`^/api/aprovacoes/(delegacoes|usuarios)$`)},
+	{http.MethodPost, regexp.MustCompile(`^/api/aprovacoes/delegacoes$`)},
+	{http.MethodPost, regexp.MustCompile(`^/api/aprovacoes/delegacoes/[^/]+/cancelar$`)},
 	// Governança do item: cada área libera a sua visão — a permissão é a do
 	// módulo da área, conferida no caso de uso, não a da engenharia.
 	{http.MethodGet, regexp.MustCompile(`^/api/items/governanca/(pendentes|itens/[^/]+)$`)},
@@ -238,7 +243,7 @@ var acoesEspeciais = []struct {
 	// Aprovação e liberação
 	{http.MethodPost, regexp.MustCompile(`^/api/purchase-order/[^/]+/(approve|authorize)$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/purchase-order/suggestions/[^/]+/approve$`), acesso.Aprovar},
-	{http.MethodPost, regexp.MustCompile(`^/api/financial/contas-pagar/[^/]+/approve$`), acesso.Aprovar},
+	{http.MethodPost, regexp.MustCompile(`^/api/financial/contas-pagar/[^/]+/(approve|reject)$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/fiscal/entries/[^/]+/approve$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/sales-order/[^/]+/release$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/sales-quotation/[^/]+/release$`), acesso.Aprovar},

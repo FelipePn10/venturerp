@@ -288,7 +288,14 @@ func (r *PG) AcessoDoUsuario(ctx context.Context, userID uuid.UUID, enterpriseID
 	}
 	a.Permissoes.Unir(diretas)
 	a.Telas = telas
-	a.Restrito = len(a.Perfis) > 0 || len(diretas) > 0 || len(telas) > 0
+	// Vínculo com perfil inativo continua restringindo (sem permissão nenhuma):
+	// inativar o perfil não pode devolver o acesso irrestrito do papel.
+	var vinculado bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM acesso_usuario_perfis WHERE user_id = $1 AND enterprise_id = $2)`,
+		userID, enterpriseID).Scan(&vinculado); err != nil {
+		return dom.AcessoDoUsuario{}, err
+	}
+	a.Restrito = vinculado || len(a.Perfis) > 0 || len(diretas) > 0 || len(telas) > 0
 	return a, nil
 }
 

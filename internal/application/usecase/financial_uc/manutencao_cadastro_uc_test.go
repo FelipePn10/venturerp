@@ -333,3 +333,18 @@ func TestUpdatePlanoContas_AgrupadoraCorrigeTipo(t *testing.T) {
 		t.Fatalf("trocar o código de grupo com filhas deveria travar: %v", err)
 	}
 }
+
+// QA-117: parent_code ausente mantém o pai (chamada parcial); "" limpa.
+func TestUpdatePlanoContas_PaiAusenteMantem(t *testing.T) {
+	ctx := context.Background()
+	repo := novoRepoPlanos()
+	uc := &UpdatePlanoContasUseCase{Repo: repo, Auth: manutAuth{editar: true}}
+	out, err := uc.Execute(ctx, 3, request.UpdatePlanoContasDTO{Descricao: "Energia elétrica"})
+	if err != nil || out.ParentCode == nil || *out.ParentCode != "3.1" {
+		t.Fatalf("sem parent_code o pai fica: %+v / %v", out, err)
+	}
+	out, err = uc.Execute(ctx, 3, request.UpdatePlanoContasDTO{Descricao: "Energia", ParentCode: pv("")})
+	if err != nil || out.ParentCode != nil {
+		t.Fatalf("parent_code vazio tira o pai: %+v / %v", out, err)
+	}
+}

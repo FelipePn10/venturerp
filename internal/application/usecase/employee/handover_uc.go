@@ -18,6 +18,9 @@ type HandoverStore interface {
 	Pendencies(ctx context.Context, p entity.HandoverPerson) ([]entity.Pendency, error)
 	Transfer(ctx context.Context, de, para entity.HandoverPerson, kinds []entity.HandoverKind, by uuid.UUID) (map[entity.HandoverKind]int64, error)
 	HasRoleToday(ctx context.Context, employeeID int64, role string) (bool, error)
+	// ManagesIndirectly: o funcionário está abaixo de managerID na cadeia, a
+	// partir do 2º nível (subordinado do subordinado em diante).
+	ManagesIndirectly(ctx context.Context, managerID, employeeID int64) (bool, error)
 	Leavers(ctx context.Context) ([]entity.Leaver, error)
 }
 
@@ -150,9 +153,7 @@ func (uc *HandoverUseCase) Transfer(ctx context.Context, code int64, dto Handove
 		if err != nil {
 			return nil, err
 		}
-		for _, p := range atuais {
-			kinds = append(kinds, p.Kind)
-		}
+		kinds = transferiveis(atuais)
 	}
 	for _, k := range dto.Kinds {
 		kinds = append(kinds, entity.HandoverKind(strings.ToUpper(strings.TrimSpace(k))))
@@ -168,6 +169,20 @@ func (uc *HandoverUseCase) Transfer(ctx context.Context, code int64, dto Handove
 		}
 		if info.ReturnOnly {
 			return nil, errorsuc.NewValidationError(info.Label + ": não passa para outra pessoa")
+		}
+		// Alçada, aprovação pendente e chefia decidem quem aprova: mudar é
+		// governança, como a política de aprovação (só administrador).
+		if governanca[k] && !ehAdmin(ctx, uc.Auth) {
+			return nil, fmt.Errorf("%w: %s — só o administrador passa alçada, aprovações pendentes e subordinados", errorsuc.ErrUnauthorized, info.Label)
+		}
+		if k == entity.HandoverSubordinates {
+			abaixo, err := uc.Store.ManagesIndirectly(ctx, de.ID, para.ID)
+			if err != nil {
+				return nil, err
+			}
+			if abaixo {
+				return nil, errorsuc.NewValidationError(fmt.Sprintf("%s está abaixo de %s na chefia: receber os subordinados fecharia um ciclo de gestão", para.Name, de.Name))
+			}
 		}
 		if info.NeedsLogin && para.UserID == nil {
 			problemas = append(problemas, fmt.Sprintf("%s: %s não tem login", info.Label, para.Name))
@@ -194,4 +209,27 @@ func (uc *HandoverUseCase) Transfer(ctx context.Context, code int64, dto Handove
 		out.Moved[string(k)] = n
 	}
 	return out, nil
+}
+
+var governanca = map[entity.HandoverKind]bool{
+	entity.HandoverApprovalLevel:   true,
+	entity.HandoverPendingApproval: true,
+	entity.HandoverSubordinates:    true,
+}
+
+func ehAdmin(ctx context.Context, auth ports.AuthService) bool {
+	a, ok := auth.(interface{ IsAdmin(context.Context) bool })
+	return ok && a.IsAdmin(ctx)
+}
+
+// transferiveis: "todos" é tudo o que passa a outra pessoa — EPI e ferramenta
+// voltam na aba própria e não entram.
+func transferiveis(atuais []entity.Pendency) []entity.HandoverKind {
+	out := []entity.HandoverKind{}
+	for _, p := range atuais {
+		if info, ok := entity.HandoverInfo(p.Kind); ok && !info.ReturnOnly {
+			out = append(out, p.Kind)
+		}
+	}
+	return out
 }

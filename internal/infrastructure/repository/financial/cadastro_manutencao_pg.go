@@ -30,6 +30,11 @@ var usosPlanoContas = []referenciaUso{
 	{"fiscal_entry_installment_allocations", "plano_contas_id", "rateios de parcelas de notas de entrada"},
 	{"fiscal_freight_allocations", "plano_contas_id", "rateios de frete"},
 	{"cost_overhead_rules", "plano_contas_id", "regras de rateio de custos indiretos"},
+	{"financiamentos", "plano_contas_principal_id", "financiamentos (principal)"},
+	{"financiamentos", "plano_contas_juros_id", "financiamentos (juros)"},
+	{"cost_center_gestao", "conta_padrao_id", "conta padrão de centros de custo"},
+	{"payroll_runs", "salary_account_id", "folhas lançadas (salários)"},
+	{"payroll_runs", "charges_account_id", "folhas lançadas (encargos)"},
 }
 
 var usosCentroCusto = []referenciaUso{
@@ -115,11 +120,37 @@ func (r *FinancialRepositoryPG) UpdatePlanoContas(ctx context.Context, p *entity
 	if err != nil {
 		return nil, err
 	}
-	return scanPlano(r.pool.QueryRow(ctx,
-		`UPDATE plano_contas SET codigo = $3, descricao = $4, tipo = $5, natureza = $6, parent_code = $7, nivel = $8, is_active = $9,
-		        exige_centro_custo = $10
-		  WHERE id = $1 AND enterprise_id = $2 RETURNING `+planoCols,
-		p.ID, empresa, p.Codigo, p.Descricao, p.Tipo, p.Natureza, p.ParentCode, p.Nivel, p.IsActive, p.ExigeCentroCusto))
+	var salvo *entity.PlanoContas
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		// Uma alteração da árvore por vez na empresa: duas trocas de pai conferidas
+		// ao mesmo tempo (A sob B e B sob A) fechariam um ciclo.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('plano_contas:' || $1::bigint, 0))`, empresa); err != nil {
+			return err
+		}
+		if p.ParentCode != nil {
+			var ciclo bool
+			if err := tx.QueryRow(ctx, `
+				WITH RECURSIVE acima AS (
+					SELECT id, parent_code, 1 AS n FROM plano_contas WHERE enterprise_id = $1 AND codigo = $2
+					UNION ALL
+					SELECT c.id, c.parent_code, a.n + 1 FROM plano_contas c JOIN acima a ON c.enterprise_id = $1 AND c.codigo = a.parent_code
+					 WHERE a.n < 64)
+				SELECT EXISTS (SELECT 1 FROM acima WHERE id = $3)`, empresa, *p.ParentCode, p.ID).Scan(&ciclo); err != nil {
+				return err
+			}
+			if ciclo {
+				return errorsuc.NewValidationError(fmt.Sprintf("a conta-pai %s fica abaixo de %s: a árvore viraria um ciclo", *p.ParentCode, p.Codigo))
+			}
+		}
+		var err error
+		salvo, err = scanPlano(tx.QueryRow(ctx,
+			`UPDATE plano_contas SET codigo = $3, descricao = $4, tipo = $5, natureza = $6, parent_code = $7, nivel = $8, is_active = $9,
+			        exige_centro_custo = $10
+			  WHERE id = $1 AND enterprise_id = $2 RETURNING `+planoCols,
+			p.ID, empresa, p.Codigo, p.Descricao, p.Tipo, p.Natureza, p.ParentCode, p.Nivel, p.IsActive, p.ExigeCentroCusto))
+		return err
+	})
+	return salvo, err
 }
 
 func (r *FinancialRepositoryPG) DeletePlanoContas(ctx context.Context, id int64) error {
