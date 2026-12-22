@@ -282,6 +282,30 @@ func TestPagamentoPeloBanco(t *testing.T) {
 	if err := uc.Cancelar(a.Ctx, rem3.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Revisão do PR #337: a remessa gerada junto trava o título e grava o item
+	// sem commit; o cancelamento da folha espera a trava e confere de novo.
+	gerando, err := pool.Begin(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gerando.Exec(bg, `SELECT id FROM contas_pagar WHERE id = $1 FOR UPDATE`, beto); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gerando.Exec(bg, `UPDATE payment_remittance_items SET status = 'ENVIADO' WHERE remittance_id = $1`, rem3.ID); err != nil {
+		t.Fatal(err)
+	}
+	cancelou := make(chan error, 1)
+	go func() { cancelou <- employeepg.NewSafety(pool).CancelPayroll(a.Ctx, run, ator) }()
+	time.Sleep(500 * time.Millisecond) // o cancelamento chega à trava do título
+	if err := gerando.Commit(bg); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-cancelou; err == nil || !strings.Contains(err.Error(), "remessa") {
+		t.Fatalf("cancelou a folha com a remessa gravada durante o cancelamento: %v", err)
+	}
+	if _, err := pool.Exec(bg, `UPDATE payment_remittance_items SET status = 'CANCELADO' WHERE remittance_id = $1`, rem3.ID); err != nil {
+		t.Fatal(err)
+	}
 	t.Log("✓ rejeitado volta para pagar (remessa nº 2); cancelar libera os títulos; B não cancela")
 
 	// ── Configuração CNAB da conta (migração 547) ───────────────────────────
