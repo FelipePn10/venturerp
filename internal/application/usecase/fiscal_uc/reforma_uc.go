@@ -117,7 +117,7 @@ func classificacaoResponse(c reforma.ClassificacaoOficial, hoje time.Time) Class
 		f := c.VigenciaFim.Format("2006-01-02")
 		r.VigenciaFim = &f
 	}
-	r.SuportadoEmissao = reforma.CSTSuportadoNaEmissao(c.CST)
+	r.SuportadoEmissao = c.SuportadaNaEmissao()
 	r.VigenteHoje = !hoje.Before(c.VigenciaInicio) && (c.VigenciaFim == nil || !hoje.After(c.VigenciaFim.Add(24*time.Hour)))
 	return r
 }
@@ -140,10 +140,8 @@ func (uc *ReformaTributariaUseCase) classificacaoParaNFe(ctx context.Context, co
 	if !c.AceitaNFe {
 		return "", errorsuc.NewValidationError(fmt.Sprintf("o cClassTrib %s (%s) não é admitido na NF-e", codigo, c.Descricao))
 	}
-	if !reforma.CSTSuportadoNaEmissao(c.CST) {
-		return "", errorsuc.NewValidationError(fmt.Sprintf(
-			"o cClassTrib %s é do CST %s (%s), que exige grupos do IBS/CBS que a emissão ainda não preenche: use um de CST 000, 010, 011, 200, 400, 410 ou 550",
-			codigo, c.CST, c.CSTDescricao))
+	if !c.SuportadaNaEmissao() {
+		return "", errorsuc.NewValidationError(c.MotivoNaoSuportada())
 	}
 	return codigo, nil
 }
@@ -305,6 +303,16 @@ type ModoReformaResponse struct {
 	Cobranca  string  `json:"cobranca"`
 	Motivo    *string `json:"motivo,omitempty"`
 	UpdatedAt *string `json:"updated_at,omitempty"`
+	// Simples: alíquotas efetivas do DAS (%), cAtivSN e opção pelo regime
+	// regular do IBS/CBS (NT 2026.005). Só se aplica ao Simples Nacional.
+	Simples SimplesReformaResponse `json:"simples"`
+}
+
+type SimplesReformaResponse struct {
+	AliqIBS       *float64 `json:"aliq_ibs"`
+	AliqCBS       *float64 `json:"aliq_cbs"`
+	Atividade     string   `json:"atividade"`
+	RegimeRegular bool     `json:"regime_regular"`
 }
 
 type SalvarModoReformaDTO struct {
@@ -312,6 +320,34 @@ type SalvarModoReformaDTO struct {
 	// Cobranca: POR_FORA ou EMBUTIDO; vazio mantém a atual.
 	Cobranca string  `json:"cobranca,omitempty"`
 	Motivo   *string `json:"motivo,omitempty"`
+	// Simples: nil mantém o atual.
+	Simples *SimplesReformaDTO `json:"simples,omitempty"`
+}
+
+type SimplesReformaDTO struct {
+	AliqIBS       *decimal.Decimal `json:"aliq_ibs"`
+	AliqCBS       *decimal.Decimal `json:"aliq_cbs"`
+	Atividade     string           `json:"atividade"`
+	RegimeRegular bool             `json:"regime_regular"`
+}
+
+// simplesDoDTO confere e converte os parâmetros do Simples.
+func simplesDoDTO(dto SimplesReformaDTO) (reforma.ParametrosSimples, error) {
+	cem := decimal.NewFromInt(100)
+	for _, a := range []*decimal.Decimal{dto.AliqIBS, dto.AliqCBS} {
+		if a != nil && (a.IsNegative() || a.GreaterThanOrEqual(cem)) {
+			return reforma.ParametrosSimples{}, errorsuc.NewValidationError("alíquota efetiva do Simples inválida: informe o percentual do DAS, de 0 a 99,9999")
+		}
+	}
+	atividade := strings.TrimSpace(dto.Atividade)
+	switch atividade {
+	case "":
+		atividade = reforma.AtividadePadrao
+	case "01", "02", "03", "04":
+	default:
+		return reforma.ParametrosSimples{}, errorsuc.NewValidationError("atividade do Simples inválida: use 01, 02, 03 ou 04 (a 90 é aplicada sozinha nas linhas não tributadas)")
+	}
+	return reforma.ParametrosSimples{AliqIBS: dto.AliqIBS, AliqCBS: dto.AliqCBS, Atividade: atividade, RegimeRegular: dto.RegimeRegular}, nil
 }
 
 func (uc *ReformaTributariaUseCase) Modo(ctx context.Context) (*ModoReformaResponse, error) {
@@ -326,7 +362,19 @@ func (uc *ReformaTributariaUseCase) Modo(ctx context.Context) (*ModoReformaRespo
 	if cob == "" {
 		cob = reforma.CobrancaPorFora
 	}
-	r := &ModoReformaResponse{Modo: string(p.Modo), Cobranca: string(cob), Motivo: p.Motivo}
+	r := &ModoReformaResponse{Modo: string(p.Modo), Cobranca: string(cob), Motivo: p.Motivo,
+		Simples: SimplesReformaResponse{Atividade: p.Simples.Atividade, RegimeRegular: p.Simples.RegimeRegular}}
+	if r.Simples.Atividade == "" {
+		r.Simples.Atividade = reforma.AtividadePadrao
+	}
+	if a := p.Simples.AliqIBS; a != nil {
+		v := a.InexactFloat64()
+		r.Simples.AliqIBS = &v
+	}
+	if a := p.Simples.AliqCBS; a != nil {
+		v := a.InexactFloat64()
+		r.Simples.AliqCBS = &v
+	}
 	if p.UpdatedAt != nil {
 		em := p.UpdatedAt.Format(time.RFC3339)
 		r.UpdatedAt = &em
@@ -350,7 +398,7 @@ func (uc *ReformaTributariaUseCase) SalvarModo(ctx context.Context, dto SalvarMo
 		motivo = &m
 	}
 	if modo == reforma.ModoSomenteAtual && motivo == nil {
-		return errorsuc.NewValidationError("informe o motivo para emitir só com o modelo atual (ex.: rejeição da SEFAZ no grupo IBS/CBS)")
+		return errorsuc.NewValidationError("informe o motivo para emitir só com o modelo atual (ex.: rejeição da SEFAZ no grupo IBS/CBS); vale só para notas emitidas até 28/02/2027")
 	}
 	atual, err := uc.Repo.Parametros(ctx)
 	if err != nil {
@@ -370,5 +418,30 @@ func (uc *ReformaTributariaUseCase) SalvarModo(ctx context.Context, dto SalvarMo
 	if err != nil {
 		return err
 	}
-	return uc.Repo.SalvarParametros(ctx, reforma.Parametros{Modo: modo, Cobranca: cobranca, Motivo: motivo}, actor)
+	simples := atual.Simples
+	if dto.Simples != nil {
+		if simples, err = simplesDoDTO(*dto.Simples); err != nil {
+			return err
+		}
+	}
+	return uc.Repo.SalvarParametros(ctx, reforma.Parametros{Modo: modo, Cobranca: cobranca, Motivo: motivo, Simples: simples}, actor)
+}
+
+// Prontidao lista o que falta na empresa para emitir em 2027, com a tela que
+// resolve cada item. Os CFOPs avaliados são os das notas autorizadas nos
+// últimos 12 meses.
+func (uc *ReformaTributariaUseCase) Prontidao(ctx context.Context) ([]reforma.Pendencia, error) {
+	if !uc.Auth.CanListFiscalExits(ctx) {
+		return nil, errorsuc.ErrUnauthorized
+	}
+	hoje := time.Now()
+	fatos, err := uc.Repo.FatosDaProntidao(ctx, hoje.AddDate(-1, 0, 0))
+	if err != nil {
+		return nil, err
+	}
+	ps := reforma.AvaliarProntidao(fatos, hoje)
+	if ps == nil {
+		ps = []reforma.Pendencia{}
+	}
+	return ps, nil
 }

@@ -245,6 +245,26 @@ func TestDevolucaoDeVenda(t *testing.T) {
 		t.Fatalf("tudo devolvido: %s", p.Linhas[0].Disponivel)
 	}
 
+	// Linha com nota de crédito (desconto depois da venda): a devolução recusa
+	// dizendo o ITEM — não o id interno da linha — e um caminho que existe.
+	var lChapa int64
+	if err := pool.QueryRow(bg, `INSERT INTO fiscal_exit_items(fiscal_exit_id,sequence,item_code,cfop,quantity,unit_price,total_price,description,cst_icms,origem_mercadoria,ncm)
+		VALUES($1,3,$2,'5101',5,10,50,'CHAPA LISA','00','0','72085200') RETURNING id`, nota, peca).Scan(&lChapa); err != nil {
+		t.Fatal(err)
+	}
+	var notaCredito int64
+	if err := pool.QueryRow(bg, `INSERT INTO fiscal_exits(numero_nf,data_emissao,cfop,natureza_operacao,created_by,enterprise_id,customer_code,status,finalidade,tipo_documento,valor_produtos,valor_total,nota_ajustada_id,tipo_nota_ajuste)
+		VALUES($1,$2::date,'1949','Nota de crédito',$3,$4,$5,'AUTHORIZED',5,0,5,5,$6,'04') RETURNING id`, 6000+u%1000, time.Now(), actor, a.ID, cliente, nota).Scan(&notaCredito); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Exec(t, pool, `INSERT INTO fiscal_exit_items(fiscal_exit_id,sequence,item_code,cfop,quantity,unit_price,total_price,description,cst_icms,origem_mercadoria,ncm,fiscal_exit_item_origem_id)
+		VALUES($1,1,$2,'1949',5,1,5,'CHAPA LISA','00','0','72085200',$3)`, notaCredito, peca, lChapa)
+	_, err = uc.Criar(a.Ctx, devolucao_venda_uc.CriarDTO{FiscalExitID: nota, Modo: "NF_CLIENTE", Motivo: "DEFEITO", WarehouseID: almox, NFClienteChave: &chaveCliente,
+		Itens: []dom.Pedido{{FiscalExitItemID: lChapa, Quantidade: d("1")}}})
+	if err == nil || !strings.Contains(err.Error(), `"CHAPA LISA"`) || strings.Contains(err.Error(), fmt.Sprint(lChapa)) || !strings.Contains(err.Error(), "NF-e de entrada") {
+		t.Fatalf("devolução de linha com nota de crédito: %v", err)
+	}
+
 	// Isolamento.
 	if _, err := uc.Obter(b.Ctx, dv.ID); err == nil {
 		t.Fatal("a outra empresa não lê a devolução")

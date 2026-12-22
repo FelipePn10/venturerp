@@ -549,7 +549,7 @@ func (s *EntradaServico) pendenciasTributarias(ctx context.Context, e *entity.Fi
 	// da empresa na tabela de ICMS (ou a da configuração).
 	ufEmpresa := strings.ToUpper(strings.TrimSpace(cfg.UFEmpresa))
 	aliqInterna := cfg.IcmsInternoAliquota
-	internas, err := s.Fiscal.ListICMSInternal(ctx)
+	internas, err := s.Fiscal.ListICMSInternal(ctx, e.DataEmissao)
 	if err != nil {
 		return nil, err
 	}

@@ -212,14 +212,20 @@ func (uc *UseCase) Faturar(ctx context.Context, pedido PedidoDeFaturamento, usua
 	}
 	retomada := criada != nil
 
+	// A data da nota decide os tributos: a retomada vale pela data do rascunho.
+	emissao := uc.agora()
+	if pedido.DataEmissao != nil {
+		emissao = *pedido.DataEmissao
+	}
+	if retomada {
+		emissao = criada.DataEmissao
+	}
+	nota.semPISCOFINSEm(emissao)
+
 	if !retomada {
 		serie := strings.TrimSpace(pedido.Serie)
 		if serie == "" {
 			serie = "1"
-		}
-		emissao := uc.agora()
-		if pedido.DataEmissao != nil {
-			emissao = *pedido.DataEmissao
 		}
 		criada, err = uc.criarRascunhoNumerado(ctx, pedido, remessa, nota, destinatario, serie, emissao, autor)
 		if err != nil {

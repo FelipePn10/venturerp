@@ -150,7 +150,7 @@ func conferirNotaManual(dto request.CreateFiscalEntryDTO, emissao, entrada time.
 		if preco.IsNegative() || total.IsNegative() {
 			return erro("linha %d: o valor não pode ser negativo", n)
 		}
-		if it.ValorICMS.IsNegative() || it.ValorIPI.IsNegative() || it.ValorPIS.IsNegative() || it.ValorCOFINS.IsNegative() {
+		if it.ValorICMS.IsNegative() || it.ValorIPI.IsNegative() || it.ValorPIS.IsNegative() || it.ValorCOFINS.IsNegative() || it.ValorIBS.IsNegative() || it.ValorCBS.IsNegative() {
 			return erro("linha %d: os impostos não podem ser negativos", n)
 		}
 		if it.BaseICMS.IsNegative() || it.BaseIPI.IsNegative() {

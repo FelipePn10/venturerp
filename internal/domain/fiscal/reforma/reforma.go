@@ -116,6 +116,8 @@ const (
 	OrigemCFOP          = "CFOP"
 	OrigemClassificacao = "CLASSIFICACAO_FISCAL"
 	OrigemPadrao        = "PADRAO"
+	// OrigemEspelho: devolução — o cClassTrib da linha da nota devolvida (NT 2026.005, 2.4).
+	OrigemEspelho = "ESPELHO"
 )
 
 // EscolherClassTrib aplica a precedência: o que foi dito na linha da nota vale
@@ -150,6 +152,8 @@ type Grupo struct {
 	IBS                decimal.Decimal
 	ComReducao         bool
 	FonteAliquotas     string
+	// Gov: gTribCompraGov (venda a ente governamental), nil fora dela.
+	Gov *TributosCompraGov
 }
 
 // ComposicaoBase são os valores do item que formam a base do IBS/CBS.

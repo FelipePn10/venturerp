@@ -377,6 +377,11 @@ type xmlDet struct {
 					VCBS string `xml:"vCBS"`
 				} `xml:"gCBS"`
 			} `xml:"gIBSCBS"`
+			// gTribSN: fornecedor do Simples sem regime regular (NT 2026.005).
+			SN struct {
+				VIBSSN string `xml:"gIBSSN>vIBSSN"`
+				VCBSSN string `xml:"gCBSSN>vCBSSN"`
+			} `xml:"gTribSN"`
 		} `xml:"IBSCBS"`
 		IS struct {
 			VIS string `xml:"vIS"`
@@ -561,6 +566,15 @@ func LerNFe(conteudo []byte) (*NFeLida, error) {
 		}
 		it.AliqCBS = dec(ibs.G.GCBS.PCBS)
 		it.ValorCBS = dec(ibs.G.GCBS.VCBS)
+		if strings.TrimSpace(ibs.G.VBC) == "" {
+			// Simples: o crédito do adquirente é o IBS/CBS recolhido no DAS.
+			if v := dec(ibs.SN.VIBSSN); v.IsPositive() {
+				it.ValorIBS = v
+			}
+			if v := dec(ibs.SN.VCBSSN); v.IsPositive() {
+				it.ValorCBS = v
+			}
+		}
 		it.ValorIS = dec(det.Imposto.IS.VIS)
 		n.Itens = append(n.Itens, it)
 	}

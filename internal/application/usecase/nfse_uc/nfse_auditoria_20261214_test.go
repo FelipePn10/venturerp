@@ -67,7 +67,8 @@ func (reformaSomenteAtual) Parametros(context.Context) (reforma.Parametros, erro
 	return reforma.Parametros{Modo: reforma.ModoSomenteAtual}, nil
 }
 
-// QA-071: com a reforma desligada a DPS não leva o grupo IBS/CBS.
+// QA-071: com a reforma desligada a DPS não leva o grupo IBS/CBS — só até 2026:
+// em 2027 a válvula não vale mais (reforma.Modo.DesligaGrupoEm).
 func TestSomenteAtualTiraOGrupoIBSCBSDaDPS(t *testing.T) {
 	var corpo map[string]any
 	uc, repo := novaTransmissao(t, nfseentity.NFSeStatusRascunho, nil, func(w http.ResponseWriter, r *http.Request) {
@@ -79,7 +80,7 @@ func TestSomenteAtualTiraOGrupoIBSCBSDaDPS(t *testing.T) {
 	})
 	uc.Config = cfgPadrao{padrao: "NACIONAL", regime: "3"}
 	uc.Reforma = reformaSomenteAtual{}
-	repo.created.DataEmissao = time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC)
+	repo.created.DataEmissao = time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	repo.created.CodigoMunicipio = "4106902"
 	if _, err := uc.Execute(context.Background(), 7); err != nil {
 		t.Fatal(err)

@@ -81,9 +81,12 @@ func (r *repositoryEnterpriseSQLC) criarCompleta(ctx context.Context, e *entity.
 			}
 			return v
 		}
+		// Diferimento zerado: o padrão da coluna (38,46%, do PR) não pode valer sem ninguém escolher.
 		if _, err := tx.Exec(ctx, `INSERT INTO fiscal_configs (enterprise_id, cnpj_empresa, razao_social, trade_name, ie_empresa, regime_tributario, uf_empresa,
-				municipio, codigo_municipio, cep, logradouro, numero, bairro, telefone, updated_by, complemento, email, inscricao_municipal)
-			VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,$13,NULLIF($14,''),$15,NULLIF($16,''),NULLIF($17,''),NULLIF($18::text,''))`,
+				municipio, codigo_municipio, cep, logradouro, numero, bairro, telefone, updated_by, complemento, email, inscricao_municipal,
+				icms_diferimento_percentual)
+			VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,$13,NULLIF($14,''),$15,NULLIF($16,''),NULLIF($17,''),NULLIF($18::text,''),
+				0)`,
 			criada.ID, f.CNPJ, f.RazaoSocial, f.NomeFantasia, f.IE, f.RegimeTributario, f.UF,
 			padrao(f.Municipio, "A preencher"), padrao(f.CodigoMunicipio, "0000000"), padrao(f.CEP, "00000000"),
 			padrao(f.Logradouro, "A preencher"), padrao(f.Numero, "S/N"), padrao(f.Bairro, "A preencher"), f.Telefone, e.CreatedBy,
@@ -177,9 +180,12 @@ func (r *repositoryEnterpriseSQLC) AtualizarIdentificacao(ctx context.Context, d
 	if _, err := tx.Exec(ctx, `UPDATE enterprise SET name = $2 WHERE id = $1`, empresa, nome); err != nil {
 		return fmt.Errorf("gravando o nome da empresa: %w", err)
 	}
+	// Diferimento zerado só na criação; o ON CONFLICT não mexe no que a empresa escolheu.
 	if _, err := tx.Exec(ctx, `INSERT INTO fiscal_configs (enterprise_id, cnpj_empresa, razao_social, trade_name, ie_empresa, regime_tributario, uf_empresa,
-			municipio, codigo_municipio, cep, logradouro, numero, complemento, bairro, telefone, email, updated_by, updated_at, inscricao_municipal)
-		VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,NULLIF($13,''),$14,NULLIF($15,''),NULLIF($16,''),$17,NOW(),NULLIF($18::text,''))
+			municipio, codigo_municipio, cep, logradouro, numero, complemento, bairro, telefone, email, updated_by, updated_at, inscricao_municipal,
+			icms_diferimento_percentual)
+		VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,NULLIF($13,''),$14,NULLIF($15,''),NULLIF($16,''),$17,NOW(),NULLIF($18::text,''),
+			0)
 		ON CONFLICT (enterprise_id) DO UPDATE SET
 			cnpj_empresa = EXCLUDED.cnpj_empresa, razao_social = EXCLUDED.razao_social, trade_name = EXCLUDED.trade_name,
 			ie_empresa = EXCLUDED.ie_empresa, regime_tributario = EXCLUDED.regime_tributario, uf_empresa = EXCLUDED.uf_empresa,

@@ -24,9 +24,9 @@ import (
 //
 //   - a NF-e de dezembro/2026 traz IBS/CBS destacados, mas é ano de teste: nada
 //     vai para "a recolher";
-//   - a de janeiro/2027 lança D IBS/CBS sobre vendas × C a recolher, sem mudar
+//   - a de março/2027 lança D IBS/CBS sobre vendas × C a recolher, sem mudar
 //     Clientes nem a receita bruta;
-//   - a apuração de 01/2027 soma o débito da saída e o crédito da entrada que
+//   - a apuração de 03/2027 soma o débito da saída e o crédito da entrada que
 //     gera crédito, e ignora o item de entrada sem direito a crédito.
 func TestIntegration_ReformaContabilizacaoEApuracao(t *testing.T) {
 	pool := testutil.Pool(t)
@@ -119,10 +119,10 @@ func TestIntegration_ReformaContabilizacaoEApuracao(t *testing.T) {
 		t.Fatalf("2026 não recolhe IBS/CBS: IBS %s CBS %s receita %s", m[cIBSr], m[cCBSr], m[cReceita])
 	}
 
-	// Janeiro/2027: IBS 0,1% (UF + Mun) e CBS 8,8% sobre 1.000, cobrados por
+	// março/2027: IBS 0,1% (UF + Mun) e CBS 8,8% sobre 1.000, cobrados por
 	// fora do vNF (vNFTot = 1.089): o cliente deve 1.089, a receita é 1.000 e
 	// o IBS/CBS vai de Clientes para "a recolher", como o IPI.
-	jan := saida(9102, time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC), "1.00", "88.00")
+	jan := saida(9102, time.Date(2027, 3, 15, 0, 0, 0, 0, time.UTC), "1.00", "88.00")
 	if avisos := contabilizarSaida(ctx, pg, jan, nil, true); len(avisos) > 0 {
 		t.Fatalf("contabilização de 2027: %v", avisos)
 	}
@@ -141,30 +141,61 @@ func TestIntegration_ReformaContabilizacaoEApuracao(t *testing.T) {
 		t.Fatalf("balancete não fecha: %s", total)
 	}
 
-	// Entrada de janeiro/2027: um item com crédito (IBS 0,50, CBS 44) e outro
+	// Nota de crédito de 100 sobre a venda de janeiro (IBS 0,10, CBS 8,80): sai
+	// da receita e do "a recolher" contra Clientes; cancelada, o lote é estornado.
+	var nc int64
+	if err := pool.QueryRow(bg, `INSERT INTO fiscal_exits(numero_nf,serie,data_emissao,cfop,natureza_operacao,valor_produtos,valor_total,status,is_active,created_by,
+		valor_ibs,valor_cbs,enterprise_id,finalidade,tipo_nota_ajuste,nota_ajustada_id,tipo_documento)
+		VALUES(9103,'1','2027-04-01','1949','Nota de crédito',100,100,'AUTHORIZED',TRUE,$1,0.10,8.80,$2,5,'04',$3,0) RETURNING id`, actor, empresa, jan.ID).Scan(&nc); err != nil {
+		t.Fatal(err)
+	}
+	tipo0, ajustada, codigo := 0, jan.ID, "04"
+	credito := &entity.FiscalExit{ID: nc, NumeroNF: 9103, Serie: "1", DataEmissao: time.Date(2027, 4, 1, 0, 0, 0, 0, time.UTC), ValorProdutos: decimal.NewFromInt(100),
+		Finalidade: 5, TipoDocumento: &tipo0, NotaAjustadaID: &ajustada, TipoNotaAjuste: &codigo}
+	if avisos := contabilizarAjuste(ctx, pg, credito); len(avisos) > 0 {
+		t.Fatalf("contabilização da nota de crédito: %v", avisos)
+	}
+	m = saldo()
+	for c, v := range map[int64]string{cClientes: "1980.1", cReceita: "-1900", cIBSr: "-0.9", cCBSr: "-79.2"} {
+		if !m[c].Equal(decimal.RequireFromString(v)) {
+			t.Fatalf("depois da nota de crédito: conta %d = %s, esperado %s", c, m[c], v)
+		}
+	}
+	if avisos := desfazerSaida(ctx, pg, credito, actor); len(avisos) > 0 {
+		t.Fatalf("estorno da nota de crédito: %v", avisos)
+	}
+	m = saldo()
+	for c, v := range casos {
+		if !m[c].Equal(decimal.RequireFromString(v)) {
+			t.Fatalf("depois do cancelamento da nota de crédito: conta %d = %s, esperado %s", c, m[c], v)
+		}
+	}
+	testutil.Exec(t, pool, `UPDATE fiscal_exits SET status='CANCELLED' WHERE id=$1`, nc)
+
+	// Entrada de março/2027: um item com crédito (IBS 0,50, CBS 44) e outro
 	// sem direito a crédito (uso e consumo).
 	var entrada int64
 	if err := pool.QueryRow(bg, `INSERT INTO fiscal_entries(numero_nf,data_emissao,data_entrada,cnpj_emitente,razao_social_emitente,status,is_active,created_by,enterprise_id)
-		VALUES(7101,'2027-01-10','2027-01-12',$1,'FORNECEDOR','APPROVED',TRUE,$2,$3) RETURNING id`, fmt.Sprintf("%014d", u%100_000_000_000_000), actor, empresa).Scan(&entrada); err != nil {
+		VALUES(7101,'2027-03-10','2027-03-12',$1,'FORNECEDOR','APPROVED',TRUE,$2,$3) RETURNING id`, fmt.Sprintf("%014d", u%100_000_000_000_000), actor, empresa).Scan(&entrada); err != nil {
 		t.Fatal(err)
 	}
 	testutil.Exec(t, pool, `INSERT INTO fiscal_entry_items(fiscal_entry_id,quantity,unit_price,total_price,cfop,valor_ibs,valor_cbs,gera_credito_ibscbs)
 		VALUES($1,1,500,500,'1101',0.50,44,TRUE),($1,1,100,100,'1556',0.10,8.80,FALSE)`, entrada)
 
 	fin := financialpg.NewFinancialRepositoryPG(pool)
-	deb, err := fin.GetFiscalDebits(ctx, "01/2027")
+	deb, err := fin.GetFiscalDebits(ctx, "03/2027")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred, err := fin.GetFiscalCredits(ctx, "01/2027")
+	cred, err := fin.GetFiscalCredits(ctx, "03/2027")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !deb["IBS"].Equal(decimal.RequireFromString("1")) || !deb["CBS"].Equal(decimal.RequireFromString("88")) {
-		t.Fatalf("débitos 01/2027: IBS %s CBS %s", deb["IBS"], deb["CBS"])
+		t.Fatalf("débitos 03/2027: IBS %s CBS %s", deb["IBS"], deb["CBS"])
 	}
 	if !cred["IBS"].Equal(decimal.RequireFromString("0.5")) || !cred["CBS"].Equal(decimal.RequireFromString("44")) {
-		t.Fatalf("créditos 01/2027 (só o item com crédito): IBS %s CBS %s", cred["IBS"], cred["CBS"])
+		t.Fatalf("créditos 03/2027 (só o item com crédito): IBS %s CBS %s", cred["IBS"], cred["CBS"])
 	}
 	debDez, err := fin.GetFiscalDebits(ctx, "12/2026")
 	if err != nil {

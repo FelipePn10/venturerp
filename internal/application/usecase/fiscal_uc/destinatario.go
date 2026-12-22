@@ -357,8 +357,8 @@ func (r *ResolvedorDeDestinatario) DadosFiscaisDoCliente(ctx context.Context, co
 	dados.CEP = somenteDigitos(valorOuVazio(end.ZipCode))
 
 	// O código IBGE do município NÃO vem do endereço do cliente: a tabela não tem a
-	// coluna. Fica vazio aqui, igual ao que a criação de nota de venda já faz, e a
-	// prévia da NF-e sinaliza a ausência antes da transmissão.
+	// coluna. Fica vazio aqui, igual ao que a criação de nota de venda já faz: a Focus
+	// deduz o cMun pelo nome do município e a UF (codigo_municipio_destinatario é opcional).
 	return dados, nil
 }
 

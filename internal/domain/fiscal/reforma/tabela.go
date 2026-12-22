@@ -37,16 +37,30 @@ var cstsSuportados = map[string]bool{"000": true, "010": true, "011": true, "200
 // CSTSuportadoNaEmissao diz se o emissor monta o grupo do CST.
 func CSTSuportadoNaEmissao(cst string) bool { return cstsSuportados[cst] }
 
+// SuportadaNaEmissao: o emissor monta todos os grupos que a classificação exige.
+// Com tributação regular (ind_gTribRegular da IT 2025.002: as 550xxx e as
+// 200022/200024), o gTribRegular é obrigatório (Focus, "IBS e CBS", CST 200 e
+// 550) e o emissor ainda não o preenche — nem há exemplo oficial do conteúdo.
+func (c ClassificacaoOficial) SuportadaNaEmissao() bool {
+	return CSTSuportadoNaEmissao(c.CST) && !c.TributacaoRegular
+}
+
+// MotivoNaoSuportada explica por que a classificação não pode ir na nota.
+func (c ClassificacaoOficial) MotivoNaoSuportada() string {
+	if c.TributacaoRegular {
+		return fmt.Sprintf("o cClassTrib %s exige o grupo de tributação regular (gTribRegular), que a emissão ainda não preenche: use outra classificação ou fale com o suporte", c.ClassTrib)
+	}
+	return fmt.Sprintf("o CST %s (%s) exige grupos do IBS/CBS que a emissão ainda não preenche (diferimento, monofásico, crédito, ajuste ou alíquota fixa): use um cClassTrib de CST 000, 010, 011, 200, 400 ou 410", c.CST, c.CSTDescricao)
+}
+
 // ValidarParaNFe recusa a classificação que a SEFAZ rejeitaria na NF-e da data:
 // fora da vigência, não admitida no modelo 55 ou com grupo que o emissor não monta.
 func (c ClassificacaoOficial) ValidarParaNFe(emissao time.Time) error {
 	if !c.AceitaNFe {
 		return domainerr.NewValidation(fmt.Sprintf("o cClassTrib %s (%s) não é admitido na NF-e", c.ClassTrib, c.Descricao))
 	}
-	if !CSTSuportadoNaEmissao(c.CST) {
-		return domainerr.NewValidation(fmt.Sprintf(
-			"o CST %s (%s) exige grupos do IBS/CBS que a emissão ainda não preenche (diferimento, monofásico, crédito, ajuste ou alíquota fixa): use um cClassTrib de CST 000, 010, 011, 200, 400, 410 ou 550",
-			c.CST, c.CSTDescricao))
+	if !c.SuportadaNaEmissao() {
+		return domainerr.NewValidation(c.MotivoNaoSuportada())
 	}
 	return c.ValidarVigencia(emissao)
 }
@@ -54,8 +68,8 @@ func (c ClassificacaoOficial) ValidarParaNFe(emissao time.Time) error {
 // ValidarParaOutroDocumento: CT-e e demais documentos que não são NF-e — o
 // grupo precisa ser montável e a classificação vigente; "aceita NF-e" não conta.
 func (c ClassificacaoOficial) ValidarParaOutroDocumento(emissao time.Time) error {
-	if !CSTSuportadoNaEmissao(c.CST) {
-		return domainerr.NewValidation(fmt.Sprintf("o CST %s (%s) exige grupos do IBS/CBS que a emissão ainda não preenche", c.CST, c.CSTDescricao))
+	if !c.SuportadaNaEmissao() {
+		return domainerr.NewValidation(c.MotivoNaoSuportada())
 	}
 	return c.ValidarVigencia(emissao)
 }
@@ -114,6 +128,13 @@ type CFOPClassificacao struct {
 // origem; vazio quando a origem não informa.
 type Candidatos struct {
 	DoItem, DoCFOP, DaClassificacao string
+	// Espelho e AnoOrigem: na devolução, o cClassTrib que a linha da nota
+	// devolvida levou e o ano dessa nota (as alíquotas do espelho).
+	Espelho   string
+	AnoOrigem int
+	// CreditoOrigem: na devolução de compra, o IBS+CBS que a linha de entrada
+	// creditou, proporcional à quantidade devolvida (nil sem nota de entrada).
+	CreditoOrigem *decimal.Decimal
 }
 
 // LinhaCandidata é uma linha de operação ainda sem nota (pedido, orçamento,
@@ -138,6 +159,7 @@ const (
 	// ModoAutomatico: modelo atual + grupo IBS/CBS do regime normal (padrão).
 	ModoAutomatico Modo = "AUTOMATICO"
 	// ModoSomenteAtual: só o modelo atual (ICMS, IPI, PIS/COFINS), sem o grupo.
+	// Vale só para documento emitido até 28/02/2027 (Modo.DesligaGrupoEm).
 	ModoSomenteAtual Modo = "SOMENTE_ATUAL"
 )
 
@@ -159,9 +181,11 @@ const (
 // Parametros é o modo da empresa e quem o definiu.
 type Parametros struct {
 	// Cobranca: vazio = POR_FORA.
-	Cobranca  Cobranca
-	Modo      Modo
-	Motivo    *string
+	Cobranca Cobranca
+	Modo     Modo
+	Motivo   *string
+	// Simples: só vale para empresa optante do Simples Nacional.
+	Simples   ParametrosSimples
 	UpdatedAt *time.Time
 	UpdatedBy *uuid.UUID
 }

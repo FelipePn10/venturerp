@@ -17,7 +17,8 @@ import (
 // transmissão: alíquotas do ano, cClassTrib do CFOP ou da classificação fiscal
 // do item vigente na data e a base do art. 12.
 type EstimativaReforma struct {
-	// Aplica é falso no Simples Nacional e com a empresa em SOMENTE_ATUAL.
+	// Aplica é falso no Simples Nacional e com a empresa em SOMENTE_ATUAL
+	// (este, só para data até 2026).
 	Aplica    bool
 	Aliquotas reforma.Aliquotas
 	Cobranca  reforma.Cobranca
@@ -42,7 +43,7 @@ type linhaEstimativa struct {
 func estimarReforma(ctx context.Context, repo repository.ReformaTributariaRepository, simples bool, data time.Time,
 	linhas []linhaEstimativa) (EstimativaReforma, error) {
 	est := EstimativaReforma{Cobranca: reforma.CobrancaPorFora, SomaNoTotal: reforma.SomaNoTotalDoItem(data)}
-	if simples {
+	if simples && repo == nil {
 		return est, nil
 	}
 	var cadastro *reforma.Aliquotas
@@ -51,17 +52,22 @@ func estimarReforma(ctx context.Context, repo repository.ReformaTributariaReposi
 		if err != nil {
 			return est, err
 		}
-		if par.Modo == reforma.ModoSomenteAtual {
+		// Simples só leva os grupos normais se optou pelo regime regular do
+		// IBS/CBS; sem a opção o IBS/CBS está no DAS (gTribSN), fora do preço.
+		if simples && !(par.Simples.RegimeRegular && est.SomaNoTotal) {
+			return est, nil
+		}
+		if par.Modo.DesligaGrupoEm(data) {
 			return est, nil
 		}
 		if par.Cobranca != "" {
 			est.Cobranca = par.Cobranca
 		}
-		if cadastro, err = repo.AliquotasDoAno(ctx, data.Year()); err != nil {
+		if cadastro, err = repo.AliquotasDoAno(ctx, reforma.AnoDasAliquotas(data)); err != nil {
 			return est, err
 		}
 	}
-	aliq, err := reforma.ResolverAliquotas(data.Year(), cadastro)
+	aliq, err := reforma.ResolverAliquotas(reforma.AnoDasAliquotas(data), cadastro)
 	if err != nil {
 		return est, err
 	}

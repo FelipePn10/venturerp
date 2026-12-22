@@ -237,8 +237,10 @@ func montarPayloadNFe(
 	if exit.NFeReferenciada != nil && *exit.NFeReferenciada != "" {
 		refs = []focusnfe.NFERef{{ChaveNFe: *exit.NFeReferenciada}}
 	}
-	// Devolução não é cobrança: a SEFAZ exige "sem pagamento" (tPag 90).
-	if finalidade == 4 {
+	// Devolução e nota de crédito/débito não são cobrança: "sem pagamento"
+	// (tPag 90). O acerto financeiro da nota de ajuste é feito no título.
+	ajuste := finalidade == 5 || finalidade == 6
+	if finalidade == 4 || ajuste {
 		formas = []focusnfe.NFEFormaPagamento{{FormaPagamento: "90", Valor: 0}}
 		aPrazo = false
 	}
@@ -248,7 +250,10 @@ func montarPayloadNFe(
 	}
 
 	itens := buildFocusItems(items, cfg)
-	semPISCOFINSPadrao(itens, items, exit.DataEmissao)
+	semPISCOFINSPadrao(itens, items, exit.DataEmissao, finalidade)
+	for i := range itens {
+		itens[i].SoIBSCBS = ajuste
+	}
 	ratearAcessoriasNFe(itens, exit)
 	retrato := aplicarReforma(rt, items, itens)
 	modFrete := entity.ModalidadeFreteNFe(exit.TipoFrete, exit.ValorFrete)
@@ -312,7 +317,20 @@ func montarPayloadNFe(
 			payload.Items[i].PedidoCompra = po
 		}
 	}
-	fecharTotaisReforma(&payload, retrato, exit.DataEmissao)
+	if rt.Simples != nil && rt.Simples.RegimeRegular && rt.Aplica {
+		payload.RegimeIBSCBS = 1
+	}
+	if cg := rt.CompraGov; cg != nil && rt.Aplica {
+		payload.CompraGov = &focusnfe.NFECompraGov{Ente: cg.Ente, Redutor: cg.Redutor.InexactFloat64(), Operacao: reforma.OperacaoGovFornecimento}
+	}
+	if ajuste && exit.TipoNotaAjuste != nil {
+		if finalidade == 5 {
+			payload.TipoNotaCredito = *exit.TipoNotaAjuste
+		} else {
+			payload.TipoNotaDebito = *exit.TipoNotaAjuste
+		}
+	}
+	fecharTotaisReforma(&payload, rt, retrato, exit.DataEmissao)
 	return payload, retrato
 }
 
@@ -368,8 +386,7 @@ func crtDoRegime(cfg *entity.FiscalConfig) int {
 // regimeSimples: optante do Simples Nacional ("1" no cadastro fiscal). No
 // Simples o grupo IBS/CBS não é exigido em 2026.
 func regimeSimples(cfg *entity.FiscalConfig) bool {
-	r := strings.ToLower(strings.TrimSpace(cfg.RegimeTributario))
-	return r == "1" || strings.Contains(r, "simples")
+	return reforma.SimplesNacional(cfg.RegimeTributario)
 }
 
 // ratearAcessoriasNFe distribui frete, seguro e desconto da nota pelos itens,

@@ -156,7 +156,7 @@ type cenarioReforma struct {
 func TestConvivenciaDosDoisModelosNoPayloadFocus(t *testing.T) {
 	d := decimal.RequireFromString
 	dia2026 := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
-	dia2027 := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	dia2027 := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
 	cbs2027 := map[int]*reforma.Aliquotas{2027: {IBSUF: d("0.05"), IBSMun: d("0.05"), CBS: d("8.7")}}
 	cenarios := []cenarioReforma{
 		{nome: "simples nacional: só o modelo atual", cfg: func(c *fiscalentity.FiscalConfig) { c.RegimeTributario = "1" }, emissao: dia2026,
@@ -171,6 +171,9 @@ func TestConvivenciaDosDoisModelosNoPayloadFocus(t *testing.T) {
 		{nome: "2027 com a CBS da empresa", emissao: dia2027,
 			repo:   &reformaFake{tabela: tabelaTeste(), aliquotas: cbs2027, candidatos: map[int64]reforma.Candidatos{23: {DoItem: "200030"}}},
 			grupos: [3]string{"INTEGRAL", "INTEGRAL", "REDUZIDO"}},
+		{nome: "empresa em SOMENTE_ATUAL emitindo em 2027: o grupo vai", emissao: dia2027,
+			repo:   &reformaFake{tabela: tabelaTeste(), aliquotas: cbs2027, modo: reforma.ModoSomenteAtual},
+			grupos: [3]string{"INTEGRAL", "INTEGRAL", "INTEGRAL"}},
 	}
 
 	notaRef, itensRef := notaCompleta()
@@ -375,3 +378,37 @@ func (m *modoGravado) SalvarParametros(_ context.Context, p reforma.Parametros, 
 	m.p = p
 	return nil
 }
+
+// Os parâmetros do Simples vão junto do modo: gravar só o modo (ou só a
+// cobrança) mantém o Simples, e alíquota ou atividade inválidas são recusadas.
+func TestSimplesSalvoJuntoDoModoSemSePerder(t *testing.T) {
+	ctx := context.Background()
+	d := decimal.RequireFromString
+	repo := &parametrosLidos{}
+	uc := &ReformaTributariaUseCase{Repo: repo, Auth: authReforma{}}
+	ibs, cbs := d("0.42"), d("1.93")
+	if err := uc.SalvarModo(ctx, SalvarModoReformaDTO{Modo: "AUTOMATICO", Simples: &SimplesReformaDTO{AliqIBS: &ibs, AliqCBS: &cbs, Atividade: "02"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := uc.SalvarModo(ctx, SalvarModoReformaDTO{Modo: "AUTOMATICO", Cobranca: "EMBUTIDO"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := repo.p.Simples; s.AliqIBS == nil || !s.AliqIBS.Equal(ibs) || !s.AliqCBS.Equal(cbs) || s.Atividade != "02" {
+		t.Fatalf("o Simples se perdeu ao gravar a cobrança: %+v", s)
+	}
+	m, err := uc.Modo(ctx)
+	if err != nil || m.Simples.AliqIBS == nil || *m.Simples.AliqIBS != 0.42 || m.Simples.Atividade != "02" {
+		t.Fatalf("resposta: %+v %v", m, err)
+	}
+	ruim := d("100")
+	for _, s := range []SimplesReformaDTO{{AliqIBS: &ruim}, {Atividade: "90"}, {Atividade: "7"}} {
+		s := s
+		if err := uc.SalvarModo(ctx, SalvarModoReformaDTO{Modo: "AUTOMATICO", Simples: &s}); err == nil {
+			t.Fatalf("deveria recusar %+v", s)
+		}
+	}
+}
+
+type parametrosLidos struct{ modoGravado }
+
+func (m *parametrosLidos) Parametros(context.Context) (reforma.Parametros, error) { return m.p, nil }

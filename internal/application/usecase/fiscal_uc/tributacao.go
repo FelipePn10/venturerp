@@ -195,7 +195,7 @@ func (t *Tributador) Calcular(ctx context.Context, op OperacaoTributavel) (*Trib
 	if err != nil {
 		return nil, err
 	}
-	internalTable, err := t.Repo.ListICMSInternal(ctx)
+	internalTable, err := t.Repo.ListICMSInternal(ctx, op.DataFatoGerador)
 	if err != nil {
 		return nil, err
 	}

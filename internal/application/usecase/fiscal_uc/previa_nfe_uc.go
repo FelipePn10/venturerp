@@ -340,7 +340,9 @@ func (uc *PreviaNFeUseCase) Execute(ctx context.Context, id int64) (*response.Pr
 		})
 	}
 	out.Pendencias = append(out.Pendencias, avisoPISCOFINSExtintos(exit, items)...)
-	out.Pendencias = append(out.Pendencias, avisoSimples2027(exit, cfg)...)
+	out.Pendencias = append(out.Pendencias, avisoSimples2027(exit, cfg, rt)...)
+	out.Pendencias = append(out.Pendencias, avisoDevolucaoAcimaDoCredito(exit, items, payload.Items, rt)...)
+	out.Pendencias = append(out.Pendencias, avisoCFOPEspecialNoPadrao(items, rt)...)
 	// SUFRAMA vencida ou com dígito errado: não vai para a nota (a SEFAZ recusaria).
 	if exit.CustomerCode != nil && uc.Customers != nil && (exit.SuframaDestinatario == nil || *exit.SuframaDestinatario == "") {
 		if c, err := uc.Customers.GetCustomerByCode(ctx, *exit.CustomerCode); err == nil && c != nil && c.SuframaCode != nil &&

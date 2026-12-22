@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -126,7 +127,9 @@ func destinatarioUsimac() DadosDoDestinatario {
 func montarFaturamento() (*UseCase, *repoFalso, *notasFalsas) {
 	repo := &repoFalso{remessa: remessaDaNF5911()}
 	notas := &notasFalsas{}
-	return &UseCase{Repo: repo, Notas: notas}, repo, notas
+	// Data fixa de 2026: com o relógio real, a partir de 2027 a nota sairia sem
+	// PIS/COFINS (LC 214/2025, art. 542) e estes testes mudariam sozinhos.
+	return &UseCase{Repo: repo, Notas: notas, Agora: func() time.Time { return time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC) }}, repo, notas
 }
 
 func pedidoPadrao() PedidoDeFaturamento {
@@ -538,5 +541,22 @@ func TestFaturarServicoSemPedidoEhRecusado(t *testing.T) {
 	sem.SemServico, sem.Servico, sem.Devolucoes = true, ServicoFaturado{}, []DevolucaoDeMaterial{sobra(10, "1")}
 	if _, err := uc.Faturar(context.Background(), sem, autorValido); err != nil {
 		t.Fatalf("sem serviço e sem pedido: %v", err)
+	}
+}
+
+// Em 2027 a nota de beneficiamento sai sem PIS/COFINS na capa e nas linhas.
+func TestFaturar2027GravaSemPISCOFINS(t *testing.T) {
+	uc, _, notas := montarFaturamento()
+	uc.Agora = func() time.Time { return time.Date(2027, 3, 4, 9, 0, 0, 0, time.UTC) }
+	if _, err := uc.Faturar(context.Background(), pedidoPadrao(), autorValido); err != nil {
+		t.Fatal(err)
+	}
+	if !notas.saida.ValorPIS.IsZero() || !notas.saida.ValorCOFINS.IsZero() {
+		t.Fatalf("capa de 2027 com PIS %s COFINS %s", notas.saida.ValorPIS, notas.saida.ValorCOFINS)
+	}
+	for _, it := range notas.itens {
+		if it.CstPIS != nil || it.CstCOFINS != nil || !it.ValorPIS.IsZero() || !it.ValorCOFINS.IsZero() {
+			t.Fatalf("linha %d de 2027 com PIS/COFINS", it.Sequence)
+		}
 	}
 }

@@ -147,6 +147,20 @@ func (r *PG) Criar(ctx context.Context, d *dom.Devolucao, por *uuid.UUID) error 
 		if devolvido.Add(it.Quantidade).GreaterThan(vendido) {
 			return errorsuc.NewValidationError(fmt.Sprintf("a linha %d já tem %s devolvido de %s vendido: não cabe mais %s", it.FiscalExitItemID, devolvido, vendido, it.Quantidade))
 		}
+		// Linha com nota de crédito da reforma: a devolução pelo preço cheio
+		// abateria de novo o que o crédito já abateu.
+		var creditada bool
+		var descricao string
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fiscal_exit_items c JOIN fiscal_exits x ON x.id = c.fiscal_exit_id
+				 WHERE c.fiscal_exit_item_origem_id = $1 AND x.enterprise_id = $2 AND x.finalidade = 5 AND x.is_active AND x.status <> 'CANCELLED'),
+				 COALESCE((SELECT description FROM fiscal_exit_items WHERE id = $1), '')`,
+			it.FiscalExitItemID, empresa).Scan(&creditada, &descricao); err != nil {
+			return err
+		}
+		if creditada {
+			// A nota de crédito que já abateu o título não se cancela: o caminho é a NF-e de entrada manual.
+			return errorsuc.NewValidationError(fmt.Sprintf("o item %q teve desconto por nota de crédito depois da venda: a devolução pelo valor já reduzido ainda não é gerada por esta tela — emita a NF-e de entrada da devolução manualmente, com o fiscal, pelo valor reduzido", descricao))
+		}
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('devolucoes_venda'), $1::int)`, empresa); err != nil {
 		return err

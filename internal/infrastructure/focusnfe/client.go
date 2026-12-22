@@ -237,6 +237,12 @@ type NFEItem struct {
 	BaseIPI       float64 `json:"ipi_base_calculo,omitempty"`
 	// Reforma tributária (grupo IBSCBS, obrigatório desde 2026).
 	IBSCBS *NFEItemIBSCBS `json:"-"`
+	// AtividadeSimples: cAtivSN do emitente do Simples (NT 2026.005); vazio
+	// nos demais regimes.
+	AtividadeSimples string `json:"-"`
+	// SoIBSCBS: linha de nota de crédito/débito (finNFe 5/6), que leva só o
+	// IBS/CBS — sem os grupos de ICMS, IPI, PIS e COFINS (NT 2025.002, B25-80).
+	SoIBSCBS bool `json:"-"`
 	// DFeReferenciado (por item): na devolução, a chave da nota de origem e o
 	// número do item nela — a SEFAZ rejeita a devolução sem ele (321).
 	DFeRefChave string `json:"-"`
@@ -262,6 +268,29 @@ type NFEItemIBSCBS struct {
 	RedIBSUF, EfetIBSUF                      float64
 	RedIBSMun, EfetIBSMun                    float64
 	RedCBS, EfetCBS                          float64
+	// Simples: gTribSN do Simples sem regime regular (no lugar do gIBSCBS).
+	Simples *NFEItemSimplesSN
+	// Gov: gTribCompraGov (venda a ente governamental).
+	Gov *NFEItemCompraGov
+}
+
+// NFEItemCompraGov é o gTribCompraGov do item: alíquota efetiva e valor que
+// caberiam a cada ente sem o art. 473 da LC 214/2025.
+type NFEItemCompraGov struct {
+	AliqIBSUF, ValorIBSUF, AliqIBSMun, ValorIBSMun, AliqCBS, ValorCBS float64
+}
+
+// NFECompraGov é o gCompraGov da nota (tpEnteGov, pRedutor, tpOperGov).
+type NFECompraGov struct {
+	Ente     int
+	Redutor  float64
+	Operacao int
+}
+
+// NFEItemSimplesSN é o gTribSN do item: alíquota efetiva (%) e valor do IBS e
+// da CBS recolhidos no DAS. Os totais (W59h) a Focus calcula.
+type NFEItemSimplesSN struct {
+	AliqIBS, ValorIBS, AliqCBS, ValorCBS float64
 }
 
 type NFEFormaPagamento struct {
@@ -310,6 +339,14 @@ type NFEPayload struct {
 	// TotaisIBSCBS: grupo IBSCBSTot e vNFTot (W34 a W60). nil = a Focus
 	// totaliza (2026, quando o IBS/CBS não soma no total).
 	TotaisIBSCBS *NFETotaisIBSCBS `json:"-"`
+	// RegimeIBSCBS: tpRegimeIBSCBS (1 = Simples com opção pelo regime regular
+	// do IBS/CBS). 0 = não vai.
+	RegimeIBSCBS int `json:"-"`
+	// TipoNotaCredito (tpNFCredito, finNFe 5) e TipoNotaDebito (tpNFDebito,
+	// finNFe 6): "01" a "09"; vazio = não vai.
+	TipoNotaCredito, TipoNotaDebito string `json:"-"`
+	// CompraGov: venda a ente governamental; nil = não vai.
+	CompraGov *NFECompraGov `json:"-"`
 }
 
 // NFETotaisIBSCBS são os totais da reforma no cabeçalho: base (vBCIBSCBS),
@@ -409,6 +446,20 @@ func (p NFEPayload) MarshalJSON() ([]byte, error) {
 	}
 	if po := strings.TrimSpace(p.PedidoCompra); po != "" {
 		m["pedido_compra"] = po
+	}
+	if p.RegimeIBSCBS > 0 {
+		m["regime_apuracao_ibs_cbs_emitente"] = p.RegimeIBSCBS
+	}
+	if p.TipoNotaCredito != "" {
+		m["tipo_nota_credito"] = p.TipoNotaCredito
+	}
+	if p.TipoNotaDebito != "" {
+		m["tipo_nota_debito"] = p.TipoNotaDebito
+	}
+	if g := p.CompraGov; g != nil {
+		m["tipo_compra_governamental"] = g.Ente
+		m["perc_reducao_aliquota_compra_governamental"] = g.Redutor
+		m["tipo_operacao_governamental"] = g.Operacao
 	}
 	if t := p.TotaisIBSCBS; t != nil {
 		m["ibs_cbs_base_calculo"] = t.Base
@@ -620,9 +671,25 @@ func (it NFEItem) campos() map[string]any {
 		m["chave_acesso_dfe_referenciado"] = it.DFeRefChave
 		m["numero_item_dfe_referenciado"] = fmt.Sprint(it.DFeRefItem)
 	}
+	if it.SoIBSCBS {
+		for k := range m {
+			if strings.HasPrefix(k, "icms_") || strings.HasPrefix(k, "ipi_") || strings.HasPrefix(k, "pis_") || strings.HasPrefix(k, "cofins_") {
+				delete(m, k)
+			}
+		}
+	}
+	if it.AtividadeSimples != "" {
+		m["codigo_atividade_simples_nacional"] = it.AtividadeSimples
+	}
 	if g := it.IBSCBS; g != nil {
 		m["ibs_cbs_situacao_tributaria"] = g.CST
 		m["ibs_cbs_classificacao_tributaria"] = g.ClassTrib
+		if sn := g.Simples; sn != nil {
+			m["ibs_aliquota_simples_nacional"] = sn.AliqIBS
+			m["ibs_valor_simples_nacional"] = sn.ValorIBS
+			m["cbs_aliquota_simples_nacional"] = sn.AliqCBS
+			m["cbs_valor_simples_nacional"] = sn.ValorCBS
+		}
 		if g.SemValores {
 			return m
 		}
@@ -642,6 +709,14 @@ func (it NFEItem) campos() map[string]any {
 		m["ibs_valor_total"] = g.ValorIBS
 		m["cbs_aliquota"] = g.AliqCBS
 		m["cbs_valor"] = g.ValorCBS
+		if gv := g.Gov; gv != nil {
+			m["ibs_aliquota_competencia_uf"] = gv.AliqIBSUF
+			m["ibs_valor_tributo_calculado_uf"] = gv.ValorIBSUF
+			m["ibs_aliquota_competencia_municipio"] = gv.AliqIBSMun
+			m["ibs_valor_tributo_calculado_municipio"] = gv.ValorIBSMun
+			m["cbs_aliquota_compra_governamental"] = gv.AliqCBS
+			m["cbs_valor_tributo_calculado"] = gv.ValorCBS
+		}
 	}
 	return m
 }

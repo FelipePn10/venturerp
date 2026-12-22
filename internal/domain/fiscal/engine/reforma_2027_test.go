@@ -29,9 +29,9 @@ func TestUltimoDiaDe2026MantemPISCOFINSEIPI(t *testing.T) {
 	}
 }
 
-// Em 1º/01/2027 PIS/COFINS somem (CST vazio = sem grupo) e o IPI vai a zero.
+// No início da cobrança (01/03/2027) PIS/COFINS somem (CST vazio = sem grupo) e o IPI vai a zero.
 func TestPrimeiroDiaDe2027SemPISCOFINSEIPIZero(t *testing.T) {
-	res, err := CalcularImpostos(venda2027(time.Date(2027, 1, 1, 8, 0, 0, 0, time.UTC)), defaultNcmTable(),
+	res, err := CalcularImpostos(venda2027(time.Date(2027, 3, 1, 8, 0, 0, 0, time.UTC)), defaultNcmTable(),
 		defaultInterstateTable(), defaultInternalTable(), TaxScenarioConfig{}, defaultFiscalConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -62,4 +62,19 @@ func TestIPIMantidoParaProdutoDaZonaFranca(t *testing.T) {
 		t.Fatalf("CST IPI %s", r.CSTIPI)
 	}
 	near(t, "IPI mantido", 50, res.Itens[0].ValorIPI)
+}
+
+// STF (ADIs 8.053/8.071): em janeiro e fevereiro de 2027 vale integralmente o
+// regime de 31/12/2026 — PIS, COFINS e IPI calculados como sempre.
+func TestJaneiroEFevereiroDe2027ComoEm2026(t *testing.T) {
+	for _, d := range []time.Time{time.Date(2027, 1, 4, 8, 0, 0, 0, time.UTC), time.Date(2027, 2, 28, 8, 0, 0, 0, time.UTC)} {
+		res, err := CalcularImpostos(venda2027(d), defaultNcmTable(), defaultInterstateTable(), defaultInternalTable(), TaxScenarioConfig{}, defaultFiscalConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := res.Itens[0]
+		if r.CSTIPI != "50" || !r.ValorIPI.IsPositive() || r.CSTPIS != "01" || !r.ValorPIS.IsPositive() || !r.ValorCOFINS.IsPositive() {
+			t.Fatalf("%s: IPI %s CST %s, PIS %s (%s), COFINS %s", d.Format("02/01"), r.ValorIPI, r.CSTIPI, r.CSTPIS, r.ValorPIS, r.ValorCOFINS)
+		}
+	}
 }
