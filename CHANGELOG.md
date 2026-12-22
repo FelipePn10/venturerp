@@ -6,6 +6,11 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.37] — 2026-12-22
+
+- fix: cancelamento da folha confere a remessa depois de travar os títulos (`498a0294`)
+- fix: correções da auditoria de QA de 21/12/2026 (QA-096 a QA-123, QA-041, QA-079) (`6b044bf9`)
+
 ## [v1.19.36] — 2026-12-16
 
 - fix(fiscal): nota de retorno com várias NF-e do cliente e dados adicionais completos (`238b80b1`)
