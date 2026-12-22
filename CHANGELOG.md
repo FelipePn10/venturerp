@@ -6,6 +6,10 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.39] — 2026-12-22
+
+- chore: min_client 1.19.38 (`9ca34403`)
+
 ## [v1.19.38] — 2026-12-22
 
 - fix: apuração simultânea e tipo da nota de ajuste na autorização (`0f7f61f7`)
