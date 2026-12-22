@@ -6,6 +6,11 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.38] — 2026-12-22
+
+- fix: apuração simultânea e tipo da nota de ajuste na autorização (`0f7f61f7`)
+- feat: reforma tributária 2027 (IBS/CBS) — fases 1 a 3 (`96c312ea`)
+
 ## [v1.19.37] — 2026-12-22
 
 - fix: cancelamento da folha confere a remessa depois de travar os títulos (`498a0294`)
