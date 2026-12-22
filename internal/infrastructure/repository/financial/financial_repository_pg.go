@@ -1153,6 +1153,12 @@ func (r *FinancialRepositoryPG) CreateTaxAssessment(ctx context.Context, t *enti
 	// competência se refaz (reapuração) enquanto o título do imposto não foi
 	// aprovado nem pago — inclusive a linha "a apurar" com o crédito gravado
 	// pela entrada aprovada no mês. Título aprovado ou pago trava a apuração.
+	// A 1ª apuração da competência não tem linha para travar: duas ao mesmo
+	// tempo criavam dois títulos do imposto. A trava vai pela chave.
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('apuracao:' || $1::bigint || ':' || $2::text || ':' || $3::text, 0))`,
+		empresa, t.Imposto, t.Competencia); err != nil {
+		return nil, err
+	}
 	var cpAnterior *int64
 	if err = tx.QueryRow(ctx, `SELECT cp_id FROM tax_assessments WHERE enterprise_id = $1 AND imposto = $2 AND competencia = $3 FOR UPDATE`,
 		empresa, t.Imposto, t.Competencia).Scan(&cpAnterior); err != nil && !errors.Is(err, pgx.ErrNoRows) {

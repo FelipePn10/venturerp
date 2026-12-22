@@ -110,6 +110,15 @@ func TestNotaDeCreditoPorEmpresa(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT desconto FROM contas_receber WHERE fiscal_exit_id = $1`, vendaID).Scan(&desconto); err != nil || !desconto.Equal(d("110.5")) {
 		t.Fatalf("o desconto dobrou: %s %v", desconto, err)
 	}
+	// Revisão do PR #339: a autorização devolve a nota com o tipo do ajuste e a
+	// venda — sem eles o crédito de multa e juros (01) caía no abatimento.
+	autorizada, err := fiscalrepo.NewFiscalRepositoryPG(pool).UpdateExitAuthorization(a.Ctx, criada.ID, "41270100000000000000550010000000021000000021", "1", "ref", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if autorizada.TipoNotaAjuste == nil || *autorizada.TipoNotaAjuste != "04" || autorizada.NotaAjustadaID == nil || *autorizada.NotaAjustadaID != vendaID {
+		t.Fatalf("autorização sem o tipo do ajuste ou a venda: tipo=%v venda=%v", autorizada.TipoNotaAjuste, autorizada.NotaAjustadaID)
+	}
 }
 
 // O teto da nota de crédito é conferido na gravação, com a venda travada:
