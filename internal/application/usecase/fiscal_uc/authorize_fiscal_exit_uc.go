@@ -87,6 +87,12 @@ type AuthorizeFiscalExitUseCase struct {
 	Reforma repository.ReformaTributariaRepository
 	// TiposNota diz se o tipo de nota escolhido cobra e gera receita.
 	TiposNota LeitorEfeitosTipoNota
+	// NotaAjuste: nota de crédito/débito da reforma autorizada — abate o título
+	// da venda (crédito) no lugar dos efeitos de venda.
+	NotaAjuste interface {
+		ConferirAntesDeTransmitir(ctx context.Context, exit *entity.FiscalExit) error
+		AoAutorizar(ctx context.Context, exit *entity.FiscalExit, userID uuid.UUID) []string
+	}
 }
 
 // BeneficiamentoBaixaGuard é a conferência da baixa de material de terceiro.
@@ -151,6 +157,11 @@ func (uc *AuthorizeFiscalExitUseCase) Execute(ctx context.Context, id int64) (*r
 	// nota já sabe o que falta (cBenef, CFOP, CST).
 	if err := recusarPendenciasTributarias(exit, items, cfg); err != nil {
 		return nil, err
+	}
+	if uc.NotaAjuste != nil {
+		if err := uc.NotaAjuste.ConferirAntesDeTransmitir(ctx, exit); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.FocusNfeToken == nil || *cfg.FocusNfeToken == "" {
 		return nil, errorsuc.NewValidationError("o token da Focus NF-e não está configurado: informe-o na tela Configuração Fiscal (VFIS0100) antes de transmitir a nota")
@@ -217,7 +228,7 @@ func (uc *AuthorizeFiscalExitUseCase) Execute(ctx context.Context, id int64) (*r
 
 	// Depósito de saída de cada item conferido ANTES de transmitir: autorizada,
 	// a nota não volta, e a baixa de estoque precisa de depósito.
-	if uc.Efeitos != nil && exit.FiscalEntryID == nil && !ehRemessaIndustrializacao(exit) {
+	if uc.Efeitos != nil && exit.FiscalEntryID == nil && !ehRemessaIndustrializacao(exit) && !exit.NotaDeAjuste() {
 		if err := uc.Efeitos.PreConferirDepositos(ctx, exit, items); err != nil {
 			return nil, err
 		}
@@ -313,6 +324,14 @@ func (uc *AuthorizeFiscalExitUseCase) Execute(ctx context.Context, id int64) (*r
 	// nem baixa pedido; o efeito é o inverso da nota de entrada.
 	// Devolução de venda (NF-e de entrada própria): não é venda — não baixa
 	// estoque nem gera título; efetiva a devolução.
+	// Nota de crédito/débito: só o IBS/CBS — não baixa estoque nem gera título.
+	if updated.NotaDeAjuste() {
+		resp := toFiscalExitResponse(updated)
+		if uc.NotaAjuste != nil {
+			resp.Warnings = append(resp.Warnings, uc.NotaAjuste.AoAutorizar(ctx, updated, userID)...)
+		}
+		return resp, nil
+	}
 	if updated.DevolucaoVendaID != nil {
 		resp := toFiscalExitResponse(updated)
 		if uc.DevolucaoVenda != nil {

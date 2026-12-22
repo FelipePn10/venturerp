@@ -891,6 +891,9 @@ Envia a NF-e para a SEFAZ via API Focus NF-e. Só funciona se o status for `"ras
 - Diferimento: `icms_diferimento_percentual` é **fração** (0,3846 = 38,46%). Sem
   diferimento, venda interna a contribuinte é CST 00; com diferimento, CST 51 com
   `icms_valor_operacao` (cheio) e `icms_valor` (operação − diferido).
+  Configuração criada pela identificação da empresa (VEMP0100) nasce com **0**: o
+  diferimento é escolha da empresa, não padrão do banco (sem cBenef a SEFAZ/PR
+  rejeita a nota, código 930). Regravar a identificação não mexe no percentual.
 
 ### Pendências de efeitos da NF-e
 
@@ -1296,6 +1299,30 @@ total do item). Com base reduzida, o ICMS é `base × alíquota`: 18% sobre
 item (frete, despesas e IPI na compra para uso/consumo); base negativa ou ICMS
 maior que a base são recusados. As duplicatas podem ir com
 vencimento e valor livres (`parcelas[]`), copiadas da nota.
+
+**Lançamento manual — IBS/CBS.** Cada item aceita `valor_ibs` e `valor_cbs` como
+destacados na nota. Nota emitida de 01/03/2027 em diante: vão por fora do
+`valor_total`, entram no total a pagar (parcela padrão e conferência das
+duplicatas) e geram crédito na aprovação, pela mesma regra da entrada por XML.
+Até 28/02/2027 são informativos: não somam nem creditam. A tela só mostra os
+campos para emissão de 01/03/2027 em diante.
+Na conferência, a distribuição das parcelas por plano de contas usa o mesmo
+valor a pagar de cada item (contábil + IBS/CBS/IS por fora).
+
+**Apuração e reapuração.** A entrada aprovada no mês grava o crédito numa linha
+"a apurar" da competência; a apuração assume essa linha (débito, crédito, saldo e
+título). Apurar de novo refaz a competência enquanto o título do imposto não foi
+aprovado nem pago: o mesmo título muda de valor, é cancelado se o saldo virar
+credor, e um título novo nasce se voltar a haver saldo a recolher. Título aprovado
+ou pago trava a competência (o segundo clique devolve o que está gravado).
+
+**Total da NF-e de entrada.** A lista e a conferência mostram o total com o
+IBS/CBS/IS por fora (vNFTot) nas notas de 01/03/2027 em diante; a lista da API
+traz `valor_ibs`, `valor_cbs` e `valor_is`.
+
+**Total da NF-e de saída.** De 01/03/2027 em diante a resposta traz
+`valor_total_com_tributos` (vNFTot = total + IBS/CBS por fora), que a lista de notas
+mostra no lugar do `valor_total`.
 
 ### Contabilização automática
 
@@ -3703,6 +3730,7 @@ Tela **VFIS0670 — Reforma Tributária (IBS/CBS)**. Rotas em `/api/fiscal/refor
 | `GET /aliquotas` | Anos 2026–2033 com a alíquota que vale e a origem: `EMPRESA`, `LEI` ou `PENDENTE`. |
 | `PUT /aliquotas/{ano}` · `DELETE` | Cadastro da empresa (IBS UF, IBS município, CBS e fundamento). Excluir volta o ano para a lei. |
 | `GET /cfop` · `PUT /cfop/{cfop}` · `DELETE` | cClassTrib padrão por CFOP de saída, por empresa (bonificação, transferência, exportação…). |
+| `GET /prontidao` | Pendências da empresa para emitir em 2027, cada uma com `nivel` (`ATENCAO`/`INFO`), `assunto`, `mensagem` e a `tela` que resolve: contas contábeis de IBS/CBS (VCTB0200), modo "só o modelo atual" gravado, cobrança POR_FORA/EMBUTIDO não confirmada, CFOPs especiais (x910, x911, x949, x151/x152, x901–x925, 7xxx) usados em notas autorizadas nos últimos 12 meses sem cClassTrib da empresa. Simples Nacional: pendência enquanto faltarem as alíquotas efetivas do DAS (obrigatórias a partir de 01/03/2027, Ato Conjunto RFB/CGIBS nº 7/2026). |
 | `PUT /api/fiscal/exits/{id}/itens/{itemId}/cclass-trib` | cClassTrib próprio de uma linha de nota em rascunho/rejeitada (`null` volta ao padrão). |
 
 **Alíquotas.** Sem cadastro vale a lei: 2026 CBS 0,9% e IBS UF 0,1% (arts. 343 e
@@ -3729,7 +3757,7 @@ UF, IBS município e CBS.
 A reforma só ACRESCENTA o grupo IBS/CBS ao item: ICMS, ICMS-ST, IPI, PIS/COFINS,
 cBenef, rateios, totais, partes e pagamento saem exatamente como antes. Modo da
 empresa: `AUTOMATICO` (padrão — modelo atual + grupo IBS/CBS no regime normal) ou
-`SOMENTE_ATUAL` (só o modelo atual; exige motivo e a prévia avisa) — válvula para
+`SOMENTE_ATUAL` (só o modelo atual; exige motivo e a prévia avisa; **vale só para nota emitida até 28/02/2027** — de 01/03/2027 a CBS é devida e o grupo vai sempre, `reforma.Modo.DesligaGrupoEm`) — válvula para
 continuar emitindo se a SEFAZ ou a Focus recusarem o grupo novo, sem versão nova.
 Simples Nacional nunca leva o grupo. Provas: `reforma_compatibilidade_test.go`
 (mesma nota com e sem a reforma, campos do modelo atual idênticos, nomes de campo
@@ -3750,8 +3778,8 @@ CST/cClassTrib enviado, a origem, a base, a alíquota efetiva e os valores, e em
 2027). A resposta da nota traz `cclass_trib` e `ibs_cbs_enviado` por linha.
 
 **PIS/COFINS em 2027.** A LC 214 revoga PIS e COFINS a partir de 1º/01/2027
-(art. 542): nota com emissão ≥ 2027 sai sem PIS/COFINS (ver "2027 por data de
-emissão" abaixo). Nota de 2026 continua exatamente como antes.
+(art. 542), mas o STF adiou para 01/03/2027: nota com emissão ≥ 01/03/2027 sai sem PIS/COFINS (ver "2027 por data de
+emissão" abaixo). Nota até 28/02/2027 continua exatamente como antes.
 
 **Apuração e contabilização (migration 000416).** 2026 é o ano de teste: o
 destaque é obrigatório, mas quem cumpre as obrigações acessórias está dispensado
@@ -3762,8 +3790,12 @@ do recolhimento. Por isso `reforma.Recolhivel` (data ≥ 2027) decide:
   `fiscal_exits.valor_ibs`/`valor_cbs` (o retrato transmitido) das notas
   autorizadas. O crédito é a soma de `valor_ibs`/`valor_cbs` dos itens de
   entrada aprovados com `gera_credito_ibscbs`. Saldo devedor gera o título
-  `APUR-IBS-MMAAAA`/`APUR-CBS-MMAAAA`, com vencimento no dia de PIS/COFINS da
-  configuração fiscal (o regulamento ainda não fixou o prazo).
+  `APUR-IBS-MMAAAA`/`APUR-CBS-MMAAAA`, com vencimento no **último dia útil do mês
+  seguinte** (`reforma.VencimentoIBSCBS`; Decreto 12.955/2026). De janeiro a outubro
+  de 2027 o Ato Conjunto RFB/CGIBS nº 15/2026 manda pagar nessa data o valor
+  estimado e o saldo definitivo depois (jan–mai: último dia útil do 2º mês seguinte;
+  jun–out: dia 15 do 2º mês seguinte) — o título fica na primeira data. Dia útil =
+  segunda a sexta (feriado não é considerado).
 - **Contabilização da NF-e de saída:** D IBS/CBS sobre vendas × C IBS/CBS a
   recolher (contas `ibs_vendas_account_id`, `ibs_recolher_account_id`,
   `cbs_vendas_account_id`, `cbs_recolher_account_id` dos parâmetros, tela
@@ -3774,16 +3806,16 @@ do recolhimento. Por isso `reforma.Recolhivel` (data ≥ 2027) decide:
 
 ### 2027 por data de emissão (migrations 000526–000529)
 
-Regra única: **só a data de emissão ≥ 01/01/2027 muda o cálculo**
+Regra única: **só a data de emissão ≥ 01/03/2027 (`reforma.CobrancaIniciada`) muda o cálculo**
 (`reforma.PISCOFINSExtintos`, `reforma.SomaNoTotalDoItem`,
-`reforma.IPIReduzidoAZero`). Nota de 2026 continua com PIS, COFINS, IPI e ICMS e
+`reforma.IPIReduzidoAZero`). Nota até 28/02/2027 continua com PIS, COFINS, IPI e ICMS e
 com o grupo IBS/CBS só informativo (art. 348). Pedido e orçamento usam a data de
 entrega prevista do item (senão a do orçamento, senão hoje) para estimar.
 
 - **Base do IBS/CBS** (art. 12): valor da operação menos ICMS devido, PIS, COFINS
   e ISS (com diferimento parcial do ICMS, desconta o ICMS devido).
 - **NF-e 2027:** sem PIS/COFINS (linha sem CST de PIS/COFINS gravado não leva
-  o grupo; CST explícito, como o da devolução de venda de 2026, é mantido); IPI CST 51 zerado, salvo NCM marcado
+  o grupo; CST explícito só é mantido em nota que se refere a outra — finalidade 2, 3 ou 4, como a devolução de venda de 2026; o CST 49 do retorno de beneficiamento e da remessa para industrialização sai). A nota de beneficiamento de 2027 não calcula mais PIS 0,65%/COFINS 3% no serviço (`NotaDeRetorno.semPISCOFINSEm`); IPI CST 51 zerado, salvo NCM marcado
   `ncm_tax_table.ipi_mantido_zfm` (Zona Franca; salvar o NCM sem o campo,
   como faz o desktop anterior, mantém o valor gravado); CBS 10,4%, IBS UF 0,05%, IBS
   município 0,05%; `vItem` = produto + IBS + CBS (NT 2026.008) e `vNFTot` no total
@@ -3821,8 +3853,8 @@ entrega prevista do item (senão a do orçamento, senão hoje) para estimar.
   vai para a apuração; em 2026 nada muda.
 - **Pedido de venda:** a sugestão de tributos usa a entrega da linha; na
   alteração sem data, a entrega já gravada.
-- **Simples Nacional 2027:** XML sem mudança (campos da NT 2026.005 são
-  opcionais); a prévia avisa (`avisoSimples2027`).
+- **Simples Nacional 2027:** ver "Fase 2" abaixo (NT 2026.005: `cAtivSN`,
+  `gTribSN` ou regime regular; obrigatório em 01/03/2027).
 - **cClassTrib** republicados em 30/10/2026 (410003, 410026, 410999): migration 000528.
 
 Homologação de 10/12/2026 (cópias locais das bases, Focus em homologação):
@@ -3837,6 +3869,86 @@ agropecuários e aquícolas (515001, art. 138). O monofásico (620) é de
 combustíveis. Nenhum dos três ocorre em indústria metalúrgica ou moveleira, e a
 emissão os recusa com mensagem. O crédito presumido (`cCredPres`) e o Imposto
 Seletivo continuam sem cálculo.
+
+### Início da cobrança em 01/03/2027 (STF, ADIs 8.053/8.071)
+
+A decisão homologada em 21/12/2026 mantém o regime de 31/12/2026 em janeiro e
+fevereiro de 2027. Toda a virada passa por `reforma.CobrancaIniciada(data)`
+(`InicioCobranca` = 01/03/2027; `InicioCobrancaSQL` nas consultas):
+`PISCOFINSExtintos`, `IPIReduzidoAZero`, `SomaNoTotalDoItem`, `Recolhivel`,
+`Modo.DesligaGrupoEm`, venda ao governo e nota de crédito/débito. As alíquotas de
+IBS/CBS vêm de `AnoDasAliquotas(data)`: jan/fev de 2027 usam as de teste de 2026
+(CBS 0,9%, IBS 0,1%), inclusive no espelho da devolução. Competências 01 e
+02/2027 não apuram IBS/CBS; crédito presumido de resíduos vale de 01/03/2027
+(000560). Front: `INICIO_COBRANCA` em `src/utils/reforma2027.ts`.
+
+### Fase 3 da reforma (migrations 000559–000560)
+
+- **Venda ao governo (000559).** `customers.ente_governamental` (1–4) e
+  `ibscbs_redutor_compra_gov (ano, redutor)` global. Em 2027–2028 a nota a cliente
+  marcado leva `gCompraGov` (`tipo_compra_governamental`, redutor, `tipo_operacao_governamental`
+  = 1) e, por item, `gTribCompraGov`. A alíquota efetiva é
+  `p × (1 − pRedAliq) × (1 − redutor)`. Na União o IBS vai a zero e a CBS soma as três
+  alíquotas; no Estado/DF o IBS UF soma UF+município; no Município, o IBS municipal.
+  Sem redutor do ano a prévia recusa. 2029+ recusado. Cadastro: VFIS0670 › Venda ao governo.
+- **Crédito presumido de resíduos (000560).** `ibscbs_credito_presumido_residuos
+  (vigente_desde, perc_cbs, perc_ibs)`, global, semeada pelo art. 170 §2º. Relatório
+  `GET /api/fiscal/reforma/credito-presumido?competencia=MM/AAAA`: notas de entrada
+  próprias de compra (finalidade 1, ativas, autorizadas) e recebidas aprovadas com
+  cClassTrib 410016, sem CFOP de devolução/retorno. NCM 7404 com zero (§3º). Não entra na apuração: a apropriação é por evento.
+- **Notas de crédito 01/03/06.** 01 (multa e juros) sem teto, `data_fato` como data de
+  emissão; não abate título nem conta no teto das outras notas. 03 todas as linhas
+  pelo que resta; 06 linhas escolhidas. Débito 06 (pagamento antecipado) recusado.
+
+### Fase 2 da reforma (migrations 000556–000558)
+
+- **Alíquota interna de ICMS por data (000556).** `icms_internal_agenda (uf,
+  vigente_desde, aliq_icms, aliq_fcp)`, global como `icms_internal`. A nota usa
+  a linha mais recente com `vigente_desde <= data da nota` (o FCP vazio herda o
+  vigente); sem nenhuma, a de `icms_internal`. Semeada: MS 19% a partir de
+  11/03/2027 (Lei 6.666/2026 de MS). A alteração pela tela (`UpsertICMSInternal`)
+  com agenda já em vigor grava uma linha com a data do dia — os documentos de
+  antes continuam com a alíquota da época; sem agenda em vigor, muda a base.
+  `GetICMSInternal`/`ListICMSInternal` recebem a data (emissão da nota, entrada
+  do fornecedor, data do simulador; zero = hoje).
+- **Simples Nacional na NF-e (000557, NT 2026.005).** `ibscbs_parametros` ganha
+  `simples_aliq_ibs`, `simples_aliq_cbs` (alíquotas efetivas do DAS, informadas
+  pelo contador), `simples_atividade` (`cAtivSN` 01–04, padrão 01) e
+  `simples_regime_regular`. Sem regime regular: cada item leva `cAtivSN` e o
+  grupo `gTribSN` (`gIBSSN`/`gCBSSN`, base × alíquota efetiva), sem `gIBSCBS` e
+  sem o total `IBSCBSTot` (a Focus totaliza); CST sem tributo leva `cAtivSN`
+  90. Com regime regular: `tpRegimeIBSCBS` = 1 e os grupos normais. Até
+  28/02/2027 a nota sem as alíquotas sai sem o grupo e a prévia avisa; a partir
+  de 01/03/2027 (Ato Conjunto RFB/CGIBS nº 7/2026) a transmissão é recusada
+  (`ParametrosSimples.ConferirParaEmissao`). Campos Focus:
+  `regime_apuracao_ibs_cbs_emitente`, `codigo_atividade_simples_nacional`,
+  `ibs|cbs_aliquota_simples_nacional`, `ibs|cbs_valor_simples_nacional`. A NF-e
+  recebida com `gTribSN` é lida (valores do DAS).
+- **Devolução espelha a nota devolvida (NT 2026.005, 2.4).** Na finalidade 4 o
+  grupo IBS/CBS do item leva o cClassTrib que a linha devolvida transmitiu
+  (`ibscbs_cclass_enviado` da venda; `cclass_trib` da nota do fornecedor) e as
+  alíquotas do ano da nota devolvida (origem `ESPELHO`). A devolução em 2027 de
+  uma venda de 2026 não ganha a CBS de 2027.
+- **Nota de crédito e de débito (000558, NT 2025.002, finNFe 5 e 6).**
+  `POST /api/fiscal/exits/{id}/nota-ajuste` (`{tipo: CREDITO|DEBITO, codigo:
+  "04", motivo, itens: [{fiscal_exit_item_id, valor}]}`) grava o rascunho sobre
+  uma venda autorizada de 2027 em diante; transmite-se pela listagem como as
+  demais. `fiscal_exits.tipo_nota_ajuste` e `nota_ajustada_id` (gatilho
+  `erp_confere_nota_ajustada`: só nota da mesma empresa). Crédito 04 (redução de
+  valores): tpNF 0, CFOP 1949/2949, teto por linha = valor − parte devolvida −
+  créditos anteriores, conferido na gravação com a venda travada. Débito 04
+  (multa e juros): tpNF 1, CFOP 5949/6949, sem teto. As duas levam só o
+  IBS/CBS (sem ICMS/IPI/PIS/COFINS), forma de pagamento 90, `notas_referenciadas`
+  e as alíquotas do ano da venda. Autorizada, a de crédito abate os títulos em
+  aberto da venda pelo vNFTot (da última parcela para a primeira; a sobra vira
+  adiantamento do cliente, uma vez só) e é contabilizada (D Receita e IBS/CBS a
+  recolher × C Clientes); a de débito lança D IBS/CBS sobre vendas × C a
+  recolher. Venda com nota de ajuste ativa não se cancela; nota de crédito já
+  abatida também não; devolução de linha já creditada é recusada. Na apuração,
+  NF-e de entrada própria (crédito, devolução de venda) reduz o débito de
+  IBS/CBS só quando a venda de origem é de 2027 em diante.
+- **Eventos da NF-e recebida (211134, 211122):** fora — a Focus não os aceita
+  no endpoint de eventos.
 
 ### Destinatário, local de entrega, frete e transportadora (000492)
 

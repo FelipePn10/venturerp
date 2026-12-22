@@ -163,7 +163,7 @@ func (uc *CreateFiscalExitUseCase) Execute(ctx context.Context, dto request.Crea
 	if dto.FinalidadeCompra != nil {
 		op.Finalidade = *dto.FinalidadeCompra
 	}
-	// A data decide a lei aplicável (PIS/COFINS e IPI só até 31/12/2026). A
+	// A data decide a lei aplicável (PIS/COFINS e IPI só até 28/02/2027). A
 	// validação com mensagem fica mais abaixo, onde a data é gravada.
 	if d, msg := datetime.Obrigatoria("data de emissão", dto.DataEmissao); msg == "" {
 		op.DataFatoGerador = d

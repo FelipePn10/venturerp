@@ -137,6 +137,8 @@ func entryItemFromDTO(itemDTO request.CreateFiscalEntryItemDTO) *entity.FiscalEn
 		ValorIPI:              itemDTO.ValorIPI,
 		ValorPIS:              itemDTO.ValorPIS,
 		ValorCOFINS:           itemDTO.ValorCOFINS,
+		ValorIBS:              itemDTO.ValorIBS.Round(2),
+		ValorCBS:              itemDTO.ValorCBS.Round(2),
 		CstICMS:               itemDTO.CstICMS,
 		CstIPI:                itemDTO.CstIPI,
 		CstPIS:                itemDTO.CstPIS,
@@ -154,6 +156,16 @@ func entryItemFromDTO(itemDTO request.CreateFiscalEntryItemDTO) *entity.FiscalEn
 		PurchaseOrderItemCode: itemDTO.PurchaseOrderItemCode,
 		MovimentaEstoque:      true,
 		GeraFinanceiro:        true,
+	}
+}
+
+// ibsCbsDaNotaManual soma o IBS/CBS das linhas no cabeçalho e marca o crédito
+// pela regra da entrada por XML: só a nota de 01/03/2027 em diante dá crédito.
+func ibsCbsDaNotaManual(e *entity.FiscalEntry) {
+	e.ValorIBS, e.ValorCBS = decimal.Zero, decimal.Zero
+	for _, it := range e.Itens {
+		it.GeraCreditoIBSCBS = entrada.GeraCreditoIBSCBS(e.DataEmissao, it.ValorIBS, it.ValorCBS)
+		e.ValorIBS, e.ValorCBS = e.ValorIBS.Add(it.ValorIBS), e.ValorCBS.Add(it.ValorCBS)
 	}
 }
 
@@ -283,10 +295,11 @@ func (uc *CreateFiscalEntryUseCase) criarDocumento(ctx context.Context, dto requ
 		}
 	}
 	entrada.AjustarValorContabil(itens, dto.ValorTotal)
+	entry.Itens = itens
+	ibsCbsDaNotaManual(entry)
 	if err := conciliacaoAutomatica(ctx, uc.Docs, entry.SupplierCode, itens); err != nil {
 		return nil, err
 	}
-	entry.Itens = itens
 	servico := &EntradaServico{Docs: uc.Docs, Fiscal: uc.Repo, Tolerancias: uc.Tolerances}
 	if err := servico.Preparar(ctx, entry); err != nil {
 		return nil, err

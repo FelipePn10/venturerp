@@ -143,6 +143,12 @@ func impostosDaCompetencia(competencia string) []string {
 }
 
 func calculateVencimento(competencia, imposto string, config *fiscalEntity.FiscalConfig) time.Time {
+	// IBS e CBS: o regulamento fixa a data (último dia útil do mês seguinte).
+	if imposto == "IBS" || imposto == "CBS" {
+		if d, ok := reforma.VencimentoIBSCBS(competencia); ok {
+			return d
+		}
+	}
 	parts := strings.Split(competencia, "/")
 	if len(parts) != 2 {
 		return time.Now().AddDate(0, 1, 15)

@@ -37,7 +37,7 @@ func TestNFSeGravaIBSCBSECobraPorForaSoEm2027(t *testing.T) {
 		ibs, cbs, conta string
 	}{
 		{"2026", time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), "0.1", "0.87", "100"},
-		{"2027", time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC), "0.1", "10.09", "110.19"},
+		{"2027", time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC), "0.1", "10.09", "110.19"},
 	}
 	for _, c := range casos {
 		t.Run(c.nome, func(t *testing.T) {
@@ -70,7 +70,7 @@ func TestNFSeDoSimplesNaoCalculaIBSCBS(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"autorizado","numero":"9"}`))
 	})
 	repo := &repoComIBSCBS{repoTransmissao: base}
-	base.created.DataEmissao = time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC)
+	base.created.DataEmissao = time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
 	base.created.OptanteSimples = true
 	base.created.ValorLiquido, base.created.CustomerCode = decimal.NewFromInt(100), codigo(1)
 	tit := &titulosFake{}
@@ -125,7 +125,7 @@ func TestNFSeMunicipalNaoCobraIBSCBSNoTitulo(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"autorizado","numero":"9"}`))
 	})
 	repo := &repoComIBSCBS{repoTransmissao: base}
-	base.created.DataEmissao = time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC)
+	base.created.DataEmissao = time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
 	base.created.ValorISS, base.created.ValorLiquido = decimal.NewFromInt(3), decimal.NewFromInt(100)
 	base.created.CustomerCode = codigo(1)
 	tit := &titulosFake{}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
 	"strconv"
 	"strings"
 	"time"
@@ -1148,13 +1149,27 @@ func (r *FinancialRepositoryPG) CreateTaxAssessment(ctx context.Context, t *enti
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// A chave única (empresa, imposto, competência) decide quem apura: o
-	// segundo clique não cria um segundo título no contas a pagar.
+	// A chave única (empresa, imposto, competência) decide quem apura. A
+	// competência se refaz (reapuração) enquanto o título do imposto não foi
+	// aprovado nem pago — inclusive a linha "a apurar" com o crédito gravado
+	// pela entrada aprovada no mês. Título aprovado ou pago trava a apuração.
+	var cpAnterior *int64
+	if err = tx.QueryRow(ctx, `SELECT cp_id FROM tax_assessments WHERE enterprise_id = $1 AND imposto = $2 AND competencia = $3 FOR UPDATE`,
+		empresa, t.Imposto, t.Competencia).Scan(&cpAnterior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
 	err = tx.QueryRow(ctx,
 		`INSERT INTO tax_assessments
 			(imposto, competencia, debitos, creditos, saldo_devedor, saldo_credor, status, data_vencimento, enterprise_id)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		 ON CONFLICT (enterprise_id, imposto, competencia) DO NOTHING
+		 ON CONFLICT (enterprise_id, imposto, competencia) DO UPDATE SET
+		     debitos = EXCLUDED.debitos, creditos = EXCLUDED.creditos,
+		     saldo_devedor = EXCLUDED.saldo_devedor, saldo_credor = EXCLUDED.saldo_credor,
+		     status = EXCLUDED.status, data_vencimento = EXCLUDED.data_vencimento, updated_at = NOW()
+		 WHERE tax_assessments.cp_id IS NULL OR EXISTS (
+		     SELECT 1 FROM contas_pagar c WHERE c.id = tax_assessments.cp_id AND c.enterprise_id = tax_assessments.enterprise_id
+		        AND (NOT c.is_active OR c.status = 'CANCELADO'
+		             OR (c.status_aprovacao = 'PENDENTE' AND c.status = 'PENDENTE' AND c.valor_pago = 0)))
 		 RETURNING id, created_at, updated_at`,
 		t.Imposto, t.Competencia,
 		t.Debitos, t.Creditos,
@@ -1168,7 +1183,31 @@ func (r *FinancialRepositoryPG) CreateTaxAssessment(ctx context.Context, t *enti
 	if err != nil {
 		return nil, fmt.Errorf("creating tax assessment: %w", err)
 	}
-	if cp != nil {
+	// O título anterior ainda vale? (pendente e ativo: só muda o valor)
+	var vigente bool
+	if cpAnterior != nil {
+		if err = tx.QueryRow(ctx, `SELECT is_active AND status <> 'CANCELADO' FROM contas_pagar WHERE id = $1 AND enterprise_id = $2`,
+			*cpAnterior, empresa).Scan(&vigente); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	switch {
+	case vigente && cp != nil:
+		if _, err = tx.Exec(ctx, `UPDATE contas_pagar SET valor_bruto = $1, data_vencimento = $2, updated_at = NOW() WHERE id = $3 AND enterprise_id = $4`,
+			cp.ValorBruto, cp.DataVencimento, *cpAnterior, empresa); err != nil {
+			return nil, err
+		}
+		t.CpID = cpAnterior
+	case vigente && cp == nil:
+		// Reapurada com saldo credor: não há mais imposto a recolher.
+		if _, err = tx.Exec(ctx, `UPDATE contas_pagar SET status = 'CANCELADO', is_active = FALSE, updated_at = NOW() WHERE id = $1 AND enterprise_id = $2`,
+			*cpAnterior, empresa); err != nil {
+			return nil, err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE tax_assessments SET cp_id = NULL WHERE id = $1`, t.ID); err != nil {
+			return nil, err
+		}
+	case cp != nil:
 		if err = inserirContaPagar(ctx, tx, empresa, cp); err != nil {
 			return nil, fmt.Errorf("criando o título do %s da competência %s: %w", t.Imposto, t.Competencia, err)
 		}
@@ -1176,6 +1215,10 @@ func (r *FinancialRepositoryPG) CreateTaxAssessment(ctx context.Context, t *enti
 			return nil, err
 		}
 		t.CpID = &cp.ID
+	default:
+		if _, err = tx.Exec(ctx, `UPDATE tax_assessments SET cp_id = NULL WHERE id = $1`, t.ID); err != nil {
+			return nil, err
+		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return nil, err
@@ -1255,11 +1298,27 @@ func (r *FinancialRepositoryPG) GetFiscalDebits(ctx context.Context, competencia
 	}
 	var icms, ipi, pis, cofins, ibs, cbs decimal.Decimal
 	// IBS e CBS vêm do retrato gravado na autorização (o que foi transmitido).
+	// A NF-e de entrada própria (nota de crédito da reforma, devolução de venda)
+	// devolve o IBS/CBS da venda: reduz o débito — só quando a venda de origem
+	// é de 2027 em diante (a de 2026 nunca debitou CBS/IBS). Entrada própria
+	// sem venda de origem não mexe no débito. A devolução de compra de 2026
+	// (que não creditou) também não debita.
 	if err := r.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(valor_icms),0), COALESCE(SUM(valor_ipi),0), COALESCE(SUM(valor_pis),0), COALESCE(SUM(valor_cofins),0),
-		        COALESCE(SUM(valor_ibs),0), COALESCE(SUM(valor_cbs),0)
-		   FROM fiscal_exits
-		  WHERE enterprise_id = $2 AND status = 'AUTHORIZED' AND to_char(data_emissao, 'MM/YYYY') = $1`, competencia, empresa).
+		`WITH notas AS (
+		    SELECT fe.valor_icms, fe.valor_ipi, fe.valor_pis, fe.valor_cofins, fe.valor_ibs, fe.valor_cbs,
+		           CASE WHEN fe.finalidade = 4 AND (SELECT en.data_emissao FROM fiscal_entries en
+		                         WHERE en.id = fe.fiscal_entry_id AND en.enterprise_id = fe.enterprise_id) < DATE '`+reforma.InicioCobrancaSQL+`' THEN 0
+		                WHEN COALESCE(fe.tipo_documento,1) <> 0 THEN 1
+		                WHEN COALESCE(
+		                       (SELECT o.data_emissao FROM fiscal_exits o WHERE o.id = fe.nota_ajustada_id AND o.enterprise_id = fe.enterprise_id),
+		                       (SELECT o.data_emissao FROM devolucoes_venda dv JOIN fiscal_exits o ON o.id = dv.fiscal_exit_id AND o.enterprise_id = dv.enterprise_id
+		                         WHERE dv.id = fe.devolucao_venda_id AND dv.enterprise_id = fe.enterprise_id)) >= DATE '`+reforma.InicioCobrancaSQL+`' THEN -1
+		                ELSE 0 END AS sinal
+		      FROM fiscal_exits fe
+		     WHERE fe.enterprise_id = $2 AND fe.status = 'AUTHORIZED' AND to_char(fe.data_emissao, 'MM/YYYY') = $1)
+		 SELECT COALESCE(SUM(valor_icms),0), COALESCE(SUM(valor_ipi),0), COALESCE(SUM(valor_pis),0), COALESCE(SUM(valor_cofins),0),
+		        COALESCE(SUM(sinal * valor_ibs),0), COALESCE(SUM(sinal * valor_cbs),0)
+		   FROM notas`, competencia, empresa).
 		Scan(&icms, &ipi, &pis, &cofins, &ibs, &cbs); err != nil {
 		return nil, fmt.Errorf("getting fiscal debits: %w", err)
 	}
@@ -1338,10 +1397,10 @@ func (r *FinancialRepositoryPG) GetFiscalCredits(ctx context.Context, competenci
 		        COALESCE(SUM(CASE WHEN fi.gera_credito_ipi THEN fi.valor_ipi ELSE 0 END),0),
 		        COALESCE(SUM(CASE WHEN fi.gera_credito_pis THEN fi.valor_pis ELSE 0 END),0),
 		        COALESCE(SUM(CASE WHEN fi.gera_credito_cofins THEN fi.valor_cofins ELSE 0 END),0),
-		        -- Só nota emitida de 2027 em diante dá crédito: o destaque de 2026 é
+		        -- Só nota emitida com a cobrança iniciada (01/03/2027) dá crédito: o destaque anterior é
 		        -- informativo, mesmo escriturado em 2027 (QA-083).
-		        COALESCE(SUM(CASE WHEN fi.gera_credito_ibscbs AND fe.data_emissao >= DATE '2027-01-01' THEN fi.valor_ibs ELSE 0 END),0),
-		        COALESCE(SUM(CASE WHEN fi.gera_credito_ibscbs AND fe.data_emissao >= DATE '2027-01-01' THEN fi.valor_cbs ELSE 0 END),0)
+		        COALESCE(SUM(CASE WHEN fi.gera_credito_ibscbs AND fe.data_emissao >= DATE '`+reforma.InicioCobrancaSQL+`' THEN fi.valor_ibs ELSE 0 END),0),
+		        COALESCE(SUM(CASE WHEN fi.gera_credito_ibscbs AND fe.data_emissao >= DATE '`+reforma.InicioCobrancaSQL+`' THEN fi.valor_cbs ELSE 0 END),0)
 		   FROM fiscal_entry_items fi
 		   JOIN fiscal_entries fe ON fe.id = fi.fiscal_entry_id
 		  WHERE fe.enterprise_id = $2 AND fe.is_active AND fe.status IN ('APPROVED','WRITTEN_OFF')

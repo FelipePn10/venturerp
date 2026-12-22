@@ -1,6 +1,8 @@
 package fiscal_uc
 
 import (
+	"time"
+
 	"context"
 	"testing"
 
@@ -44,8 +46,11 @@ type sugestaoFiscal struct {
 func (f sugestaoFiscal) GetFiscalConfig(context.Context) (*entity.FiscalConfig, error) {
 	return &entity.FiscalConfig{UFEmpresa: f.uf}, nil
 }
-func (f sugestaoFiscal) GetICMSInternal(context.Context, string) (*decimal.Decimal, *decimal.Decimal, error) {
+func (f sugestaoFiscal) GetICMSInternal(_ context.Context, _ string, em time.Time) (*decimal.Decimal, *decimal.Decimal, error) {
 	v := decimal.RequireFromString("0.18")
+	if !em.IsZero() && !em.Before(time.Date(2027, 3, 11, 0, 0, 0, 0, time.UTC)) {
+		v = decimal.RequireFromString("0.19") // mudança agendada pela data
+	}
 	return &v, nil, nil
 }
 func (f sugestaoFiscal) GetICMSInterstate(context.Context, string, string) (*decimal.Decimal, error) {
@@ -123,5 +128,23 @@ func TestConciliacao_ItemEscolhidoUsaConversaoDoVinculo(t *testing.T) {
 	usarVinculoDoItemEscolhido(it, map[string][]repository.ItemCandidate{"F1-7": {{Code: 7, ItemSupplierID: &link, ConversionFactor: &fator, XMLUOM: &uom}}})
 	if it.ItemSupplierID == nil || *it.ItemSupplierID != 99 || !it.QuantidadeEstoque.Equal(decimal.NewFromInt(24)) {
 		t.Fatalf("vínculo/conversão: %+v", it)
+	}
+}
+
+// A sugestão de ICMS vale pela data de emissão da nota do fornecedor, não pelo
+// dia da digitação (nota de 10/03 lançada depois de 11/03 segue a alíquota de 10/03).
+func TestSugestao_AliquotaInternaPelaDataDaNota(t *testing.T) {
+	forn := int64(1)
+	for _, c := range []struct {
+		em   time.Time
+		want float64
+	}{{time.Date(2027, 3, 10, 0, 0, 0, 0, time.UTC), 18}, {time.Date(2027, 3, 11, 0, 0, 0, 0, time.UTC), 19}} {
+		out, err := casoSugestao().Execute(context.Background(), ConsultaSugestaoItem{SupplierCode: &forn, CodigoFornecedor: "f1-7", UFEmitente: "SP", DataEmissao: c.em})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.AliqICMS == nil || *out.AliqICMS != c.want {
+			t.Fatalf("nota de %s: icms %v, quer %v", c.em.Format("02/01"), out.AliqICMS, c.want)
+		}
 	}
 }

@@ -49,6 +49,8 @@ func XMLDaPrevia(p NFEPayload, d DadosDaPrevia) []byte {
 	b.leaf("tpEmis", "1")
 	b.leaf("tpAmb", "2")
 	b.leaf("finNFe", strconv.Itoa(p.FinalidadeEmissao))
+	b.leaf("tpNFDebito", p.TipoNotaDebito)
+	b.leaf("tpNFCredito", p.TipoNotaCredito)
 	b.leaf("indFinal", strconv.Itoa(p.ConsumidorFinal))
 	b.leaf("indPres", strconv.Itoa(p.PresencaComprador))
 	b.leaf("indIntermed", "0")
@@ -60,6 +62,13 @@ func XMLDaPrevia(p NFEPayload, d DadosDaPrevia) []byte {
 			b.leaf("refNFe", soDigitos(r.ChaveNFe))
 			b.close("NFref")
 		}
+	}
+	if g := p.CompraGov; g != nil {
+		b.open("gCompraGov")
+		b.leaf("tpEnteGov", strconv.Itoa(g.Ente))
+		b.leaf("pRedutor", v4(g.Redutor))
+		b.leaf("tpOperGov", strconv.Itoa(g.Operacao))
+		b.close("gCompraGov")
 	}
 	b.close("ide")
 
@@ -82,6 +91,9 @@ func XMLDaPrevia(p NFEPayload, d DadosDaPrevia) []byte {
 	b.close("enderEmit")
 	b.leaf("IE", soDigitos(d.IE))
 	b.leaf("CRT", strconv.Itoa(emit.RegimeTributario))
+	if p.RegimeIBSCBS > 0 {
+		b.leaf("tpRegimeIBSCBS", strconv.Itoa(p.RegimeIBSCBS))
+	}
 	b.close("emit")
 
 	dest := p.Destinatario
@@ -306,67 +318,83 @@ func (b *xmlb) detPrevia(it NFEItem, t *totaisPrevia) {
 	b.leaf("indTot", "1")
 	b.leaf("xPed", strings.TrimSpace(it.PedidoCompra))
 	b.leaf("nFCI", it.NumeroFCI)
+	b.leaf("cAtivSN", it.AtividadeSimples)
 	b.close("prod")
 
 	b.open("imposto")
-	b.icmsPrevia(it, t)
-	if it.CodigoSituacaoTributariaIPI != "" {
-		b.open("IPI")
-		enq := soDigitos(it.EnquadramentoIPI)
-		if enq == "" {
-			enq = "999"
-		}
-		b.leaf("cEnq", enq)
-		switch it.CodigoSituacaoTributariaIPI {
-		case "00", "49", "50", "99":
-			base := it.BaseIPI
-			if base == 0 && it.ValorIPI > 0 {
-				base = it.ValorBruto
+	// Nota de crédito/débito: só o IBS/CBS (B25-80).
+	if !it.SoIBSCBS {
+		b.icmsPrevia(it, t)
+		if it.CodigoSituacaoTributariaIPI != "" {
+			b.open("IPI")
+			enq := soDigitos(it.EnquadramentoIPI)
+			if enq == "" {
+				enq = "999"
 			}
-			b.open("IPITrib")
-			b.leaf("CST", it.CodigoSituacaoTributariaIPI)
-			b.leaf("vBC", v2(base))
-			b.leaf("pIPI", v4(it.AliquotaIPI))
-			b.leaf("vIPI", v2(it.ValorIPI))
-			b.close("IPITrib")
-		default:
-			b.open("IPINT")
-			b.leaf("CST", it.CodigoSituacaoTributariaIPI)
-			b.close("IPINT")
+			b.leaf("cEnq", enq)
+			switch it.CodigoSituacaoTributariaIPI {
+			case "00", "49", "50", "99":
+				base := it.BaseIPI
+				if base == 0 && it.ValorIPI > 0 {
+					base = it.ValorBruto
+				}
+				b.open("IPITrib")
+				b.leaf("CST", it.CodigoSituacaoTributariaIPI)
+				b.leaf("vBC", v2(base))
+				b.leaf("pIPI", v4(it.AliquotaIPI))
+				b.leaf("vIPI", v2(it.ValorIPI))
+				b.close("IPITrib")
+			default:
+				b.open("IPINT")
+				b.leaf("CST", it.CodigoSituacaoTributariaIPI)
+				b.close("IPINT")
+			}
+			b.close("IPI")
+			soma(&t.vIPI, it.ValorIPI)
 		}
-		b.close("IPI")
-		soma(&t.vIPI, it.ValorIPI)
-	}
-	base := basePISCOFINS(it)
-	b.contribPrevia("PIS", it.CodigoSituacaoTributariaPIS, base, it.AliquotaPIS, it.ValorPIS)
-	b.contribPrevia("COFINS", it.CodigoSituacaoTributariaCOFINS, base, it.AliquotaCOFINS, it.ValorCOFINS)
-	soma(&t.vPIS, it.ValorPIS)
-	soma(&t.vCOFINS, it.ValorCOFINS)
-	if g := it.UFDest; g != nil {
-		b.open("ICMSUFDest")
-		b.leaf("vBCUFDest", v2(g.Base))
-		baseFCP := 0.0
-		if g.PercentualFCP > 0 {
-			baseFCP = g.Base
+		base := basePISCOFINS(it)
+		b.contribPrevia("PIS", it.CodigoSituacaoTributariaPIS, base, it.AliquotaPIS, it.ValorPIS)
+		b.contribPrevia("COFINS", it.CodigoSituacaoTributariaCOFINS, base, it.AliquotaCOFINS, it.ValorCOFINS)
+		soma(&t.vPIS, it.ValorPIS)
+		soma(&t.vCOFINS, it.ValorCOFINS)
+		if g := it.UFDest; g != nil {
+			b.open("ICMSUFDest")
+			b.leaf("vBCUFDest", v2(g.Base))
+			baseFCP := 0.0
+			if g.PercentualFCP > 0 {
+				baseFCP = g.Base
+			}
+			b.leaf("vBCFCPUFDest", v2(baseFCP))
+			b.leaf("pFCPUFDest", v4(g.PercentualFCP))
+			b.leaf("pICMSUFDest", v4(g.AliquotaInterna))
+			b.leaf("pICMSInter", v2(g.AliquotaInterestadual))
+			b.leaf("pICMSInterPart", v4(100))
+			b.leaf("vFCPUFDest", v2(g.ValorFCP))
+			b.leaf("vICMSUFDest", v2(g.ValorDestino))
+			b.leaf("vICMSUFRemet", v2(0))
+			b.close("ICMSUFDest")
+			t.temUFDest = true
+			soma(&t.vFCPUFDest, g.ValorFCP)
+			soma(&t.vICMSUFDest, g.ValorDestino)
 		}
-		b.leaf("vBCFCPUFDest", v2(baseFCP))
-		b.leaf("pFCPUFDest", v4(g.PercentualFCP))
-		b.leaf("pICMSUFDest", v4(g.AliquotaInterna))
-		b.leaf("pICMSInter", v2(g.AliquotaInterestadual))
-		b.leaf("pICMSInterPart", v4(100))
-		b.leaf("vFCPUFDest", v2(g.ValorFCP))
-		b.leaf("vICMSUFDest", v2(g.ValorDestino))
-		b.leaf("vICMSUFRemet", v2(0))
-		b.close("ICMSUFDest")
-		t.temUFDest = true
-		soma(&t.vFCPUFDest, g.ValorFCP)
-		soma(&t.vICMSUFDest, g.ValorDestino)
 	}
 	if g := it.IBSCBS; g != nil {
 		t.temIBSCBS = true
 		b.open("IBSCBS")
 		b.leaf("CST", g.CST)
 		b.leaf("cClassTrib", g.ClassTrib)
+		if sn := g.Simples; sn != nil {
+			b.open("gTribSN")
+			b.open("gIBSSN")
+			b.leaf("pIBSSN", v4(sn.AliqIBS))
+			b.leaf("vIBSSN", v2(sn.ValorIBS))
+			b.close("gIBSSN")
+			b.open("gCBSSN")
+			b.leaf("pCBSSN", v4(sn.AliqCBS))
+			b.leaf("vCBSSN", v2(sn.ValorCBS))
+			b.close("gCBSSN")
+			b.close("gTribSN")
+		}
 		if !g.SemValores {
 			b.open("gIBSCBS")
 			b.leaf("vBC", v2(g.Base))
@@ -386,6 +414,16 @@ func (b *xmlb) detPrevia(it NFEItem, t *totaisPrevia) {
 			b.redPrevia(g.ComReducao, g.RedCBS, g.EfetCBS)
 			b.leaf("vCBS", v2(g.ValorCBS))
 			b.close("gCBS")
+			if gv := g.Gov; gv != nil {
+				b.open("gTribCompraGov")
+				b.leaf("pAliqIBSUF", v4(gv.AliqIBSUF))
+				b.leaf("vTribIBSUF", v2(gv.ValorIBSUF))
+				b.leaf("pAliqIBSMun", v4(gv.AliqIBSMun))
+				b.leaf("vTribIBSMun", v2(gv.ValorIBSMun))
+				b.leaf("pAliqCBS", v4(gv.AliqCBS))
+				b.leaf("vTribCBS", v2(gv.ValorCBS))
+				b.close("gTribCompraGov")
+			}
 			b.close("gIBSCBS")
 			soma(&t.vBCIBSCBS, g.Base)
 			soma(&t.vIBSUF, g.ValorIBSUF)

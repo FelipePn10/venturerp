@@ -38,7 +38,7 @@ func notaDaTransicao(emissao time.Time) (*fiscalentity.FiscalExit, []*fiscalenti
 
 func TestNotaDe2027SomaIBSCBSNoTotalESemPISCOFINS(t *testing.T) {
 	ctx := context.Background()
-	nota, itens := notaDaTransicao(time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC))
+	nota, itens := notaDaTransicao(time.Date(2027, 3, 4, 0, 0, 0, 0, time.UTC))
 	cfg := configBase()
 	rt, err := resolverReformaDaNota(ctx, nil, nota, itens, cfg)
 	if err != nil {
@@ -120,28 +120,43 @@ func TestNotaDe2026NaoMudaOTotal(t *testing.T) {
 }
 
 // Linha sem CST de PIS/COFINS gravado: em 2026 vai o "01" de sempre; em 2027
-// não vai grupo. CST explícito (devolução de venda de 2026) fica.
+// não vai grupo. CST explícito só fica em nota que se refere a outra
+// (devolução, complementar, ajuste): a devolução de venda de 2026 espelha a
+// original. Em nota normal de 2027 (ex.: o CST 49 do retorno de
+// beneficiamento) ele sai.
 func TestSemPISCOFINSPadraoSoEm2027(t *testing.T) {
 	explicito := "98"
 	items := []*fiscalentity.FiscalExitItem{{ID: 1}, {ID: 2, CstPIS: &explicito, CstCOFINS: &explicito}}
 	montar := func() []focusnfe.NFEItem {
 		return []focusnfe.NFEItem{
 			{CodigoSituacaoTributariaPIS: "01", CodigoSituacaoTributariaCOFINS: "01"},
-			{CodigoSituacaoTributariaPIS: "98", CodigoSituacaoTributariaCOFINS: "98"},
+			{CodigoSituacaoTributariaPIS: "98", CodigoSituacaoTributariaCOFINS: "98", AliquotaPIS: 1.65, ValorPIS: 16.5, AliquotaCOFINS: 7.6, ValorCOFINS: 76},
 		}
 	}
 	it26 := montar()
-	semPISCOFINSPadrao(it26, items, time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC))
+	semPISCOFINSPadrao(it26, items, time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC), 1)
 	if it26[0].CodigoSituacaoTributariaPIS != "01" {
 		t.Fatalf("2026 mudou: %+v", it26[0])
 	}
 	it27 := montar()
-	semPISCOFINSPadrao(it27, items, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	semPISCOFINSPadrao(it27, items, time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC), 4)
 	if it27[0].CodigoSituacaoTributariaPIS != "" || it27[0].CodigoSituacaoTributariaCOFINS != "" {
 		t.Fatalf("2027 sem CST gravado levou PIS/COFINS: %+v", it27[0])
 	}
 	if it27[1].CodigoSituacaoTributariaPIS != "98" {
-		t.Fatalf("CST explícito foi apagado: %+v", it27[1])
+		t.Fatalf("CST explícito da devolução foi apagado: %+v", it27[1])
+	}
+	normal := montar()
+	semPISCOFINSPadrao(normal, items, time.Date(2027, 3, 4, 0, 0, 0, 0, time.UTC), 1)
+	if normal[1].CodigoSituacaoTributariaPIS != "" || normal[1].CodigoSituacaoTributariaCOFINS != "" {
+		t.Fatalf("nota normal de 2027 manteve CST de PIS/COFINS: %+v", normal[1])
+	}
+	// Sem CST o valor iria sozinho para a Focus (pis_valor > 0) e a SEFAZ rejeitaria.
+	if normal[1].ValorPIS != 0 || normal[1].AliquotaPIS != 0 || normal[1].ValorCOFINS != 0 || normal[1].AliquotaCOFINS != 0 {
+		t.Fatalf("nota normal de 2027 ficou com alíquota/valor de PIS/COFINS sem CST: %+v", normal[1])
+	}
+	if it27[1].ValorPIS != 16.5 {
+		t.Fatalf("devolução perdeu o valor do PIS da nota original: %+v", it27[1])
 	}
 }
 

@@ -31,7 +31,7 @@ func TestEntradaDe2027SomaIBSCBSNoFornecedorENaoReduzOCusto(t *testing.T) {
 		t.Fatalf("custo 2026: %s", c)
 	}
 
-	jan27 := &entity.FiscalEntry{DataEmissao: time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC), Itens: []*entity.FiscalEntryItem{item(true)}}
+	jan27 := &entity.FiscalEntry{DataEmissao: time.Date(2027, 3, 10, 0, 0, 0, 0, time.UTC), Itens: []*entity.FiscalEntryItem{item(true)}}
 	if _, aPagar, alvos, residuo := PlanoFinanceiro(jan27); !aPagar.Equal(d("1105")) || len(residuo) != 0 || !alvos[entity.ChaveConta{PlanoContasID: plano}].Equal(d("1105")) {
 		t.Fatalf("2027: a pagar %s alvos %v residuo %v", aPagar, alvos, residuo)
 	}

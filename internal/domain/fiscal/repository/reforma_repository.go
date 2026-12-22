@@ -32,6 +32,18 @@ type ReformaTributariaRepository interface {
 	// CandidatosDaNota devolve, por linha da nota da empresa, o cClassTrib do
 	// item, do CFOP e da classificação fiscal vigente na emissão.
 	CandidatosDaNota(ctx context.Context, exitID int64) (map[int64]reforma.Candidatos, error)
+	// CompraGovDaNota: ente governamental do cliente da nota (0 = não é) e o
+	// redutor das compras governamentais do ano da emissão (zero sem cadastro).
+	CompraGovDaNota(ctx context.Context, exitID int64) (reforma.CompraGov, error)
+	// CreditoPresumidoResiduos: compras de resíduos sólidos (cClassTrib 410016)
+	// da competência, com o crédito presumido do art. 170.
+	CreditoPresumidoResiduos(ctx context.Context, ano, mes int) ([]reforma.LinhaCreditoPresumido, error)
+	// Cadastro da compra governamental: clientes da empresa que são entes e o
+	// redutor nacional por ano (global).
+	ClientesEntesGovernamentais(ctx context.Context) ([]reforma.ClienteEnte, error)
+	DefinirEnteDoCliente(ctx context.Context, code int64, ente *int) error
+	ListarRedutoresCompraGov(ctx context.Context) ([]reforma.RedutorDoAno, error)
+	SalvarRedutorCompraGov(ctx context.Context, ano int, redutor decimal.Decimal, observacao *string, actor uuid.UUID) error
 	// CandidatosDasLinhas faz o mesmo para linhas sem nota, na data dada; o
 	// resultado vem na ordem das linhas (DoItem sempre vazio).
 	CandidatosDasLinhas(ctx context.Context, data time.Time, linhas []reforma.LinhaCandidata) ([]reforma.Candidatos, error)
@@ -41,6 +53,10 @@ type ReformaTributariaRepository interface {
 	// Parametros devolve o modo da empresa (sem cadastro: automático).
 	Parametros(ctx context.Context) (reforma.Parametros, error)
 	SalvarParametros(ctx context.Context, p reforma.Parametros, actor uuid.UUID) error
+
+	// FatosDaProntidao levanta o que a prontidão de 2027 avalia (CFOPs usados
+	// em notas autorizadas a partir de desde).
+	FatosDaProntidao(ctx context.Context, desde time.Time) (reforma.FatosDaEmpresa, error)
 
 	// GravarRetrato registra o que foi transmitido, linha a linha, e os totais.
 	GravarRetrato(ctx context.Context, exitID int64, itens []reforma.RetratoItem, totalIBS, totalCBS decimal.Decimal) error

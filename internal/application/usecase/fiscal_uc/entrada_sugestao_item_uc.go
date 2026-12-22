@@ -1,6 +1,8 @@
 package fiscal_uc
 
 import (
+	"time"
+
 	"context"
 	"fmt"
 	"strings"
@@ -30,6 +32,8 @@ type ConsultaSugestaoItem struct {
 	ItemCode         *int64
 	CodigoFornecedor string
 	UFEmitente       string
+	// DataEmissao da nota do fornecedor: a alíquota interna vale por ela (zero = hoje).
+	DataEmissao time.Time
 }
 
 func (uc *SugestaoItemEntradaUseCase) Execute(ctx context.Context, q ConsultaSugestaoItem) (*response.SugestaoItemEntradaResponse, error) {
@@ -82,7 +86,7 @@ func (uc *SugestaoItemEntradaUseCase) Execute(ctx context.Context, q ConsultaSug
 	if err := uc.preencherPreco(ctx, q.SupplierCode, item.Code, out); err != nil {
 		return nil, err
 	}
-	if err := uc.preencherAliquotas(ctx, q.UFEmitente, item, out); err != nil {
+	if err := uc.preencherAliquotas(ctx, q.UFEmitente, q.DataEmissao, item, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -151,7 +155,7 @@ func (uc *SugestaoItemEntradaUseCase) preencherPreco(ctx context.Context, suppli
 
 // preencherAliquotas consulta as tabelas fiscais: IPI pelo NCM e ICMS pela rota
 // entre as UFs (mercadoria importada interestadual é 4%, Res. SF 13/2012).
-func (uc *SugestaoItemEntradaUseCase) preencherAliquotas(ctx context.Context, ufEmitente string, item repository.ItemCandidate, out *response.SugestaoItemEntradaResponse) error {
+func (uc *SugestaoItemEntradaUseCase) preencherAliquotas(ctx context.Context, ufEmitente string, emissao time.Time, item repository.ItemCandidate, out *response.SugestaoItemEntradaResponse) error {
 	cem := decimal.NewFromInt(100)
 	if out.NCM != "" {
 		ipi, err := uc.Docs.NCMIPIRates(ctx, []string{out.NCM})
@@ -177,7 +181,7 @@ func (uc *SugestaoItemEntradaUseCase) preencherAliquotas(ctx context.Context, uf
 	var aliq *decimal.Decimal
 	switch {
 	case ufEmitente == ufEmpresa:
-		if aliq, _, err = uc.Fiscal.GetICMSInternal(ctx, ufEmitente); err != nil {
+		if aliq, _, err = uc.Fiscal.GetICMSInternal(ctx, ufEmitente, emissao); err != nil {
 			return err
 		}
 	case origemImportada(item.Origem):

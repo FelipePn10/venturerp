@@ -5,6 +5,7 @@ package fiscal_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,14 +181,19 @@ func TestReformaTributariaPorEmpresa(t *testing.T) {
 	}
 
 	// Cobrança do IBS/CBS (2027): por empresa; sem cadastro, POR_FORA.
-	if err := repo.SalvarParametros(a.Ctx, reforma.Parametros{Modo: reforma.ModoAutomatico, Cobranca: reforma.CobrancaEmbutida}, actor); err != nil {
+	// Simples Nacional (NT 2026.005): alíquotas efetivas, atividade e opção.
+	ibsSN, cbsSN := d("0.4210"), d("1.9300")
+	simples := reforma.ParametrosSimples{AliqIBS: &ibsSN, AliqCBS: &cbsSN, Atividade: "02", RegimeRegular: true}
+	if err := repo.SalvarParametros(a.Ctx, reforma.Parametros{Modo: reforma.ModoAutomatico, Cobranca: reforma.CobrancaEmbutida, Simples: simples}, actor); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := repo.Parametros(a.Ctx); err != nil || p.Cobranca != reforma.CobrancaEmbutida {
+	if p, err := repo.Parametros(a.Ctx); err != nil || p.Cobranca != reforma.CobrancaEmbutida || p.Simples.AliqIBS == nil || !p.Simples.AliqIBS.Equal(ibsSN) ||
+		!p.Simples.AliqCBS.Equal(cbsSN) || p.Simples.Atividade != "02" || !p.Simples.RegimeRegular {
 		t.Fatalf("A: %+v %v", p, err)
 	}
-	if p, err := repo.Parametros(b.Ctx); err != nil || p.Cobranca != reforma.CobrancaPorFora || p.Modo != reforma.ModoAutomatico {
-		t.Fatalf("B herdou a cobrança da A: %+v %v", p, err)
+	if p, err := repo.Parametros(b.Ctx); err != nil || p.Cobranca != reforma.CobrancaPorFora || p.Modo != reforma.ModoAutomatico ||
+		p.Simples.AliqIBS != nil || p.Simples.RegimeRegular {
+		t.Fatalf("B herdou a cobrança ou o Simples da A: %+v %v", p, err)
 	}
 
 	// A nota lida pela empresa traz o IBS/CBS do retrato (ValorCobrado de 2027).
@@ -226,5 +232,96 @@ func TestNCMComIPIMantidoNaZonaFranca(t *testing.T) {
 		if x.Ncm == ncm && !x.IPIMantidoZFM {
 			t.Fatal("a lista perdeu a marca da Zona Franca")
 		}
+	}
+}
+
+// Prontidão de 2027: o CFOP especial usado pela A sem cClassTrib aparece na A e
+// não na B; as contas e os parâmetros são de cada empresa.
+func TestProntidaoIsoladaPorEmpresa(t *testing.T) {
+	pool := testutil.Pool(t)
+	base := context.Background()
+	actor := testutil.Actor(t, pool)
+	a, b := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		ids := []int64{a.ID, b.ID}
+		pool.Exec(base, `DELETE FROM fiscal_exit_items WHERE fiscal_exit_id IN (SELECT id FROM fiscal_exits WHERE enterprise_id = ANY($1))`, ids)
+		pool.Exec(base, `DELETE FROM fiscal_exits WHERE enterprise_id = ANY($1)`, ids)
+		pool.Exec(base, `DELETE FROM ibscbs_cfop_classificacoes WHERE enterprise_id = ANY($1)`, ids)
+		pool.Exec(base, `DELETE FROM ibscbs_parametros WHERE enterprise_id = ANY($1)`, ids)
+		pool.Exec(base, `DELETE FROM nfse WHERE enterprise_id = ANY($1)`, ids)
+		pool.Exec(base, `DELETE FROM accounting_posting_params WHERE enterprise_id = ANY($1)`, ids)
+		pool.Exec(base, `DELETE FROM accounting_accounts WHERE plan_id IN (SELECT id FROM accounting_plans WHERE enterprise_id = ANY($1))`, ids)
+		pool.Exec(base, `DELETE FROM accounting_plans WHERE enterprise_id = ANY($1)`, ids)
+	})
+	repo := fiscalrepo.NewReformaPG(pool)
+	hoje := time.Now()
+	nota := func(emp testutil.Empresa, cfop string) {
+		t.Helper()
+		var id int64
+		if err := pool.QueryRow(base, `INSERT INTO fiscal_exits(numero_nf,data_emissao,cfop,natureza_operacao,created_by,enterprise_id,status)
+			VALUES($1,$2::date,$3,'Teste',$4,$5,'AUTHORIZED') RETURNING id`, testutil.UniqueCode()%1_000_000, hoje, cfop, actor, emp.ID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		testutil.Exec(t, pool, `INSERT INTO fiscal_exit_items(fiscal_exit_id,sequence,cfop,quantity,unit_price,total_price) VALUES($1,1,$2,1,10,10)`, id, cfop)
+	}
+	nota(a, "5910")
+	nota(a, "5101")
+	desde := hoje.AddDate(-1, 0, 0)
+	// IPI de 2026 num NCM sem a marca da Zona Franca (o NCM não precisa estar na tabela).
+	ncm := fmt.Sprintf("99%06d", testutil.UniqueCode()%1_000_000)
+	testutil.Exec(t, pool, `UPDATE fiscal_exit_items SET ncm = $1, valor_ipi = 5 WHERE cfop = '5101'
+		AND fiscal_exit_id IN (SELECT id FROM fiscal_exits WHERE enterprise_id = $2)`, ncm, a.ID)
+	// NFS-e da A sem NBS.
+	testutil.Exec(t, pool, `INSERT INTO nfse(data_emissao,item_lista_servico,discriminacao,codigo_municipio,valor_servicos,enterprise_id,created_by)
+		VALUES($1::date,'14.05','Serviço','4106902',100,$2,$3)`, hoje, a.ID, actor)
+	// A contabiliza as saídas, sem as contas de IBS/CBS; a entrada não é contabilizada.
+	var plano, forn int64
+	if err := pool.QueryRow(base, `INSERT INTO accounting_plans(plan_number,description,valid_from,status,enterprise_id) VALUES($1,'Prontidão','2020-01-01','A',$2) RETURNING id`,
+		testutil.UniqueCode()%1_000_000+800_000, a.ID).Scan(&plano); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(base, `INSERT INTO accounting_accounts(plan_id,account_number,description,nature_code,valid_from,is_analytic) VALUES($1,'2.1.1','Fornecedores','C','2020-01-01',TRUE) RETURNING id`,
+		plano).Scan(&forn); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Exec(t, pool, `INSERT INTO accounting_posting_params(enterprise_id,plan_id,fornecedores_account_id,contabilizar_saidas,contabilizar_entrada) VALUES($1,$2,$3,TRUE,FALSE)`, a.ID, plano, forn)
+
+	fa, err := repo.FatosDaProntidao(a.Ctx, desde)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fa.CFOPsSemClassTrib) != 1 || fa.CFOPsSemClassTrib[0] != "5910" || fa.ParametrosGravados {
+		t.Fatalf("A: %+v", fa)
+	}
+	if fa.NFSeSemNBS != 1 || len(fa.NCMsComIPI) != 1 || fa.NCMsComIPI[0] != ncm {
+		t.Fatalf("A: NFS-e sem NBS e NCM com IPI: %+v", fa)
+	}
+	// Só as contas que a contabilização usa: saídas sim (vendas e a recolher), entrada não (a recuperar).
+	if len(fa.ContasFaltando) != 4 || strings.Contains(strings.Join(fa.ContasFaltando, ","), "recuperar") {
+		t.Fatalf("A: contas cobradas %v", fa.ContasFaltando)
+	}
+	fb, err := repo.FatosDaProntidao(b.Ctx, desde)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fb.CFOPsSemClassTrib) != 0 || fb.NFSeSemNBS != 0 || len(fb.NCMsComIPI) != 0 || len(fb.ContasFaltando) != 0 {
+		t.Fatalf("B viu dados da A (ou cobrou contas de quem não contabiliza): %+v", fb)
+	}
+
+	// Com o cClassTrib do 5910 cadastrado pela A, a pendência some; o modo
+	// gravado pela A não aparece para a B.
+	if err := repo.SalvarCFOP(a.Ctx, "5910", "410001", nil, actor); err != nil {
+		t.Fatal(err)
+	}
+	motivo := "teste"
+	ibsSN, cbsSN := decimal.RequireFromString("0.42"), decimal.RequireFromString("1.93")
+	if err := repo.SalvarParametros(a.Ctx, reforma.Parametros{Modo: reforma.ModoSomenteAtual, Cobranca: reforma.CobrancaPorFora, Motivo: &motivo,
+		Simples: reforma.ParametrosSimples{AliqIBS: &ibsSN, AliqCBS: &cbsSN}}, actor); err != nil {
+		t.Fatal(err)
+	}
+	if fa, _ = repo.FatosDaProntidao(a.Ctx, desde); len(fa.CFOPsSemClassTrib) != 0 || !fa.ParametrosGravados || fa.Modo != reforma.ModoSomenteAtual || !fa.SimplesPronto {
+		t.Fatalf("A depois do cadastro: %+v", fa)
+	}
+	if fb, _ = repo.FatosDaProntidao(b.Ctx, desde); fb.ParametrosGravados || fb.Modo != reforma.ModoAutomatico || fb.SimplesPronto {
+		t.Fatalf("B herdou os parâmetros da A: %+v", fb)
 	}
 }

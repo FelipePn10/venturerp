@@ -74,6 +74,15 @@ func contabilizarSaida(ctx context.Context, c SaidaContabil, exit *entity.Fiscal
 	if len(faltando) > 0 {
 		return []string{"a contabilização das saídas está ligada, mas " + strings.Join(faltando, "; ") + ": a venda não foi contabilizada"}
 	}
+	return gravarLoteDaSaida(ctx, c, p, exit, ls, "da venda")
+}
+
+// gravarLoteDaSaida confere as contas no plano e grava o lote da nota (origem
+// saída: o cancelamento o estorna).
+func gravarLoteDaSaida(ctx context.Context, c SaidaContabil, p *repository.AccountingPostingParams, exit *entity.FiscalExit, ls []contabilizacao.Lancamento, oque string) []string {
+	if len(ls) == 0 {
+		return nil
+	}
 	ids := map[int64]bool{}
 	for _, l := range ls {
 		ids[l.DebitoID], ids[l.CreditoID] = true, true
@@ -84,18 +93,47 @@ func contabilizarSaida(ctx context.Context, c SaidaContabil, exit *entity.Fiscal
 	}
 	validas, err := c.ValidAccountingAccounts(ctx, p.PlanID, lista)
 	if err != nil {
-		return []string{"contabilização da venda não feita: " + err.Error()}
+		return []string{"contabilização " + oque + " não feita: " + err.Error()}
 	}
 	for _, id := range lista {
 		if !validas[id] {
-			return []string{fmt.Sprintf("a conta contábil %d não é analítica do plano configurado: a venda não foi contabilizada", id)}
+			return []string{fmt.Sprintf("a conta contábil %d não é analítica do plano configurado: o lançamento %s não foi feito", id, oque)}
 		}
 	}
 	lote := contabilizacao.Lote{PlanID: p.PlanID, Data: exit.DataEmissao, Prefixo: "NFS", SourceType: contabilizacao.OrigemSaida, SourceID: exit.ID, Lancamentos: ls}
 	if err := c.GravarLoteContabil(ctx, lote); err != nil {
-		return []string{"contabilização da venda não feita: " + err.Error()}
+		return []string{"contabilização " + oque + " não feita: " + err.Error()}
 	}
 	return nil
+}
+
+// contabilizarAjuste lança a nota de crédito/débito autorizada pelo IBS/CBS
+// transmitido (retrato). Falta de conta vira aviso, como na venda.
+func contabilizarAjuste(ctx context.Context, c SaidaContabil, exit *entity.FiscalExit) []string {
+	if c == nil || exit == nil || !exit.NotaDeAjuste() {
+		return nil
+	}
+	p, err := c.AccountingParams(ctx)
+	if err != nil {
+		return []string{"contabilização da nota de ajuste não feita: " + err.Error()}
+	}
+	if p == nil || !p.ContabilizarSaidas {
+		return nil
+	}
+	ibs, cbs, err := c.TributosReformaDaSaida(ctx, exit.ID)
+	if err != nil {
+		return []string{"contabilização da nota de ajuste não feita: " + err.Error()}
+	}
+	credito := exit.Finalidade == entity.FinalidadeNotaCredito
+	ls, faltando := contabilizacao.NotaAjuste(contabilizacao.Ajuste{Credito: credito, Valor: moedaF(exit.ValorProdutos), IBS: moedaF(ibs), CBS: moedaF(cbs),
+		Historico: fmt.Sprintf("NF-e %d/%s", exit.NumeroNF, exit.Serie)}, contabilizacao.ContasSaida{
+		Clientes: p.ClientesAccountID, Receita: p.ReceitaVendasAccountID,
+		IBSVendas: p.IBSVendasAccountID, IBSRecolher: p.IBSRecolherAccountID, CBSVendas: p.CBSVendasAccountID, CBSRecolher: p.CBSRecolherAccountID,
+	})
+	if len(faltando) > 0 {
+		return []string{"a contabilização das saídas está ligada, mas " + strings.Join(faltando, "; ") + ": a nota de ajuste não foi contabilizada"}
+	}
+	return gravarLoteDaSaida(ctx, c, p, exit, ls, "da nota de ajuste")
 }
 
 // desfazerSaida devolve o estoque e estorna a contabilização da nota cancelada.

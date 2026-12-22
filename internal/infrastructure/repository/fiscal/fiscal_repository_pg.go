@@ -157,7 +157,7 @@ func (r *FiscalRepositoryPG) ListEntries(ctx context.Context) ([]*entity.FiscalE
 		        valor_produtos, valor_frete, valor_seguro, valor_desconto,
 		        valor_ipi, valor_icms, valor_pis, valor_cofins, valor_total,
 		        tipo_documento, purchase_order_code, cte_code, status, xml_path, notes,
-		        is_active, created_at, updated_at, created_by, supplier_code
+		        is_active, created_at, updated_at, created_by, supplier_code, valor_ibs, valor_cbs, valor_is
 		 FROM public.fiscal_entries WHERE enterprise_id=$1 ORDER BY created_at DESC`, enterpriseID)
 	if err != nil {
 		return nil, fmt.Errorf("listing fiscal entries: %w", err)
@@ -177,7 +177,7 @@ func (r *FiscalRepositoryPG) ListEntriesByStatus(ctx context.Context, status ent
 		        valor_produtos, valor_frete, valor_seguro, valor_desconto,
 		        valor_ipi, valor_icms, valor_pis, valor_cofins, valor_total,
 		        tipo_documento, purchase_order_code, cte_code, status, xml_path, notes,
-		        is_active, created_at, updated_at, created_by, supplier_code
+		        is_active, created_at, updated_at, created_by, supplier_code, valor_ibs, valor_cbs, valor_is
 		 FROM public.fiscal_entries WHERE status = $1 AND enterprise_id=$2 ORDER BY created_at DESC`, status, enterpriseID)
 	if err != nil {
 		return nil, fmt.Errorf("listing fiscal entries by status: %w", err)
@@ -252,7 +252,7 @@ func scanEntries(rows pgx.Rows) ([]*entity.FiscalEntry, error) {
 			&e.ValorProdutos, &e.ValorFrete, &e.ValorSeguro, &e.ValorDesconto,
 			&e.ValorIPI, &e.ValorICMS, &e.ValorPIS, &e.ValorCOFINS, &e.ValorTotal,
 			&e.TipoDocumento, &e.PurchaseOrderCode, &e.CteCode, &e.Status, &e.XmlPath, &e.Notes,
-			&e.IsActive, &e.CreatedAt, &e.UpdatedAt, &e.CreatedBy, &e.SupplierCode,
+			&e.IsActive, &e.CreatedAt, &e.UpdatedAt, &e.CreatedBy, &e.SupplierCode, &e.ValorIBS, &e.ValorCBS, &e.ValorIS,
 		); err != nil {
 			return nil, fmt.Errorf("scanning fiscal entry: %w", err)
 		}
@@ -300,9 +300,10 @@ func (r *FiscalRepositoryPG) CreateExit(ctx context.Context, e *entity.FiscalExi
 			 dest_codigo_municipio, dest_cep, dest_email, dest_telefone, customer_code,
 			 customer_material_remittance_id, finalidade, nfe_referenciada, fiscal_entry_id, supplier_code,
 			 finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id,
-			 tipo_frete, shipping_carrier_id, transportador, local_entrega, suframa_destinatario)
+			 tipo_frete, shipping_carrier_id, transportador, local_entrega, suframa_destinatario,
+			 tipo_nota_ajuste, nota_ajustada_id)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,
-		         $33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57)
+		         $33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59)
 		 RETURNING id, is_active, created_at, updated_at`,
 		e.ChaveAcesso, e.NumeroNF, e.Serie, e.DataEmissao, e.DataSaida,
 		e.CnpjDestinatario, e.RazaoSocialDestinatario, e.IEDestinatario, e.UFDestinatario,
@@ -316,6 +317,7 @@ func (r *FiscalRepositoryPG) CreateExit(ctx context.Context, e *entity.FiscalExi
 		e.CustomerMaterialRemittanceID, finalidadeOuVenda(e.Finalidade), e.NFeReferenciada, e.FiscalEntryID, e.SupplierCode,
 		e.FinalidadeCompra, e.InvoiceTypeID, e.InformacoesComplementares, tipoOuSaida(e.TipoDocumento), e.DevolucaoVendaID,
 		e.TipoFrete, e.ShippingCarrierID, jsonOuNulo(e.Transportador), jsonOuNulo(e.LocalEntrega), e.SuframaDestinatario,
+		e.TipoNotaAjuste, e.NotaAjustadaID,
 	).Scan(&e.ID, &e.IsActive, &e.CreatedAt, &e.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("creating fiscal exit: %w", err)
@@ -376,7 +378,7 @@ func (r *FiscalRepositoryPG) GetExitByID(ctx context.Context, id int64) (*entity
 		        dest_codigo_municipio, dest_cep, dest_email, dest_telefone, customer_code,
 		        finalidade, nfe_referenciada, fiscal_entry_id, supplier_code, finalidade_compra, invoice_type_id, informacoes_complementares, tipo_documento, devolucao_venda_id,
 		        tipo_frete, shipping_carrier_id, transportador, local_entrega, suframa_destinatario,
-		        COALESCE(valor_ibs, 0), COALESCE(valor_cbs, 0)
+		        COALESCE(valor_ibs, 0), COALESCE(valor_cbs, 0), tipo_nota_ajuste, nota_ajustada_id
 		 FROM public.fiscal_exits WHERE id = $1 AND enterprise_id=$2`, id, enterpriseID,
 	).Scan(&e.ID, &e.ChaveAcesso, &e.NumeroNF, &e.Serie, &e.DataEmissao, &e.DataSaida,
 		&e.CnpjDestinatario, &e.RazaoSocialDestinatario, &e.IEDestinatario, &e.UFDestinatario,
@@ -390,7 +392,7 @@ func (r *FiscalRepositoryPG) GetExitByID(ctx context.Context, id int64) (*entity
 		&e.DestCodigoMunicipio, &e.DestCEP, &e.DestEmail, &e.DestTelefone, &e.CustomerCode,
 		&e.Finalidade, &e.NFeReferenciada, &e.FiscalEntryID, &e.SupplierCode, &e.FinalidadeCompra, &e.InvoiceTypeID, &e.InformacoesComplementares, &e.TipoDocumento, &e.DevolucaoVendaID,
 		&e.TipoFrete, &e.ShippingCarrierID, &transportador, &localEntrega, &e.SuframaDestinatario,
-		&e.ValorIBS, &e.ValorCBS)
+		&e.ValorIBS, &e.ValorCBS, &e.TipoNotaAjuste, &e.NotaAjustadaID)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, errorsuc.NewNotFoundError(fmt.Sprintf("nota fiscal de saída %d não encontrada", id))
@@ -891,10 +893,23 @@ func (r *FiscalRepositoryPG) GetICMSInterstate(ctx context.Context, originUF, de
 	return &aliq, nil
 }
 
-func (r *FiscalRepositoryPG) GetICMSInternal(ctx context.Context, uf string) (*decimal.Decimal, *decimal.Decimal, error) {
+// icmsInternoNaData: a alíquota interna de cada UF na data — a última da
+// agenda já vigente nessa data e, sem nenhuma, a de icms_internal.
+const icmsInternoNaData = `
+	SELECT i.uf, COALESCE(a.aliq_icms, i.aliq_icms), COALESCE(f.aliq_fcp, i.aliq_fcp)
+	  FROM public.icms_internal i
+	  LEFT JOIN LATERAL (SELECT g.aliq_icms FROM public.icms_internal_agenda g
+	                      WHERE g.uf = i.uf AND g.vigente_desde <= $1::date
+	                      ORDER BY g.vigente_desde DESC LIMIT 1) a ON TRUE
+	  LEFT JOIN LATERAL (SELECT g.aliq_fcp FROM public.icms_internal_agenda g
+	                      WHERE g.uf = i.uf AND g.vigente_desde <= $1::date AND g.aliq_fcp IS NOT NULL
+	                      ORDER BY g.vigente_desde DESC LIMIT 1) f ON TRUE
+	 WHERE i.is_active = TRUE`
+
+func (r *FiscalRepositoryPG) GetICMSInternal(ctx context.Context, uf string, em time.Time) (*decimal.Decimal, *decimal.Decimal, error) {
 	var aliqICMS, aliqFCP decimal.Decimal
 	err := r.db.QueryRow(ctx,
-		`SELECT aliq_icms, aliq_fcp FROM public.icms_internal WHERE uf = $1 AND is_active = TRUE`, uf,
+		`SELECT aliq_icms, aliq_fcp FROM (`+icmsInternoNaData+`) x(uf, aliq_icms, aliq_fcp) WHERE uf = $2`, diaDaNota(em), uf,
 	).Scan(&aliqICMS, &aliqFCP)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -925,9 +940,8 @@ func (r *FiscalRepositoryPG) ListICMSInterstate(ctx context.Context) (map[string
 	return result, rows.Err()
 }
 
-func (r *FiscalRepositoryPG) ListICMSInternal(ctx context.Context) (map[string]struct{ ICMS, FCP decimal.Decimal }, error) {
-	rows, err := r.db.Query(ctx,
-		`SELECT uf, aliq_icms, aliq_fcp FROM public.icms_internal WHERE is_active = TRUE`)
+func (r *FiscalRepositoryPG) ListICMSInternal(ctx context.Context, em time.Time) (map[string]struct{ ICMS, FCP decimal.Decimal }, error) {
+	rows, err := r.db.Query(ctx, icmsInternoNaData, diaDaNota(em))
 	if err != nil {
 		return nil, fmt.Errorf("listing ICMS internal: %w", err)
 	}
@@ -1259,10 +1273,20 @@ func (r *FiscalRepositoryPG) UpsertICMSInterstate(ctx context.Context, originUF,
 	return nil
 }
 
+// UpsertICMSInternal: a correção feita pela tela vale a partir de hoje. Com
+// agenda já em vigor na UF, entra como linha de hoje na agenda (o passado e as
+// mudanças futuras ficam); sem agenda vigente, muda a alíquota base.
 func (r *FiscalRepositoryPG) UpsertICMSInternal(ctx context.Context, uf string, aliqICMS, aliqFCP decimal.Decimal) error {
+	// Com agenda já em vigor, a correção entra como linha de hoje: os documentos
+	// de antes continuam com a alíquota da época. Sem agenda vigente, muda a base.
 	_, err := r.db.Exec(ctx,
-		`INSERT INTO public.icms_internal (uf, aliq_icms, aliq_fcp, is_active)
-		 VALUES ($1, $2, $3, true)
+		`WITH em_vigor AS (SELECT EXISTS (SELECT 1 FROM public.icms_internal_agenda WHERE uf = $1 AND vigente_desde <= CURRENT_DATE) AS sim),
+		 agenda AS (
+		   INSERT INTO public.icms_internal_agenda (uf, vigente_desde, aliq_icms, aliq_fcp, fonte)
+		   SELECT $1, CURRENT_DATE, $2, $3, 'alteração manual' FROM em_vigor WHERE sim
+		   ON CONFLICT (uf, vigente_desde) DO UPDATE SET aliq_icms = EXCLUDED.aliq_icms, aliq_fcp = EXCLUDED.aliq_fcp, fonte = EXCLUDED.fonte)
+		 INSERT INTO public.icms_internal (uf, aliq_icms, aliq_fcp, is_active)
+		 SELECT $1, $2, $3, true FROM em_vigor WHERE NOT sim
 		 ON CONFLICT (uf) DO UPDATE SET aliq_icms = EXCLUDED.aliq_icms, aliq_fcp = EXCLUDED.aliq_fcp, is_active = true`,
 		uf, aliqICMS, aliqFCP)
 	if err != nil {
@@ -1577,4 +1601,12 @@ func (r *FiscalRepositoryPG) NotasSemXML(ctx context.Context, max int) ([]NotaSe
 		}
 	}
 	return out, nil
+}
+
+// diaDaNota: a data (sem hora) que escolhe a alíquota; zero = hoje do processo.
+func diaDaNota(em time.Time) string {
+	if em.IsZero() {
+		em = time.Now()
+	}
+	return em.Format("2006-01-02")
 }

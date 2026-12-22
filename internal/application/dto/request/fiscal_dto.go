@@ -58,21 +58,24 @@ type CreateFiscalEntryItemDTO struct {
 	SupplierItemCode *string `json:"supplier_item_code,omitempty"`
 	// LembrarVinculo memoriza o código do fornecedor para este item: a próxima
 	// nota dele já vem conciliada.
-	LembrarVinculo        bool            `json:"lembrar_vinculo,omitempty"`
-	UOM                   *string         `json:"uom,omitempty"`
-	Ncm                   *string         `json:"ncm,omitempty"`
-	Cfop                  string          `json:"cfop"`
-	Quantity              decimal.Decimal `json:"quantity"`
-	UnitPrice             decimal.Decimal `json:"unit_price"`
-	TotalPrice            decimal.Decimal `json:"total_price"`
-	BaseICMS              decimal.Decimal `json:"base_icms"`
-	AliqICMS              decimal.Decimal `json:"aliq_icms"`
-	ValorICMS             decimal.Decimal `json:"valor_icms"`
-	BaseIPI               decimal.Decimal `json:"base_ipi"`
-	AliqIPI               decimal.Decimal `json:"aliq_ipi"`
-	ValorIPI              decimal.Decimal `json:"valor_ipi"`
-	ValorPIS              decimal.Decimal `json:"valor_pis"`
-	ValorCOFINS           decimal.Decimal `json:"valor_cofins"`
+	LembrarVinculo bool            `json:"lembrar_vinculo,omitempty"`
+	UOM            *string         `json:"uom,omitempty"`
+	Ncm            *string         `json:"ncm,omitempty"`
+	Cfop           string          `json:"cfop"`
+	Quantity       decimal.Decimal `json:"quantity"`
+	UnitPrice      decimal.Decimal `json:"unit_price"`
+	TotalPrice     decimal.Decimal `json:"total_price"`
+	BaseICMS       decimal.Decimal `json:"base_icms"`
+	AliqICMS       decimal.Decimal `json:"aliq_icms"`
+	ValorICMS      decimal.Decimal `json:"valor_icms"`
+	BaseIPI        decimal.Decimal `json:"base_ipi"`
+	AliqIPI        decimal.Decimal `json:"aliq_ipi"`
+	ValorIPI       decimal.Decimal `json:"valor_ipi"`
+	ValorPIS       decimal.Decimal `json:"valor_pis"`
+	ValorCOFINS    decimal.Decimal `json:"valor_cofins"`
+	// IBS/CBS destacados na nota (de 01/03/2027 em diante vão por fora e dão crédito).
+	ValorIBS              decimal.Decimal `json:"valor_ibs"`
+	ValorCBS              decimal.Decimal `json:"valor_cbs"`
 	CstICMS               *string         `json:"cst_icms,omitempty"`
 	CstIPI                *string         `json:"cst_ipi,omitempty"`
 	CstPIS                *string         `json:"cst_pis,omitempty"`

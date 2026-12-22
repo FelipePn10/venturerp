@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/fiscal_uc"
 	"github.com/FelipePn10/panossoerp/internal/interfaces/http/handler/security"
@@ -23,6 +24,14 @@ func (h *SugestaoItemEntradaHandler) Sugerir(w http.ResponseWriter, r *http.Requ
 	consulta := fiscal_uc.ConsultaSugestaoItem{
 		CodigoFornecedor: strings.TrimSpace(q.Get("codigo_fornecedor")),
 		UFEmitente:       strings.ToUpper(strings.TrimSpace(q.Get("uf_emitente"))),
+	}
+	if v := strings.TrimSpace(q.Get("data_emissao")); v != "" {
+		em, err := time.Parse("2006-01-02", v)
+		if err != nil {
+			security.RespondError(w, http.StatusBadRequest, "data de emissão inválida (use AAAA-MM-DD)")
+			return
+		}
+		consulta.DataEmissao = em
 	}
 	for campo, destino := range map[string]**int64{"supplier_code": &consulta.SupplierCode, "item_code": &consulta.ItemCode} {
 		v := strings.TrimSpace(q.Get(campo))
