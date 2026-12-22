@@ -5,6 +5,7 @@ package customer_material_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,5 +82,38 @@ func TestNotaQueJuntaDuasRemessas(t *testing.T) {
 		if p := a.recarregar(t, r.ID).NotaPendente; p != nil {
 			t.Fatalf("remessa %d ainda mostra pendência depois da autorização", r.ID)
 		}
+	}
+}
+
+// QA-116: duas notas abertas não baixam a mesma remessa — a segunda é recusada
+// dentro da transação da baixa (a leitura prévia no caso de uso não basta: as
+// duas leriam "sem pendência" ao mesmo tempo).
+func TestSegundaNotaAbertaNaMesmaRemessaRecusada(t *testing.T) {
+	a := montar(t)
+	r1 := a.remessa(t, "10")
+	r2 := a.remessa(t, "8")
+	r3 := a.remessa(t, "5")
+	nota := func(numero int, principal int64) int64 {
+		var id int64
+		if err := a.pool.QueryRow(a.ctx, `INSERT INTO fiscal_exits(numero_nf,serie,data_emissao,cfop,natureza_operacao,status,created_by,enterprise_id,customer_material_remittance_id,source_type)
+			VALUES($5,'1',$1::date,'5124','TESTE','DRAFT',$2::uuid,$3,$4,'BENEFICIAMENTO') RETURNING id`,
+			time.Now(), a.userID, a.enterpriseID, principal, numero).Scan(&id); err != nil {
+			t.Fatalf("criando a nota: %v", err)
+		}
+		t.Cleanup(func() { testutil.Exec(t, a.pool, `DELETE FROM fiscal_exits WHERE id = $1`, id) })
+		return id
+	}
+	n1, n2 := nota(81, r1.ID), nota(82, r3.ID)
+	if _, err := a.repo.RegistrarMovimentosDaNota(a.ctx, n1, []domrepo.MovimentoDaNota{
+		{RemittanceItemID: r1.Itens[0].ID, MovementType: entity.MovimentoRetorno, Quantity: "1", CFOP: "5902"},
+		{RemittanceItemID: r2.Itens[0].ID, MovementType: entity.MovimentoRetorno, Quantity: "1", CFOP: "5902"},
+	}, a.userID); err != nil {
+		t.Fatalf("primeira nota: %v", err)
+	}
+	if _, err := a.repo.RegistrarMovimentosDaNota(a.ctx, n2, []domrepo.MovimentoDaNota{
+		{RemittanceItemID: r3.Itens[0].ID, MovementType: entity.MovimentoRetorno, Quantity: "1", CFOP: "5902"},
+		{RemittanceItemID: r2.Itens[0].ID, MovementType: entity.MovimentoRetorno, Quantity: "1", CFOP: "5902"},
+	}, a.userID); err == nil || !strings.Contains(err.Error(), "ainda não autorizada") {
+		t.Fatalf("segunda nota aberta na mesma remessa: %v", err)
 	}
 }

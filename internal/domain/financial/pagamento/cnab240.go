@@ -245,7 +245,7 @@ func detalhes(cfg Config, lote int, p Pagamento) []string {
 	tipo, doc := inscricao(p.Documento)
 	var bb string
 	if p.Meio == PIX {
-		bb = c + "B" + alfa(FormaDeIniciacao(p.ChavePix), 3) + tipo + num(doc, 14) + alfa("", 35) + alfa("", 60) + alfa(p.ChavePix, 99) + alfa("", 6) + alfa("", 8)
+		bb = c + "B" + alfa(FormaDeIniciacao(p.ChavePix), 3) + tipo + num(doc, 14) + alfa("", 35) + alfa("", 60) + chavePix(p.ChavePix, 99) + alfa("", 6) + alfa("", 8)
 	} else {
 		bb = c + "B" + alfa("", 3) + tipo + num(doc, 14) + alfa("", 30) + num("", 5) + alfa("", 15) + alfa("", 15) + alfa("", 20) +
 			num("", 5) + alfa("", 3) + alfa("", 2) + data + valor(p.Valor, 15) + valor(decimal.Zero, 15) + valor(decimal.Zero, 15) +
@@ -365,9 +365,18 @@ func LerRetorno(conteudo string) ([]Ocorrencia, error) {
 		if strings.TrimSpace(l) == "" {
 			continue
 		}
-		if len(l) < 240 {
-			return nil, fmt.Errorf("linha %d tem %d posições: o CNAB 240 tem 240", n, len(l))
+		// Posição é caractere, não byte: o nome acentuado em UTF-8 vira um
+		// caractere só e as colunas seguintes não andam.
+		rs := []rune(l)
+		if len(rs) < 240 {
+			return nil, fmt.Errorf("linha %d tem %d posições: o CNAB 240 tem 240", n, len(rs))
 		}
+		for i, c := range rs {
+			if c > 126 {
+				rs[i] = '?'
+			}
+		}
+		l = string(rs)
 		if l[7] != '3' {
 			continue
 		}
@@ -538,6 +547,21 @@ func num(s string, n int) string {
 
 var semAcento = strings.NewReplacer("Á", "A", "À", "A", "Â", "A", "Ã", "A", "É", "E", "Ê", "E", "Í", "I", "Ó", "O", "Ô", "O", "Õ", "O",
 	"Ú", "U", "Ü", "U", "Ç", "C", "Ñ", "N")
+
+// chavePix: a chave vai como está no DICT — a aleatória (EVP) e o e-mail
+// diferenciam maiúsculas; só sai o que não é ASCII imprimível.
+func chavePix(s string, n int) string {
+	t := []rune(strings.TrimSpace(s))
+	for i, r := range t {
+		if r > 126 || r < 32 {
+			t[i] = ' '
+		}
+	}
+	if len(t) > n {
+		t = t[:n]
+	}
+	return string(t) + strings.Repeat(" ", n-len(t))
+}
 
 func alfa(s string, n int) string {
 	t := []rune(semAcento.Replace(strings.ToUpper(strings.TrimSpace(s))))

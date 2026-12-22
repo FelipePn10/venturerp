@@ -27,6 +27,7 @@ var rotasColetivas = []string{
 	"/api/employee-rh/payroll/", "/api/employee-rh/payroll/{id}", "/api/employee-rh/payroll/suggestion",
 	"/api/employee-rh/provisions/{id}", "/api/employee-rh/provisions/preview",
 	"/api/employee-rh/ponto/month", "/api/employee-rh/ponto/closings/{id}", "/api/employee-rh/ponto/closings/{id}/csv",
+	"/api/employee-rh/ponto/closings/{id}/accountant", "/api/employee-rh/payroll/{id}/files/{arquivo}",
 	"/api/employee-rh/health/absences", "/api/employee-rh/health/exams-due",
 }
 
@@ -131,7 +132,9 @@ func (l *LGPD) Relatorio(ctx context.Context, t *entity.Titular) ([]entity.Secao
 	const maximo = 2000
 	out := []entity.Secao{}
 	for _, r := range refs {
-		if !tabelasDaPessoa[r.tabela] {
+		// Outras colunas de employees (gestor de alguém) apontam para a ficha
+		// de OUTRA pessoa: só contagem.
+		if !tabelasDaPessoa[r.tabela] || (r.tabela == "employees" && r.coluna != "id") {
 			var n int
 			q := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE %s = $1`, pgx.Identifier{r.tabela}.Sanitize(), pgx.Identifier{r.coluna}.Sanitize())
 			if err := l.pool.QueryRow(ctx, q, t.ID).Scan(&n); err != nil {
@@ -215,19 +218,28 @@ func (l *LGPD) Anonimizar(ctx context.Context, codigo int64, motivo string, hoje
 		`DELETE FROM employee_personal_data WHERE enterprise_id = $1 AND employee_id = $2`,
 		`DELETE FROM employee_dependents WHERE enterprise_id = $1 AND employee_id = $2`,
 		`DELETE FROM employee_contacts WHERE enterprise_id = $1 AND employee_id = $2`,
+		// A delegação da ausência fica no histórico das aprovações, cancelada.
+		`UPDATE aprovacao_delegacoes d SET cancelada_at = NOW(), cancelada_by = $3
+		   FROM employee_absences x
+		  WHERE x.enterprise_id = $1 AND x.employee_id = $2 AND d.absence_id = x.id AND d.cancelada_at IS NULL`,
 		// atestados, ASO e certificados: as linhas saem e a varredura de órfãos tira o arquivo do disco
 		`DELETE FROM employee_absences WHERE enterprise_id = $1 AND employee_id = $2`,
 		`DELETE FROM occupational_exams WHERE enterprise_id = $1 AND employee_id = $2`,
 		`DELETE FROM payroll_payslips WHERE enterprise_id = $1 AND employee_id = $2`,
 		`UPDATE training_records SET certificate_file_id = NULL, instructor = NULL, notes = NULL WHERE enterprise_id = $1 AND employee_id = $2`,
 	} {
-		if _, err := tx.Exec(ctx, q, empresa, id); err != nil {
+		args := []any{empresa, id}
+		if strings.Contains(q, "$3") {
+			args = append(args, by)
+		}
+		if _, err := tx.Exec(ctx, q, args...); err != nil {
 			return fmt.Errorf("anonimizando: %w", err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE employees SET name = 'EX-FUNCIONÁRIO ' || code, social_name = NULL, work_email = NULL, work_phone = NULL,
 		       notes = NULL, termination_notes = NULL, badge_code = NULL, pin_hash = NULL, pin_updated_at = NULL, user_id = NULL,
+		       hourly_cost = 0,
 		       anonymized_at = NOW(), anonymized_by = $3, anonymization_reason = $4, updated_by = $3, updated_at = NOW()
 		 WHERE enterprise_id = $1 AND id = $2`, empresa, id, by, motivo); err != nil {
 		return err

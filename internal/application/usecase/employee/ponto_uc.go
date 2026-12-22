@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"fmt"
+	"github.com/FelipePn10/panossoerp/internal/pkg/datetime"
 	"strings"
 	"time"
 
@@ -31,7 +32,7 @@ type PontoStore interface {
 	Periodo(ctx context.Context, mes time.Time, codigo int64) (*ponto.Periodo, error)
 	IncluirBatida(ctx context.Context, codigo int64, em time.Time, motivo string, by uuid.UUID) (int64, error)
 	DesconsiderarBatida(ctx context.Context, id int64, motivo string, by uuid.UUID) error
-	Fechar(ctx context.Context, mes time.Time, linhas []ponto.LinhaFechamento, by uuid.UUID) (int64, error)
+	Fechar(ctx context.Context, mes time.Time, linhas []ponto.LinhaFechamento, lido time.Time, by uuid.UUID) (int64, error)
 	Reabrir(ctx context.Context, id int64, by uuid.UUID) error
 	Fechamentos(ctx context.Context, ano int) ([]ponto.Fechamento, error)
 	Fechamento(ctx context.Context, id int64) (*ponto.Fechamento, error)
@@ -85,7 +86,12 @@ func (uc *PontoUseCase) SalvarConfiguracao(ctx context.Context, dto Configuracao
 	if dto.Tolerancia < 0 || dto.Tolerancia > 10 {
 		return nil, errorsuc.NewValidationError("tolerância de 0 a 10 minutos por dia (CLT art. 58 §1º)")
 	}
-	ini, err := time.Parse("2006-01-02", dto.Inicio)
+	// A leitura devolve a data em RFC 3339 (2026-09-01T00:00:00Z): vale o dia.
+	inicio := strings.TrimSpace(dto.Inicio)
+	if len(inicio) > 10 && inicio[10] == 'T' {
+		inicio = inicio[:10]
+	}
+	ini, err := time.Parse("2006-01-02", inicio)
 	if err != nil || ini.Day() != 1 {
 		return nil, errorsuc.NewValidationError("o banco começa no 1º dia de um mês (AAAA-MM-01)")
 	}
@@ -344,7 +350,7 @@ func (uc *PontoUseCase) Fechar(ctx context.Context, m string) (*ponto.Fechamento
 	if uc.Now != nil {
 		agora = uc.Now()
 	}
-	if !time.Date(agora.Year(), agora.Month(), agora.Day(), 0, 0, 0, 0, time.UTC).After(mes.AddDate(0, 1, -1)) {
+	if !datetime.HojeNaEmpresa(ctx, uc.Store, agora).After(mes.AddDate(0, 1, -1)) {
 		return nil, errorsuc.NewValidationError("o mês ainda não terminou")
 	}
 	per, err := uc.Store.Periodo(ctx, mes, 0)
@@ -366,7 +372,7 @@ func (uc *PontoUseCase) Fechar(ctx context.Context, m string) (*ponto.Fechamento
 	if len(pend) > 0 {
 		return nil, errorsuc.NewValidationError("trate os dias pendentes antes de fechar: " + strings.Join(pend, ", "))
 	}
-	id, err := uc.Store.Fechar(ctx, mes, linhas, by)
+	id, err := uc.Store.Fechar(ctx, mes, linhas, per.LidoEm, by)
 	if err != nil {
 		return nil, err
 	}

@@ -7,6 +7,7 @@
 package employee_test
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/employee"
+	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/employee/entity"
 	repo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/employee"
 	notificationrepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/notification"
@@ -143,7 +145,17 @@ func TestPeriodoAquisitivoDeFerias(t *testing.T) {
 	if _, err := uc.AddAbsence(a.Ctx, carla, employee.AbsenceDTO{Kind: "FERIAS", StartsOn: "2027-01-04", EndsOn: "2027-01-23", ApprovalSubstituteCode: sub(outra)}); err == nil {
 		t.Fatal("substituto de outra empresa aceito")
 	}
-	exec(`UPDATE employees SET user_id = $1 WHERE id = $2`, login("Davi"), daviID)
+	daviUser := login("Davi")
+	exec(`UPDATE employees SET user_id = $1 WHERE id = $2`, daviUser, daviID)
+	// QA-097: quem não é administrador não delega as aprovações de outra
+	// pessoa pela ausência (nem para si).
+	rh := *uc
+	rh.Auth = fakeAuth{user: daviUser}
+	if _, err := rh.AddAbsence(a.Ctx, carla, employee.AbsenceDTO{Kind: "FOLGA", StartsOn: "2027-01-04", EndsOn: "2027-01-04", ApprovalSubstituteCode: sub(davi)}); err == nil ||
+		!strings.Contains(err.Error(), "administrador") {
+		t.Fatalf("usuário comum se fez substituto da CARLA pela ausência: %v", err)
+	}
+	uc.Auth = fakeAuth{user: actor, admin: true}
 	fer, err := uc.AddAbsence(a.Ctx, carla, employee.AbsenceDTO{Kind: "FERIAS", StartsOn: "2027-01-04", EndsOn: "2027-01-23", ApprovalSubstituteCode: sub(davi)})
 	if err != nil || fer.SubstituteName != "DAVI" {
 		t.Fatalf("férias com substituto: %v %+v", err, fer)
@@ -162,6 +174,15 @@ func TestPeriodoAquisitivoDeFerias(t *testing.T) {
 	_ = pool.QueryRow(t.Context(), `SELECT count(*) FROM aprovacao_delegacoes WHERE absence_id=$1`, fer.ID).Scan(&n)
 	if n != 0 {
 		t.Fatal("a delegação ficou depois de apagar a ausência")
+	}
+	// QA-115: delegação já existente no período é conflito (409), não erro 500.
+	testutil.Exec(t, pool, `INSERT INTO aprovacao_delegacoes (enterprise_id, titular, substituto, inicio, fim, motivo, created_by)
+		SELECT $1, c.user_id, d.user_id, '2027-02-01', '2027-02-05', 'viagem', $2 FROM employees c, employees d
+		 WHERE c.enterprise_id = $1 AND c.code = $3 AND d.enterprise_id = $1 AND d.code = $4`, a.ID, actor, carla, davi)
+	_, err = uc.AddAbsence(a.Ctx, carla, employee.AbsenceDTO{Kind: "FOLGA", StartsOn: "2027-02-02", EndsOn: "2027-02-02", ApprovalSubstituteCode: sub(davi)})
+	var conflito *errorsuc.ConflictError
+	if !errors.As(err, &conflito) || !strings.Contains(err.Error(), "já há delegação") {
+		t.Fatalf("delegação sobreposta deveria ser conflito com a mensagem do banco: %T %v", err, err)
 	}
 	t.Log("✓ substituto nas aprovações junto com a ausência")
 

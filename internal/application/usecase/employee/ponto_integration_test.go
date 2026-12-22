@@ -5,6 +5,7 @@
 package employee_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -81,6 +82,23 @@ func TestPontoEBancoDeHoras(t *testing.T) {
 	}
 	if _, err := uc.SalvarConfiguracao(ctx, employee.ConfiguracaoPontoDTO{ValidadeMeses: 6, Tolerancia: 15, Inicio: "2026-09-01"}); err == nil {
 		t.Fatal("tolerância de 15 min aceita")
+	}
+	if _, err := uc.SalvarConfiguracao(ctx, employee.ConfiguracaoPontoDTO{ValidadeMeses: 6, Tolerancia: 10, Inicio: "2026-09-01"}); err != nil {
+		t.Fatal(err)
+	}
+	// QA-108: a tela devolve o que leu (start_date em RFC 3339) trocando só a tolerância.
+	lida, err := uc.Configuracao(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bruto, _ := json.Marshal(lida)
+	var devolvida employee.ConfiguracaoPontoDTO
+	if err := json.Unmarshal(bruto, &devolvida); err != nil {
+		t.Fatal(err)
+	}
+	devolvida.Tolerancia = 5
+	if _, err := uc.SalvarConfiguracao(ctx, devolvida); err != nil {
+		t.Fatalf("gravar de volta a configuração lida (%s): %v", devolvida.Inicio, err)
 	}
 	if _, err := uc.SalvarConfiguracao(ctx, employee.ConfiguracaoPontoDTO{ValidadeMeses: 6, Tolerancia: 10, Inicio: "2026-09-01"}); err != nil {
 		t.Fatal(err)

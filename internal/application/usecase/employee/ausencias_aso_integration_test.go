@@ -320,6 +320,18 @@ func TestAusenciasASOEquipeEEncargos(t *testing.T) {
 	if lb, err := uc.LaborCharges(b.Ctx); err != nil || lb.Origin != "PADRAO_REAL" {
 		t.Fatalf("a folha da A entrou nos encargos da B: %v %+v", err, lb)
 	}
+	// QA-115: horista sem carga semanal não tem salário mensal calculável —
+	// fica fora dos dois lados, como quem não tem salário (Bruno).
+	caioID, _ := pessoa(a.ID, "CAIO HORISTA")
+	exec(`UPDATE employees SET weekly_hours = NULL WHERE id = $1`, caioID)
+	exec(`INSERT INTO employee_personal_data(employee_id,enterprise_id,salary,salary_type) VALUES($1,$2,20,'HORISTA')
+		ON CONFLICT (employee_id) DO UPDATE SET salary=20, salary_type='HORISTA'`, caioID, a.ID)
+	exec(`INSERT INTO payroll_lines(enterprise_id,run_id,kind,employee_id,amount,due_date) VALUES($1,$2,'LIQUIDO',$3,1500,CURRENT_DATE)`, a.ID, run2, caioID)
+	// 2.700 + 1.800 + 900 × 1.800/4.300 = 4.876,74 sobre 4.000.
+	if l, err = uc.LaborCharges(a.Ctx); err != nil || !l.Cost.Equal(decimal.RequireFromString("4876.74")) ||
+		!l.Salaries.Equal(decimal.RequireFromString("4000")) || !l.Pct.Equal(decimal.RequireFromString("45.62")) {
+		t.Fatalf("horista sem carga semanal: %v %+v", err, l)
+	}
 	vinte := "20"
 	if _, err := semRH.SaveLaborCharges(a.Ctx, employee.LaborChargesDTO{ManualPct: &vinte}); err == nil {
 		t.Fatal("quem não é do RH ajustou os encargos")

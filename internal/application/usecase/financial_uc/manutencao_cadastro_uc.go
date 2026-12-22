@@ -257,7 +257,10 @@ func (uc *UpdatePlanoContasUseCase) Execute(ctx context.Context, id int64, dto r
 	novo.Descricao = strings.TrimSpace(dto.Descricao)
 	novo.Tipo = strings.ToUpper(strings.TrimSpace(dto.Tipo))
 	novo.Natureza = strings.ToUpper(strings.TrimSpace(dto.Natureza))
-	novo.ParentCode = textoOuNulo(dto.ParentCode)
+	// Ausente mantém o pai (chamada parcial); "" é que tira.
+	if dto.ParentCode != nil {
+		novo.ParentCode = textoOuNulo(dto.ParentCode)
+	}
 	if novo.Codigo == "" {
 		novo.Codigo = atual.Codigo
 	}

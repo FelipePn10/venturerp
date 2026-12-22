@@ -35,6 +35,11 @@ func TestLerAFD671e1510(t *testing.T) {
 	if _, err := LerAFD("000000001" + "3" + "2027-13-04T07:58:00-0300" + "011144477735" + "ABCD"); err == nil {
 		t.Fatal("data inválida passou")
 	}
+	// QA-113: marcação do REP-A não leva o CRC-16 — a linha tem 46 posições.
+	a, err = LerAFD("000000005" + "3" + "2027-01-04T07:58:00-0300" + "011144477735")
+	if err != nil || a.Formato != "671" || a.Marcacoes[0].CPF != "11144477735" {
+		t.Fatalf("REP-A (46 posições): %v %+v", err, a)
+	}
 	if _, err := LerAFD("qualquer coisa"); err == nil {
 		t.Fatal("arquivo sem marcação passou")
 	}
@@ -188,5 +193,22 @@ func TestMarcacaoImparNaoEngoleODiaSeguinte(t *testing.T) {
 	dias := Apurar(bs, d("2025-08-06"), d("2025-08-08"), r)
 	if len(dias[0].Batidas) != 5 || !dias[0].Pendente || len(dias[1].Batidas) != 4 || dias[1].Pendente || dias[1].Saldo != 0 || len(dias[2].Batidas) != 3 || !dias[2].Pendente {
 		t.Fatalf("ímpar engoliu o dia seguinte: %+v", dias)
+	}
+}
+
+// QA-122: café de 15 min antes do almoço de 1 h não é violação do art. 71 —
+// vale o maior intervalo da jornada.
+func TestArt71OlhaOMaiorIntervalo(t *testing.T) {
+	dias := Apurar(batidas("2027-01-04 07:00", "2027-01-04 09:00", "2027-01-04 09:15", "2027-01-04 12:00", "2027-01-04 13:00", "2027-01-04 17:00"),
+		h("2027-01-04 00:00"), h("2027-01-04 00:00"), Regras{Jornada: JornadaPadrao(44)})
+	for _, o := range dias[0].Ocorrencias {
+		if strings.Contains(o, "art. 71") {
+			t.Fatalf("almoço de 1 h depois do café acusado como violação: %v", dias[0].Ocorrencias)
+		}
+	}
+	dias = Apurar(batidas("2027-01-04 07:00", "2027-01-04 11:00", "2027-01-04 11:30", "2027-01-04 17:00"),
+		h("2027-01-04 00:00"), h("2027-01-04 00:00"), Regras{Jornada: JornadaPadrao(44)})
+	if !strings.Contains(strings.Join(dias[0].Ocorrencias, ";"), "intervalo de 30 min") {
+		t.Fatalf("almoço de 30 min tem de ser acusado: %v", dias[0].Ocorrencias)
 	}
 }

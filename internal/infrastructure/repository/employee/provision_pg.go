@@ -358,3 +358,8 @@ func baixarProvisao(ctx context.Context, tx pgx.Tx, empresa int64, run *entity.P
 	return journal.Gravar(ctx, tx, empresa, contabilizacao.Lote{PlanID: *plano, Data: fimDoMes(run.Competence), Prefixo: "BPV",
 		SourceType: contabilizacao.OrigemBaixaProvisao, SourceID: run.ID, Lancamentos: ls})
 }
+
+// FusoDaEmpresa: o "hoje" dos casos de uso é o da empresa, não o do servidor.
+func (p *Provisions) FusoDaEmpresa(ctx context.Context) (*time.Location, error) {
+	return tenant.Fuso(ctx, p.pool)
+}

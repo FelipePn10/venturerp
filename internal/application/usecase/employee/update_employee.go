@@ -33,6 +33,7 @@ func (uc *UpdateEmployeeUseCase) Execute(ctx context.Context, dto request.Update
 		return nil, err
 	}
 	previousManager := e.ManagerEmployeeID
+	loginAntes, ativoAntes := e.UserID, e.Situation == entity.EmployeeActive && e.TerminationDate == nil
 	if dto.Situation != nil && strings.TrimSpace(*dto.Situation) != "" {
 		sit := entity.EmployeeSituation(strings.ToUpper(strings.TrimSpace(*dto.Situation)))
 		if sit != entity.EmployeeActive && sit != entity.EmployeeInactive {
@@ -52,6 +53,13 @@ func (uc *UpdateEmployeeUseCase) Execute(ctx context.Context, dto request.Update
 	}
 	if e.Situation != entity.EmployeeActive || e.TerminationDate != nil {
 		if err := naoDesligaASiMesmo(e, actor); err != nil {
+			return nil, err
+		}
+	}
+	trocouLogin := (loginAntes == nil) != (e.UserID == nil) || (loginAntes != nil && e.UserID != nil && *loginAntes != *e.UserID)
+	desligou := ativoAntes && (e.Situation != entity.EmployeeActive || e.TerminationDate != nil)
+	if trocouLogin || desligou {
+		if err := soAdminDesligaAdmin(ctx, uc.Auth, uc.Repo, loginAntes); err != nil {
 			return nil, err
 		}
 	}

@@ -111,6 +111,9 @@ type BaixarContaPagarDTO struct {
 	Desconto      decimal.Decimal `json:"desconto"`
 	DataPagamento string          `json:"data_pagamento"`
 	Observacao    *string         `json:"observacao,omitempty"`
+	// ValorTotalDoBanco: retorno bancário — ValorPago é o que o banco debitou
+	// (principal + encargos reais); não se estimam juros e multa.
+	ValorTotalDoBanco bool `json:"-"`
 }
 
 type CreateContaReceberDTO struct {

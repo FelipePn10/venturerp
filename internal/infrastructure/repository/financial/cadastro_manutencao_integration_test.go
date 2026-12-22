@@ -5,6 +5,7 @@ package financial_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,4 +117,41 @@ func TestIntegration_ManutencaoPlanoECentro(t *testing.T) {
 		t.Fatalf("centro excluído ainda aparece: %v", err)
 	}
 	_ = bg
+}
+
+// QA-117: a folha lançada conta como uso da conta; e a gravação recusa o pai que
+// fecharia um ciclo mesmo quando a conferência do caso de uso foi ultrapassada
+// (duas gravações ao mesmo tempo, cada uma conferida antes da outra gravar).
+func TestIntegration_PlanoContasUsoNaFolhaECicloNaGravacao(t *testing.T) {
+	pool := testutil.Pool(t)
+	repo := financialrepo.NewFinancialRepositoryPG(pool)
+	actor := testutil.Actor(t, pool)
+	a, _ := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		ids := []int64{a.ID, b.ID}
+		testutil.Exec(t, pool, `DELETE FROM payroll_runs WHERE enterprise_id = ANY($1)`, ids)
+		testutil.Exec(t, pool, `DELETE FROM plano_contas WHERE enterprise_id = ANY($1)`, ids)
+	})
+	conta := func(cod string, pai *string) *entity.PlanoContas {
+		p, err := repo.CreatePlanoContas(a.Ctx, &entity.PlanoContas{Codigo: cod, Descricao: "Conta " + cod, Tipo: "DESPESA", Natureza: "DEBITO", ParentCode: pai, Nivel: 1, IsActive: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	ca := conta("4", nil)
+	cb := conta("5", nil)
+	testutil.Exec(t, pool, `INSERT INTO payroll_runs(enterprise_id,competence,created_by,salary_account_id) VALUES($1,DATE '2026-11-01',$2,$3)`, a.ID, actor, ca.ID)
+	if usos, err := repo.UsosPlanoContas(a.Ctx, ca.ID); err != nil || usoEm(usos, "folhas lançadas (salários)") != 1 {
+		t.Fatalf("a folha lançada tem de aparecer no uso da conta: %+v %v", usos, err)
+	}
+
+	quatro, cinco := "4", "5"
+	cb.ParentCode = &quatro
+	if _, err := repo.UpdatePlanoContas(a.Ctx, cb); err != nil {
+		t.Fatal(err)
+	}
+	ca.ParentCode = &cinco
+	if _, err := repo.UpdatePlanoContas(a.Ctx, ca); err == nil || !strings.Contains(err.Error(), "ciclo") {
+		t.Fatalf("4 → 5 → 4 gravado: %v", err)
+	}
 }

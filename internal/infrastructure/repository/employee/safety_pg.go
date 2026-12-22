@@ -38,6 +38,8 @@ func referencia(err error, fk, unico string) error {
 			return errorsuc.NewValidationError(fk)
 		case "23505":
 			return errorsuc.NewConflictError(unico)
+		case "P0001": // regra de gatilho (ex.: delegação sobreposta): a mensagem do banco já é a do usuário
+			return errorsuc.NewConflictError(pg.Message)
 		}
 	}
 	return err

@@ -72,6 +72,18 @@ func TestPerfisDeAcessoPorEmpresa(t *testing.T) {
 	if ac.Pode(dom.Fiscal, dom.Autorizar) || !ac.Pode(dom.Comercial, dom.Ler) {
 		t.Fatalf("perfil inativo não vale: %+v", ac)
 	}
+	// QA-110: inativar o ÚNICO perfil não pode devolver o acesso irrestrito.
+	vendas.Ativo = false
+	if err := repo.AtualizarPerfil(a.Ctx, vendas, actor); err != nil {
+		t.Fatal(err)
+	}
+	if ac, _ = repo.AcessoDoUsuario(base, actor, a.ID); !ac.Restrito || ac.Pode(dom.Comercial, dom.Ler) || ac.Pode(dom.Financeiro, dom.Ler) {
+		t.Fatalf("perfis inativados: o usuário fica restrito e sem permissão: %+v", ac)
+	}
+	vendas.Ativo = true
+	if err := repo.AtualizarPerfil(a.Ctx, vendas, actor); err != nil {
+		t.Fatal(err)
+	}
 	if err := repo.ExcluirPerfil(a.Ctx, vendas.ID); err == nil {
 		t.Fatal("perfil em uso não pode ser excluído")
 	}

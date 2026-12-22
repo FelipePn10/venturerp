@@ -199,10 +199,16 @@ func (p *Ponto) Importar(ctx context.Context, nome, sha string, a *ponto.AFD, by
 			       AND NOT EXISTS (SELECT 1 FROM time_punches t WHERE t.enterprise_id = $1 AND t.employee_id = e.id
 			                AND t.punched_at = m.em AND t.source = 'AFD') AS fechado
 			  FROM m
-			  LEFT JOIN employee_personal_data d ON d.enterprise_id = $1
-			       AND (regexp_replace(COALESCE(d.cpf, ''), '\D', '', 'g') = m.doc
-			            OR (length(m.doc) = 11 AND $6 = '1510' AND regexp_replace(COALESCE(d.pis, ''), '\D', '', 'g') = m.doc))
-			  LEFT JOIN employees e ON e.id = d.employee_id AND e.enterprise_id = $1
+			  -- CPF no 671, PIS no 1510; o mesmo documento em dois cadastros
+			  -- (recontratação) fica com o ativo mais recente — uma pessoa por batida.
+			  LEFT JOIN LATERAL (
+			       SELECT e.id FROM employee_personal_data d
+			         JOIN employees e ON e.id = d.employee_id AND e.enterprise_id = $1
+			        WHERE d.enterprise_id = $1
+			          AND CASE WHEN $6 = '1510' THEN regexp_replace(COALESCE(d.pis, ''), '\D', '', 'g')
+			                   ELSE regexp_replace(COALESCE(d.cpf, ''), '\D', '', 'g') END = m.doc
+			        ORDER BY (e.situation = 'ACTIVE' AND e.termination_date IS NULL) DESC, e.admission_date DESC NULLS LAST, e.id DESC
+			        LIMIT 1) e ON true
 		), ins AS (
 			INSERT INTO time_punches (enterprise_id, employee_id, punched_at, source, nsr, import_id, created_by)
 			SELECT $1, employee_id, em, 'AFD', nsr, $7, $8 FROM p WHERE employee_id IS NOT NULL AND NOT fechado
@@ -290,6 +296,9 @@ func (p *Ponto) Periodo(ctx context.Context, mes time.Time, codigo int64) (*pont
 		return nil, err
 	}
 	out := &ponto.Periodo{Config: *cfg, Feriados: map[string]string{}}
+	if err := p.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&out.LidoEm); err != nil {
+		return nil, err
+	}
 	if cfg.Inicio != nil {
 		out.Inicio = *cfg.Inicio
 	} else {
@@ -374,7 +383,7 @@ func (p *Ponto) Periodo(ctx context.Context, mes time.Time, codigo int64) (*pont
 		SELECT t.id, t.employee_id, t.punched_at AT TIME ZONE `+fusoDaEmpresa+`, t.source, COALESCE(t.reason, ''), t.status
 		  FROM time_punches t
 		 WHERE t.enterprise_id = $1 AND t.employee_id = ANY($4)
-		   AND t.punched_at >= ($2::timestamp AT TIME ZONE `+fusoDaEmpresa+`)
+		   AND t.punched_at >= (($2::timestamp - INTERVAL '16 hours') AT TIME ZONE `+fusoDaEmpresa+`) -- o turno que começou na véspera
 		   AND t.punched_at < (($3::date + 2)::timestamp AT TIME ZONE `+fusoDaEmpresa+`)
 		 ORDER BY t.punched_at`, empresa, out.Inicio, fim, ids)
 	if err != nil {
@@ -417,39 +426,86 @@ func (p *Ponto) Periodo(ctx context.Context, mes time.Time, codigo int64) (*pont
 	return out, rows.Err()
 }
 
+// travaPonto: uma alteração de ponto por vez na empresa (tratar, fechar, reabrir).
+func travaPonto(ctx context.Context, tx pgx.Tx, empresa int64) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('ponto:' || $1::bigint, 0))`, empresa)
+	return err
+}
+
+// jornadaEmMesFechado: a batida em (hora de parede) cai em mês fechado — o dela
+// ou o da jornada a que pertence (a saída de 01/02 06:00 é do turno de 31/01).
+func jornadaEmMesFechado(ctx context.Context, tx pgx.Tx, empresa, pessoa int64, em time.Time, nova bool) (bool, error) {
+	rows, err := tx.Query(ctx, `SELECT id, punched_at AT TIME ZONE `+fusoDaEmpresa+` FROM time_punches
+		 WHERE enterprise_id = $1 AND employee_id = $2 AND status = 'ATIVA'
+		   AND punched_at BETWEEN (($3::timestamp - INTERVAL '32 hours') AT TIME ZONE `+fusoDaEmpresa+`)
+		                      AND (($3::timestamp + INTERVAL '16 hours') AT TIME ZONE `+fusoDaEmpresa+`)`,
+		empresa, pessoa, em.Format("2006-01-02 15:04:05"))
+	if err != nil {
+		return false, err
+	}
+	var bs []ponto.Batida
+	for rows.Next() {
+		var b ponto.Batida
+		if err := rows.Scan(&b.ID, &b.Momento); err != nil {
+			rows.Close()
+			return false, err
+		}
+		bs = append(bs, b)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if nova {
+		bs = append(bs, ponto.Batida{Momento: em})
+	}
+	for _, d := range []time.Time{em, ponto.InicioDaJornada(bs, em)} {
+		if f, err := mesFechado(ctx, tx, empresa, time.Date(d.Year(), d.Month(), 1, 0, 0, 0, 0, time.UTC)); err != nil || f {
+			return f, err
+		}
+	}
+	return false, nil
+}
+
+var errMesFechado = errorsuc.NewValidationError("o mês está fechado: reabra o fechamento para tratar o ponto")
+
 // IncluirBatida grava uma marcação manual (hora de parede da empresa) com motivo.
 func (p *Ponto) IncluirBatida(ctx context.Context, codigo int64, em time.Time, motivo string, by uuid.UUID) (int64, error) {
 	empresa, terr := tenant.ID(ctx)
 	if terr != nil {
 		return 0, terr
 	}
-	if f, err := mesFechado(ctx, p.pool, empresa, time.Date(em.Year(), em.Month(), 1, 0, 0, 0, 0, time.UTC)); err != nil || f {
-		if f {
-			return 0, errorsuc.NewValidationError("o mês está fechado: reabra o fechamento para tratar o ponto")
-		}
-		return 0, err
-	}
 	var id int64
-	err := p.pool.QueryRow(ctx, `
-		INSERT INTO time_punches (enterprise_id, employee_id, punched_at, source, reason, created_by)
-		SELECT $1, e.id, $3::timestamp AT TIME ZONE `+fusoDaEmpresa+`, 'MANUAL', $4, $5 FROM employees e WHERE e.enterprise_id = $1 AND e.code = $2
-		   AND NOT EXISTS (SELECT 1 FROM time_punches t WHERE t.enterprise_id = $1 AND t.employee_id = e.id AND t.status = 'ATIVA'
-		                    AND t.punched_at = $3::timestamp AT TIME ZONE `+fusoDaEmpresa+`)
-		RETURNING id`, empresa, codigo, em.Format("2006-01-02 15:04:05"), motivo, by).Scan(&id)
-	var pg *pgconn.PgError
-	if errors.Is(err, pgx.ErrNoRows) {
-		var existe bool
-		if err := p.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM employees WHERE enterprise_id = $1 AND code = $2)`, empresa, codigo).Scan(&existe); err != nil {
-			return 0, err
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if err := travaPonto(ctx, tx, empresa); err != nil {
+			return err
 		}
-		if existe {
-			return 0, errorsuc.NewConflictError("já existe uma marcação nesse horário")
+		var pessoa int64
+		err := tx.QueryRow(ctx, `SELECT id FROM employees WHERE enterprise_id = $1 AND code = $2`, empresa, codigo).Scan(&pessoa)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorsuc.NewNotFoundError("funcionário não encontrado")
 		}
-		return 0, errorsuc.NewNotFoundError("funcionário não encontrado")
-	}
-	if errors.As(err, &pg) && pg.Code == "23505" {
-		return 0, errorsuc.NewConflictError("já existe uma marcação nesse horário")
-	}
+		if err != nil {
+			return err
+		}
+		if f, err := jornadaEmMesFechado(ctx, tx, empresa, pessoa, em, true); err != nil || f {
+			if f {
+				return errMesFechado
+			}
+			return err
+		}
+		err = tx.QueryRow(ctx, `
+			INSERT INTO time_punches (enterprise_id, employee_id, punched_at, source, reason, created_by)
+			SELECT $1, $2, $3::timestamp AT TIME ZONE `+fusoDaEmpresa+`, 'MANUAL', $4, $5
+			 WHERE NOT EXISTS (SELECT 1 FROM time_punches t WHERE t.enterprise_id = $1 AND t.employee_id = $2 AND t.status = 'ATIVA'
+			                    AND t.punched_at = $3::timestamp AT TIME ZONE `+fusoDaEmpresa+`)
+			RETURNING id`, empresa, pessoa, em.Format("2006-01-02 15:04:05"), motivo, by).Scan(&id)
+		var pg *pgconn.PgError
+		if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pg) && pg.Code == "23505") {
+			return errorsuc.NewConflictError("já existe uma marcação nesse horário")
+		}
+		return err
+	})
 	return id, err
 }
 
@@ -459,53 +515,75 @@ func (p *Ponto) DesconsiderarBatida(ctx context.Context, id int64, motivo string
 	if terr != nil {
 		return terr
 	}
-	var parede time.Time
-	err := p.pool.QueryRow(ctx, `SELECT punched_at AT TIME ZONE `+fusoDaEmpresa+` FROM time_punches WHERE enterprise_id = $1 AND id = $2 AND status = 'ATIVA'`,
-		empresa, id).Scan(&parede)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errorsuc.NewNotFoundError("marcação não encontrada")
-	}
-	if err != nil {
-		return err
-	}
-	if f, err := mesFechado(ctx, p.pool, empresa, time.Date(parede.Year(), parede.Month(), 1, 0, 0, 0, 0, time.UTC)); err != nil || f {
-		if f {
-			return errorsuc.NewValidationError("o mês está fechado: reabra o fechamento para tratar o ponto")
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if err := travaPonto(ctx, tx, empresa); err != nil {
+			return err
 		}
+		var pessoa int64
+		var parede time.Time
+		err := tx.QueryRow(ctx, `SELECT employee_id, punched_at AT TIME ZONE `+fusoDaEmpresa+` FROM time_punches
+			 WHERE enterprise_id = $1 AND id = $2 AND status = 'ATIVA' FOR UPDATE`, empresa, id).Scan(&pessoa, &parede)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorsuc.NewNotFoundError("marcação não encontrada")
+		}
+		if err != nil {
+			return err
+		}
+		if f, err := jornadaEmMesFechado(ctx, tx, empresa, pessoa, parede, false); err != nil || f {
+			if f {
+				return errMesFechado
+			}
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE time_punches SET status = 'DESCONSIDERADA', reason = $3, updated_by = $4, updated_at = NOW()
+			WHERE enterprise_id = $1 AND id = $2 AND status = 'ATIVA'`, empresa, id, motivo, by)
 		return err
-	}
-	_, err = p.pool.Exec(ctx, `UPDATE time_punches SET status = 'DESCONSIDERADA', reason = $3, updated_by = $4, updated_at = NOW()
-		WHERE enterprise_id = $1 AND id = $2 AND status = 'ATIVA'`, empresa, id, motivo, by)
-	return err
+	})
 }
 
-// Fechar grava o fechamento; a partir daí o mês não aceita tratamento nem importação.
-func (p *Ponto) Fechar(ctx context.Context, mes time.Time, linhas []ponto.LinhaFechamento, by uuid.UUID) (int64, error) {
+// Fechar grava o fechamento; a partir daí o mês não aceita tratamento nem
+// importação. Recusa se uma marcação do mês mudou depois da leitura (lido) que
+// gerou as linhas: o saldo gravado seria de um ponto que já não existe.
+// shortcut: confere só as marcações; ausência lançada entre a leitura e o
+// fechamento não é detectada — levar para cá se aparecer na prática.
+func (p *Ponto) Fechar(ctx context.Context, mes time.Time, linhas []ponto.LinhaFechamento, lido time.Time, by uuid.UUID) (int64, error) {
 	empresa, terr := tenant.ID(ctx)
 	if terr != nil {
 		return 0, terr
 	}
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
 	var id int64
-	err = tx.QueryRow(ctx, `INSERT INTO time_bank_closings (enterprise_id, month, created_by) VALUES ($1, $2, $3) RETURNING id`, empresa, mes, by).Scan(&id)
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "23505" {
-		return 0, errorsuc.NewConflictError("o mês já está fechado")
-	}
-	if err != nil {
-		return 0, err
-	}
-	for _, l := range linhas {
-		if _, err := tx.Exec(ctx, `INSERT INTO time_bank_closing_lines (enterprise_id, closing_id, employee_id, prior_balance, credits, debits, to_pay, to_discount, final_balance, absences)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, empresa, id, l.PessoaID, l.SaldoAnterior, l.Creditos, l.Debitos, l.VencidoPagar, l.VencidoDesc, l.SaldoFinal, l.Faltas); err != nil {
-			return 0, err
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if err := travaPonto(ctx, tx, empresa); err != nil {
+			return err
 		}
-	}
-	return id, tx.Commit(ctx)
+		var mudou bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM time_punches WHERE enterprise_id = $1
+			   AND GREATEST(created_at, COALESCE(updated_at, created_at)) > $2
+			   AND punched_at >= (($3::timestamp - INTERVAL '16 hours') AT TIME ZONE `+fusoDaEmpresa+`)
+			   AND punched_at < ((($3::date + INTERVAL '1 month')::date + 2)::timestamp AT TIME ZONE `+fusoDaEmpresa+`))`,
+			empresa, lido, mes).Scan(&mudou); err != nil {
+			return err
+		}
+		if mudou {
+			return errorsuc.NewConflictError("o ponto do mês mudou enquanto o fechamento era calculado: confira e feche de novo")
+		}
+		err := tx.QueryRow(ctx, `INSERT INTO time_bank_closings (enterprise_id, month, created_by) VALUES ($1, $2, $3) RETURNING id`, empresa, mes, by).Scan(&id)
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "23505" {
+			return errorsuc.NewConflictError("o mês já está fechado")
+		}
+		if err != nil {
+			return err
+		}
+		for _, l := range linhas {
+			if _, err := tx.Exec(ctx, `INSERT INTO time_bank_closing_lines (enterprise_id, closing_id, employee_id, prior_balance, credits, debits, to_pay, to_discount, final_balance, absences)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, empresa, id, l.PessoaID, l.SaldoAnterior, l.Creditos, l.Debitos, l.VencidoPagar, l.VencidoDesc, l.SaldoFinal, l.Faltas); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return id, err
 }
 
 // Reabrir só o último mês fechado (os seguintes partem do saldo dele).
@@ -514,21 +592,25 @@ func (p *Ponto) Reabrir(ctx context.Context, id int64, by uuid.UUID) error {
 	if terr != nil {
 		return terr
 	}
-	var mes time.Time
-	var posterior bool
-	err := p.pool.QueryRow(ctx, `SELECT c.month, EXISTS (SELECT 1 FROM time_bank_closings o WHERE o.enterprise_id = $1 AND o.status = 'FECHADO' AND o.month > c.month)
-		  FROM time_bank_closings c WHERE c.enterprise_id = $1 AND c.id = $2 AND c.status = 'FECHADO'`, empresa, id).Scan(&mes, &posterior)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errorsuc.NewNotFoundError("fechamento não encontrado ou já reaberto")
-	}
-	if err != nil {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if err := travaPonto(ctx, tx, empresa); err != nil {
+			return err
+		}
+		var posterior bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM time_bank_closings o WHERE o.enterprise_id = $1 AND o.status = 'FECHADO' AND o.month > c.month)
+			  FROM time_bank_closings c WHERE c.enterprise_id = $1 AND c.id = $2 AND c.status = 'FECHADO' FOR UPDATE OF c`, empresa, id).Scan(&posterior)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorsuc.NewNotFoundError("fechamento não encontrado ou já reaberto")
+		}
+		if err != nil {
+			return err
+		}
+		if posterior {
+			return errorsuc.NewValidationError("reabra antes os meses seguintes: o saldo deles parte deste")
+		}
+		_, err = tx.Exec(ctx, `UPDATE time_bank_closings SET status = 'REABERTO', reopened_by = $3, reopened_at = NOW() WHERE enterprise_id = $1 AND id = $2`, empresa, id, by)
 		return err
-	}
-	if posterior {
-		return errorsuc.NewValidationError("reabra antes os meses seguintes: o saldo deles parte deste")
-	}
-	_, err = p.pool.Exec(ctx, `UPDATE time_bank_closings SET status = 'REABERTO', reopened_by = $3, reopened_at = NOW() WHERE enterprise_id = $1 AND id = $2`, empresa, id, by)
-	return err
+	})
 }
 
 func (p *Ponto) Fechamentos(ctx context.Context, ano int) ([]ponto.Fechamento, error) {
@@ -620,4 +702,9 @@ func (p *Ponto) SalvarLayoutContador(ctx context.Context, l ponto.LayoutContador
 			updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
 		empresa, l.CodigoEmpresa, l.Separador, l.FormatoHoras, l.ComCabecalho, l.VerbaExtra, l.VerbaDesconto, l.VerbaFalta, by)
 	return err
+}
+
+// FusoDaEmpresa: o "hoje" dos casos de uso é o da empresa, não o do servidor.
+func (p *Ponto) FusoDaEmpresa(ctx context.Context) (*time.Location, error) {
+	return tenant.Fuso(ctx, p.pool)
 }

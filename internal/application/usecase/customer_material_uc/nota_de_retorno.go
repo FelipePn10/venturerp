@@ -327,6 +327,25 @@ func montarNota(
 		sequencia++
 	}
 
+	// Toda remessa da nota devolve alguma coisa: a observação cita todas ("RETORNO
+	// REF NF a, b") e a remessa sem linha ficaria citada sem movimento nem NFref.
+	if len(remessas) > 1 {
+		devolvidos := map[int64]bool{}
+		for _, dev := range devolucoes {
+			devolvidos[dev.RemittanceItemID] = true
+		}
+		for _, r := range remessas {
+			algum := false
+			for _, item := range r.Itens {
+				algum = algum || devolvidos[item.ID]
+			}
+			if !algum {
+				return nil, errorsuc.NewValidationError(fmt.Sprintf(
+					"a remessa da NF %d não devolve nada nesta nota: informe a quantidade ou desmarque-a", r.NFeNumber))
+			}
+		}
+	}
+
 	// ── Linhas seguintes: o material do cliente voltando ──────────────────────
 	// Acumula por linha de remessa para conferir o saldo uma vez só: duas
 	// devoluções da mesma linha na mesma nota somam contra o mesmo saldo.

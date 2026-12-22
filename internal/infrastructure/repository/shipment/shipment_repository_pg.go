@@ -373,14 +373,27 @@ func (r *ShipmentRepositoryPG) UpdateStatus(ctx context.Context, code int64, sta
 	if col := statusTimestampColumn(status); col != "" {
 		setTS = ", " + col + " = NOW()"
 	}
+	// O status anterior vai no WHERE: a máquina de estados vale na gravação,
+	// não só na leitura do chamador (QA-041).
+	var de []string
+	for _, s := range []entity.ShipmentStatus{entity.ShipmentStatusOpen, entity.ShipmentStatusSeparated,
+		entity.ShipmentStatusConferred, entity.ShipmentStatusShipped, entity.ShipmentStatusCancelled} {
+		if s.CanTransitionTo(status) {
+			de = append(de, string(s))
+		}
+	}
 	var id int64
 	err = r.pool.QueryRow(ctx,
 		`UPDATE public.shipments SET status = $2, updated_at = NOW(), updated_by = $3`+setTS+
-			` WHERE code = $1 AND enterprise_id = $4 RETURNING id`,
-		code, string(status), by, enterpriseID).Scan(&id)
+			` WHERE code = $1 AND enterprise_id = $4 AND status = ANY($5) RETURNING id`,
+		code, string(status), by, enterpriseID, de).Scan(&id)
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			return errorsuc.NewNotFoundError(fmt.Sprintf("romaneio %d não encontrado", code))
+			var atual string
+			if e := r.pool.QueryRow(ctx, `SELECT status FROM public.shipments WHERE code = $1 AND enterprise_id = $2`, code, enterpriseID).Scan(&atual); e != nil {
+				return errorsuc.NewNotFoundError(fmt.Sprintf("romaneio %d não encontrado", code))
+			}
+			return errorsuc.NewConflictError(fmt.Sprintf("o romaneio %d está %s e não passa para %s", code, atual, status))
 		}
 		return fmt.Errorf("updating shipment status: %w", err)
 	}
