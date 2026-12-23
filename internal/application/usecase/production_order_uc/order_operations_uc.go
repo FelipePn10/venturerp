@@ -626,7 +626,7 @@ func (uc *OrderOperationsUseCase) equipeDaEtapa(ctx context.Context, dto request
 		if !ok {
 			return nil, nil, nil
 		}
-		membros = append(membros, employeeuc.CrewMemberInput{CodeOrID: &eu})
+		membros = append(membros, employeeuc.CrewMemberInput{ID: &eu})
 		proprias = append(proprias, false)
 	}
 	etapa := dto.OperationID

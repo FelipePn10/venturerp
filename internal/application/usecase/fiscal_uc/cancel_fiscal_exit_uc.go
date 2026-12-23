@@ -45,6 +45,10 @@ type CancelFiscalExitUseCase struct {
 	DevolucaoVenda interface {
 		PodeCancelarNF(ctx context.Context, exit *entity.FiscalExit) error
 	}
+	// NotaAjuste recusa cancelar a nota de crédito que já abateu o título.
+	NotaAjuste interface {
+		PodeCancelarNF(ctx context.Context, exit *entity.FiscalExit) error
+	}
 }
 
 // EstornoDeBeneficiamento devolve ao saldo do cliente o que a nota cancelada
@@ -109,6 +113,11 @@ func (uc *CancelFiscalExitUseCase) Execute(ctx context.Context, params CancelFis
 	}
 	if uc.DevolucaoVenda != nil {
 		if err := uc.DevolucaoVenda.PodeCancelarNF(ctx, exit); err != nil {
+			return nil, err
+		}
+	}
+	if uc.NotaAjuste != nil {
+		if err := uc.NotaAjuste.PodeCancelarNF(ctx, exit); err != nil {
 			return nil, err
 		}
 	}

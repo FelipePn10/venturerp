@@ -29,6 +29,11 @@ type ConsultarNFeUseCase struct {
 	DevolucaoVenda interface {
 		AoAutorizar(ctx context.Context, exit *entity.FiscalExit, userID uuid.UUID) []string
 	}
+	// NotaAjuste: nota de crédito/débito autorizada pela consulta — o
+	// abatimento do título, nunca os efeitos de venda.
+	NotaAjuste interface {
+		AoAutorizar(ctx context.Context, exit *entity.FiscalExit, userID uuid.UUID) []string
+	}
 }
 
 type ConsultarNFeResult struct {
@@ -128,6 +133,12 @@ func (uc *ConsultarNFeUseCase) Execute(ctx context.Context, exitID int64) (*Cons
 				}
 				guardarXMLDaNota(ctx, uc.Repo, cli, exitID, resp.PathXML, resp.Chave())
 				switch {
+				case exit.NotaDeAjuste():
+					if uc.NotaAjuste != nil {
+						if userID, errU := uc.Auth.UserID(ctx); errU == nil {
+							avisos = append(avisos, uc.NotaAjuste.AoAutorizar(ctx, exit, userID)...)
+						}
+					}
 				case exit.DevolucaoVendaID != nil:
 					if uc.DevolucaoVenda != nil {
 						if userID, errU := uc.Auth.UserID(ctx); errU == nil {

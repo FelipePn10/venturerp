@@ -150,3 +150,66 @@ func (h *ReformaTributariaHandler) SalvarModo(w http.ResponseWriter, r *http.Req
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+func (h *ReformaTributariaHandler) Prontidao(w http.ResponseWriter, r *http.Request) {
+	out, err := h.uc.Prontidao(r.Context())
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, out)
+}
+
+func (h *ReformaTributariaHandler) CompraGov(w http.ResponseWriter, r *http.Request) {
+	out, err := h.uc.CompraGov(r.Context())
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, out)
+}
+
+func (h *ReformaTributariaHandler) SalvarRedutorCompraGov(w http.ResponseWriter, r *http.Request) {
+	ano, err := strconv.Atoi(chi.URLParam(r, "ano"))
+	if err != nil {
+		security.RespondError(w, http.StatusBadRequest, "ano inválido")
+		return
+	}
+	var dto fiscal_uc.SalvarRedutorCompraGovDTO
+	if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {
+		security.RespondError(w, http.StatusBadRequest, "conteúdo da requisição inválido")
+		return
+	}
+	if err := h.uc.SalvarRedutorCompraGov(r.Context(), ano, dto); err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *ReformaTributariaHandler) DefinirEnteDoCliente(w http.ResponseWriter, r *http.Request) {
+	code, ok := idDaRota(r, "code")
+	if !ok {
+		security.RespondError(w, http.StatusBadRequest, "cliente inválido")
+		return
+	}
+	var dto fiscal_uc.DefinirEnteDoClienteDTO
+	if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {
+		security.RespondError(w, http.StatusBadRequest, "conteúdo da requisição inválido")
+		return
+	}
+	if err := h.uc.DefinirEnteDoCliente(r.Context(), code, dto); err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *ReformaTributariaHandler) CreditoPresumidoResiduos(w http.ResponseWriter, r *http.Request) {
+	out, err := h.uc.CreditoPresumidoResiduos(r.Context(), r.URL.Query().Get("competencia"))
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, out)
+}

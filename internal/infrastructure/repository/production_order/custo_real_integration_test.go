@@ -99,3 +99,42 @@ func TestCustoRealDaOFPorComponente(t *testing.T) {
 		t.Fatal("a empresa B leu a apuração de custo da OF da empresa A")
 	}
 }
+
+// QA-106: apontamento do turno da noite (22:00 → 06:00) são 8 h, não −16 h.
+func TestCustoRealApontamentoQueViraAMeiaNoite(t *testing.T) {
+	pool := testutil.Pool(t)
+	base := context.Background()
+	actor := testutil.Actor(t, pool)
+	a, _ := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		ids := []int64{a.ID, b.ID}
+		pool.Exec(base, `DELETE FROM production_appointments WHERE production_order_id IN (SELECT id FROM production_orders WHERE enterprise_id = ANY($1))`, ids)
+		pool.Exec(base, `DELETE FROM production_orders WHERE enterprise_id = ANY($1)`, ids)
+		pool.Exec(base, `DELETE FROM machines WHERE enterprise_id = ANY($1)`, ids)
+		pool.Exec(base, `DELETE FROM work_center_costs WHERE enterprise_id = ANY($1)`, ids)
+		pool.Exec(base, `DELETE FROM machine_types WHERE enterprise_id = ANY($1)`, ids)
+		pool.Exec(base, `DELETE FROM items WHERE enterprise_id = ANY($1)`, ids)
+	})
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	item := testutil.UniqueCode()
+	testutil.SeedItem(t, pool, a.Ctx, item, actor)
+	tipo := testutil.UniqueCode()
+	var centro, maquina, of int64
+	must(pool.QueryRow(base, `INSERT INTO machine_types(code,name,type,created_by,enterprise_id) VALUES($1,'Laser',(enum_range(NULL::machine_type_enum))[1],$2,$3) RETURNING id`, tipo, actor, a.ID).Scan(&centro))
+	_, err := pool.Exec(base, `INSERT INTO work_center_costs(work_center_id,cost_per_hour,machine_cost_per_hour,labor_cost_per_hour,updated_by,enterprise_id) VALUES($1,0,100,40,$2,$3)`, centro, actor, a.ID)
+	must(err)
+	must(pool.QueryRow(base, `INSERT INTO machines(code,name,created_by,machine_type_code,enterprise_id,efficiency_rate) VALUES($1,'Laser 1',$2,$3,$4,1) RETURNING id`, testutil.UniqueCode(), actor, tipo, a.ID).Scan(&maquina))
+	must(pool.QueryRow(base, `INSERT INTO production_orders(order_number,item_code,planned_qty,produced_qty,status,created_by,enterprise_id)
+		VALUES($1,$2,10,10,'COMPLETED',$3,$4) RETURNING id`, testutil.UniqueCode(), item, actor, a.ID).Scan(&of))
+	_, err = pool.Exec(base, `INSERT INTO production_appointments(production_order_id,machine_id,start_time,end_time,produced_qty,created_by) VALUES($1,$2,'22:00','06:00',10,$3)`, of, maquina, actor)
+	must(err)
+	real, err := production_order.NewProductionOrderRepositoryPGX(pool).CustoRealDaOrdem(a.Ctx, of)
+	must(err)
+	if !real.MachineCostReal.Equal(decimal.NewFromInt(800)) || !real.LaborCostReal.Equal(decimal.NewFromInt(320)) {
+		t.Fatalf("turno da noite: máquina %s (quer 800), mão de obra %s (quer 320)", real.MachineCostReal, real.LaborCostReal)
+	}
+}

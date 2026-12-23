@@ -452,7 +452,14 @@ func (r *PG) delegacoes(ctx context.Context, where string, args ...any) ([]dom.D
 }
 
 func (r *PG) DelegacoesAtivas(ctx context.Context, substituto uuid.UUID, dia time.Time) ([]dom.Delegacao, error) {
-	return r.delegacoes(ctx, `d.substituto = $2 AND d.cancelada_at IS NULL AND d.inicio <= $3::date AND d.fim >= $3::date ORDER BY d.id`, substituto, dia)
+	// O titular tem de continuar podendo aprovar: login ativo, ainda na empresa
+	// e sem funcionário desligado — senão a procuração cai junto.
+	return r.delegacoes(ctx, `d.substituto = $2 AND d.cancelada_at IS NULL AND d.inicio <= $3::date AND d.fim >= $3::date
+		AND t.is_active
+		AND EXISTS (SELECT 1 FROM user_enterprises ue WHERE ue.user_id = d.titular AND ue.enterprise_id = d.enterprise_id)
+		AND NOT EXISTS (SELECT 1 FROM employees e WHERE e.enterprise_id = d.enterprise_id AND e.user_id = d.titular
+		                 AND (e.situation <> 'ACTIVE' OR e.termination_date < $3::date))
+		ORDER BY d.id`, substituto, dia)
 }
 
 func (r *PG) ListarDelegacoes(ctx context.Context, usuario *uuid.UUID) ([]dom.Delegacao, error) {

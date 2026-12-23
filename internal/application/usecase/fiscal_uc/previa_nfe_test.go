@@ -280,7 +280,7 @@ func (r *repoNumeracao) ListNcmTaxes(context.Context) ([]*fiscalentity.NcmTaxTab
 func (r *repoNumeracao) ListICMSInterstate(context.Context) (map[string]decimal.Decimal, error) {
 	return map[string]decimal.Decimal{}, nil
 }
-func (r *repoNumeracao) ListICMSInternal(context.Context) (map[string]struct{ ICMS, FCP decimal.Decimal }, error) {
+func (r *repoNumeracao) ListICMSInternal(context.Context, time.Time) (map[string]struct{ ICMS, FCP decimal.Decimal }, error) {
 	return map[string]struct{ ICMS, FCP decimal.Decimal }{}, nil
 }
 func (r *repoNumeracao) CreateExit(_ context.Context, e *fiscalentity.FiscalExit) (*fiscalentity.FiscalExit, error) {

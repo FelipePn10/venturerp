@@ -29,9 +29,11 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/fiscal_uc"
 	"strconv"
 	"strings"
+	"time"
 
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/customer_material/entity"
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
 	"github.com/shopspring/decimal"
 )
 
@@ -327,6 +329,25 @@ func montarNota(
 		sequencia++
 	}
 
+	// Toda remessa da nota devolve alguma coisa: a observação cita todas ("RETORNO
+	// REF NF a, b") e a remessa sem linha ficaria citada sem movimento nem NFref.
+	if len(remessas) > 1 {
+		devolvidos := map[int64]bool{}
+		for _, dev := range devolucoes {
+			devolvidos[dev.RemittanceItemID] = true
+		}
+		for _, r := range remessas {
+			algum := false
+			for _, item := range r.Itens {
+				algum = algum || devolvidos[item.ID]
+			}
+			if !algum {
+				return nil, errorsuc.NewValidationError(fmt.Sprintf(
+					"a remessa da NF %d não devolve nada nesta nota: informe a quantidade ou desmarque-a", r.NFeNumber))
+			}
+		}
+	}
+
 	// ── Linhas seguintes: o material do cliente voltando ──────────────────────
 	// Acumula por linha de remessa para conferir o saldo uma vez só: duas
 	// devoluções da mesma linha na mesma nota somam contra o mesmo saldo.
@@ -516,4 +537,19 @@ func citacaoDaNFDeEntrada(remessas []*entity.Remessa) string {
 		return ""
 	}
 	return "RETORNO REF NF " + strings.Join(nums, ", ")
+}
+
+// semPISCOFINSEm tira PIS e COFINS da nota emitida a partir de 2027 (LC
+// 214/2025, art. 542): sem alíquota, valor nem CST — CST vazio faz a NF-e sair
+// sem os grupos (NT 2025.002, Q01-20/S01-20). Até 2026 nada muda.
+func (n *NotaDeRetorno) semPISCOFINSEm(emissao time.Time) {
+	if !reforma.PISCOFINSExtintos(emissao) {
+		return
+	}
+	n.ValorPIS, n.ValorCOFINS = decimal.Zero, decimal.Zero
+	for i := range n.Linhas {
+		l := &n.Linhas[i]
+		l.CSTPIS, l.CSTCOFINS = "", ""
+		l.AliqPIS, l.ValorPIS, l.AliqCOFINS, l.ValorCOFINS = decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
+	}
 }

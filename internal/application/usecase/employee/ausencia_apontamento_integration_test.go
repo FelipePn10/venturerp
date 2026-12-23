@@ -61,6 +61,24 @@ func TestApontamentoRespeitaAusencia(t *testing.T) {
 	if c, err := equipe(a.Ctx, anaCode, dia); err != nil || len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "atestado") {
 		t.Fatalf("atestado devia só avisar: %v %+v", err, c)
 	}
+	// QA-122: o dia do desligamento ainda é trabalhado; o seguinte, não.
+	if _, err := pool.Exec(bg, `DELETE FROM employee_absences WHERE employee_id=$1`, ana); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(bg, `UPDATE employees SET termination_date = $2::date, termination_reason = 'ACORDO' WHERE id = $1`, ana, dia); err != nil {
+		t.Fatal(err)
+	}
+	meioDia := dia.Add(12 * time.Hour) // meia-noite UTC viraria a véspera no fuso do banco
+	if _, err := equipe(a.Ctx, anaCode, meioDia); err != nil {
+		t.Fatalf("apontamento no último dia trabalhado: %v", err)
+	}
+	if _, err := equipe(a.Ctx, anaCode, meioDia.AddDate(0, 0, 1)); err == nil {
+		t.Fatal("apontou no dia seguinte ao desligamento")
+	}
+	if _, err := pool.Exec(bg, `UPDATE employees SET termination_date = NULL, termination_reason = NULL WHERE id = $1`, ana); err != nil {
+		t.Fatal(err)
+	}
+	ausencia("ATESTADO")
 	// A empresa B não aponta com a pessoa da A, e a ausência da A não pesa na B.
 	if _, err := equipe(b.Ctx, anaCode, dia); err == nil {
 		t.Fatal("a empresa B apontou com funcionário da A")

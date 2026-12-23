@@ -49,7 +49,8 @@ func LerAFD(conteudo string) (*AFD, error) {
 			if l[10] == '1' {
 				out.CNPJ = l[11:25]
 			}
-		case tipo == '3' && len(l) >= 50 && l[14] == '-' && l[20] == 'T':
+		// REP-C/REP-P trazem o CRC-16 no fim (50 posições); o REP-A não (46).
+		case tipo == '3' && len(l) >= 46 && l[14] == '-' && l[20] == 'T':
 			m, err := marcacao671(l, n)
 			if err != nil {
 				return nil, err

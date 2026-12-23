@@ -21,13 +21,19 @@ type reformaFake struct {
 	modo       reforma.Modo
 	cobranca   reforma.Cobranca
 	linhas     []reforma.Candidatos
+	simples    reforma.ParametrosSimples
+	compraGov  reforma.CompraGov
+}
+
+func (f *reformaFake) CompraGovDaNota(context.Context, int64) (reforma.CompraGov, error) {
+	return f.compraGov, nil
 }
 
 func (f *reformaFake) Parametros(context.Context) (reforma.Parametros, error) {
 	if f.modo == "" {
-		return reforma.Parametros{Modo: reforma.ModoAutomatico, Cobranca: f.cobranca}, nil
+		return reforma.Parametros{Modo: reforma.ModoAutomatico, Cobranca: f.cobranca, Simples: f.simples}, nil
 	}
-	return reforma.Parametros{Modo: f.modo, Cobranca: f.cobranca}, nil
+	return reforma.Parametros{Modo: f.modo, Cobranca: f.cobranca, Simples: f.simples}, nil
 }
 
 func (f *reformaFake) CandidatosDasLinhas(_ context.Context, _ time.Time, l []reforma.LinhaCandidata) ([]reforma.Candidatos, error) {
@@ -126,7 +132,7 @@ func TestReformaDaNotaRecusaOQueASEFAZRejeitaria(t *testing.T) {
 		t.Fatalf("2028 sem CBS cadastrada deveria recusar: %v", err)
 	}
 	nota2027 := notaBase()
-	nota2027.DataEmissao = time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)
+	nota2027.DataEmissao = time.Date(2027, 3, 4, 0, 0, 0, 0, time.UTC)
 	if rt, err := resolverReformaDaNota(context.Background(), repo, nota2027, itens, cfg); err != nil || rt.Aliquotas.Fonte != reforma.FonteLei ||
 		!rt.Aliquotas.CBS.Equal(decimal.RequireFromString("10.4")) {
 		t.Fatalf("2027 sem cadastro usa a CBS de 10,4%% (referência do Senado − 0,1): %+v %v", rt.Aliquotas, err)
@@ -135,6 +141,13 @@ func TestReformaDaNotaRecusaOQueASEFAZRejeitaria(t *testing.T) {
 	rt, err := resolverReformaDaNota(context.Background(), repo, nota2027, itens, cfg)
 	if err != nil || rt.Aliquotas.Fonte != reforma.FonteEmpresa || !rt.Aliquotas.CBS.Equal(decimal.RequireFromString("8.7")) {
 		t.Fatalf("2027 com cadastro: %+v %v", rt.Aliquotas, err)
+	}
+	// STF (ADIs 8.053/8.071): em fevereiro de 2027 o destaque segue o de teste de
+	// 2026 (CBS 0,9%, IBS 0,1%), mesmo com as alíquotas de 2027 cadastradas.
+	notaFev := notaBase()
+	notaFev.DataEmissao = time.Date(2027, 2, 26, 0, 0, 0, 0, time.UTC)
+	if rt, err := resolverReformaDaNota(context.Background(), repo, notaFev, itens, cfg); err != nil || !rt.Aliquotas.CBS.Equal(decimal.RequireFromString("0.9")) {
+		t.Fatalf("fevereiro de 2027 com as alíquotas de teste de 2026: %+v %v", rt.Aliquotas, err)
 	}
 }
 
@@ -158,8 +171,31 @@ func TestAvisoPISCOFINSEm2027(t *testing.T) {
 	if avisoPISCOFINSExtintos(nota, itens) != nil {
 		t.Fatal("2026 não avisa")
 	}
-	nota.DataEmissao = time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	nota.DataEmissao = time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
 	if a := avisoPISCOFINSExtintos(nota, itens); len(a) != 1 || a[0].Nivel != NivelAtencao {
 		t.Fatalf("2027 com PIS deveria avisar: %+v", a)
+	}
+}
+
+// Rodada 4: CFOP de remessa/transferência/bonificação sem cClassTrib cadastrado
+// cai no padrão (tributação integral) — a prévia avisa antes de transmitir.
+func TestAvisoCFOPEspecialNoPadrao(t *testing.T) {
+	itens := duasLinhas() // 5101 (venda) e 5910 (bonificação)
+	rt := TributacaoReforma{Aplica: true, PorItem: map[int64]ClassificacaoDaLinha{
+		11: {Origem: reforma.OrigemPadrao},
+		12: {Origem: reforma.OrigemPadrao},
+	}}
+	a := avisoCFOPEspecialNoPadrao(itens, rt)
+	if len(a) != 1 || a[0].Nivel != NivelAtencao || !strings.Contains(a[0].Mensagem, "5910") {
+		t.Fatalf("só a bonificação no padrão avisa: %+v", a)
+	}
+	rt.PorItem[12] = ClassificacaoDaLinha{Origem: reforma.OrigemCFOP}
+	if a := avisoCFOPEspecialNoPadrao(itens, rt); a != nil {
+		t.Fatalf("CFOP com cClassTrib cadastrado não avisa: %+v", a)
+	}
+	rt.PorItem[12] = ClassificacaoDaLinha{Origem: reforma.OrigemPadrao}
+	rt.Aplica = false
+	if a := avisoCFOPEspecialNoPadrao(itens, rt); a != nil {
+		t.Fatalf("sem IBS/CBS na nota não avisa: %+v", a)
 	}
 }

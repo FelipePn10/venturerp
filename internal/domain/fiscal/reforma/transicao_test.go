@@ -7,7 +7,7 @@ import (
 
 func TestMarcosDaTransicaoPelaData(t *testing.T) {
 	ultimoDia2026 := time.Date(2026, 12, 31, 23, 59, 0, 0, time.UTC)
-	primeiroDia2027 := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	primeiroDia2027 := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC) // início da cobrança (STF, ADIs 8.053/8.071)
 	if PISCOFINSExtintos(ultimoDia2026) || IPIReduzidoAZero(ultimoDia2026) || SomaNoTotalDoItem(ultimoDia2026) {
 		t.Fatal("em 2026 PIS, COFINS e IPI continuam valendo e o IBS/CBS não soma no vItem")
 	}
@@ -43,5 +43,19 @@ func TestValorSemTributoEmbutidoComFreteEDesconto(t *testing.T) {
 		if !cobrado.Sub(combinado).Abs().LessThanOrEqual(d("0.01")) {
 			t.Fatalf("preço %s outros %s: vProd %s cobra %s, combinado %s", c.preco, c.outros, v, cobrado, combinado)
 		}
+	}
+}
+
+func TestModoSomenteAtualSoValeAte2026(t *testing.T) {
+	ultimoDia2026 := time.Date(2026, 12, 31, 23, 59, 0, 0, time.UTC)
+	primeiroDia2027 := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC) // início da cobrança (STF, ADIs 8.053/8.071)
+	if !ModoSomenteAtual.DesligaGrupoEm(ultimoDia2026) {
+		t.Fatal("em 2026 o modo só atual ainda desliga o grupo IBS/CBS")
+	}
+	if ModoSomenteAtual.DesligaGrupoEm(primeiroDia2027) {
+		t.Fatal("em 2027 a CBS é devida: o grupo IBS/CBS vai sempre")
+	}
+	if ModoAutomatico.DesligaGrupoEm(ultimoDia2026) {
+		t.Fatal("o modo automático nunca desliga o grupo")
 	}
 }

@@ -66,7 +66,7 @@ func TestCTeFormatoFocusEIBSCBS(t *testing.T) {
 	}
 
 	p = detalheCTe()
-	cte27 := cteDeTeste(time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC))
+	cte27 := cteDeTeste(time.Date(2027, 3, 5, 10, 0, 0, 0, time.UTC))
 	if err := uc.montarPayload(context.Background(), cte27, cfg, &p); err != nil {
 		t.Fatal(err)
 	}
@@ -87,14 +87,14 @@ func TestCTeFormatoFocusEIBSCBS(t *testing.T) {
 	// Valor a receber digitado acima da prestação: recusa antes da Focus.
 	p = detalheCTe()
 	p.ValorReceber = 1092.40
-	if err := uc.montarPayload(context.Background(), cteDeTeste(time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC)), cfg, &p); err == nil {
+	if err := uc.montarPayload(context.Background(), cteDeTeste(time.Date(2027, 3, 5, 10, 0, 0, 0, time.UTC)), cfg, &p); err == nil {
 		t.Error("vRec > vTPrest aceito")
 	}
 
 	// Simples Nacional: sem grupo.
 	cfg.RegimeTributario = "1"
 	p = detalheCTe()
-	_ = uc.montarPayload(context.Background(), cteDeTeste(time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC)), cfg, &p)
+	_ = uc.montarPayload(context.Background(), cteDeTeste(time.Date(2027, 3, 5, 10, 0, 0, 0, time.UTC)), cfg, &p)
 	if _, ok := p.CamposFocus()["ibs_cbs_situacao_tributaria"]; ok {
 		t.Error("Simples não leva IBS/CBS do regime normal")
 	}

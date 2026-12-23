@@ -3,6 +3,7 @@ package fiscal_uc
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -21,16 +22,27 @@ type TributacaoReforma struct {
 	// Aplica é falso no Simples Nacional, que não leva o grupo, e quando a
 	// empresa escolheu emitir só com o modelo atual.
 	Aplica bool
-	// SomenteAtual: a empresa desligou o grupo IBS/CBS (configuração).
+	// SomenteAtual: a empresa desligou o grupo IBS/CBS (configuração; só
+	// vale para nota emitida até 2026 — reforma.Modo.DesligaGrupoEm).
 	SomenteAtual bool
 	Aliquotas    reforma.Aliquotas
 	PorItem      map[int64]ClassificacaoDaLinha
+	// Simples: emitente do Simples Nacional em nota de 2027 em diante (NT
+	// 2026.005); nil nos demais. Sem a opção pelo regime regular, a linha leva
+	// o gTribSN no lugar do gIBSCBS.
+	Simples *reforma.ParametrosSimples
+	// CompraGov: cliente da nota é ente governamental (gCompraGov); nil nos demais.
+	CompraGov *reforma.CompraGov
 }
+
+// gTribSN: Simples sem a opção pelo regime regular.
+func (rt TributacaoReforma) gTribSN() bool { return rt.Simples != nil && !rt.Simples.RegimeRegular }
 
 // ClassificacaoDaLinha é a classificação aplicada e de onde ela veio.
 type ClassificacaoDaLinha struct {
 	Classificacao reforma.Classificacao
 	Origem        string
+	CreditoOrigem *decimal.Decimal // devolução de compra: IBS+CBS creditado na entrada
 }
 
 // resolverReformaDaNota decide alíquotas e classificação de cada linha antes
@@ -40,19 +52,57 @@ type ClassificacaoDaLinha struct {
 // Sem repositório (dublês de teste), vale a lei e a tributação integral.
 func resolverReformaDaNota(ctx context.Context, repo repository.ReformaTributariaRepository, exit *entity.FiscalExit,
 	items []*entity.FiscalExitItem, cfg *entity.FiscalConfig) (TributacaoReforma, error) {
+	var simples *reforma.ParametrosSimples
 	if regimeSimples(cfg) {
-		return TributacaoReforma{}, nil
-	}
-	if repo != nil {
+		// Antes do início da cobrança o Simples não leva o grupo (só avisa se
+		// faltar o cadastro, obrigatório em 01/03/2027); depois depende dele.
+		if repo == nil {
+			return TributacaoReforma{}, nil
+		}
 		par, err := repo.Parametros(ctx)
 		if err != nil {
 			return TributacaoReforma{}, err
 		}
-		if par.Modo == reforma.ModoSomenteAtual {
+		if !reforma.SomaNoTotalDoItem(exit.DataEmissao) {
+			if exit.DataEmissao.Year() >= reforma.InicioCobranca.Year() && !par.Simples.Pronto() {
+				return TributacaoReforma{Simples: &par.Simples}, nil
+			}
+			return TributacaoReforma{}, nil
+		}
+		if err := par.Simples.ConferirParaEmissao(exit.DataEmissao); err != nil {
+			return TributacaoReforma{}, errorsuc.NewValidationError(err.Error())
+		}
+		simples = &par.Simples
+		if !simples.Pronto() {
+			return TributacaoReforma{Simples: simples}, nil
+		}
+	} else if repo != nil {
+		par, err := repo.Parametros(ctx)
+		if err != nil {
+			return TributacaoReforma{}, err
+		}
+		if par.Modo.DesligaGrupoEm(exit.DataEmissao) {
 			return TributacaoReforma{SomenteAtual: true}, nil
 		}
 	}
-	ano := exit.DataEmissao.Year()
+	ano := reforma.AnoDasAliquotas(exit.DataEmissao)
+	var candidatos map[int64]reforma.Candidatos
+	if repo != nil {
+		var err error
+		if candidatos, err = repo.CandidatosDaNota(ctx, exit.ID); err != nil {
+			return TributacaoReforma{}, err
+		}
+		// Devolução e nota de crédito/débito: as alíquotas são as do ano da
+		// nota devolvida/ajustada (espelho do que foi debitado).
+		if espelhaOrigem(exit) {
+			for _, it := range items {
+				if c := candidatos[it.ID]; c.AnoOrigem > 0 {
+					ano = c.AnoOrigem
+					break
+				}
+			}
+		}
+	}
 	var cadastro *reforma.Aliquotas
 	if repo != nil {
 		var err error
@@ -64,27 +114,44 @@ func resolverReformaDaNota(ctx context.Context, repo repository.ReformaTributari
 	if err != nil {
 		return TributacaoReforma{}, err
 	}
-	rt := TributacaoReforma{Aplica: true, Aliquotas: aliq, PorItem: map[int64]ClassificacaoDaLinha{}}
+	rt := TributacaoReforma{Aplica: true, Aliquotas: aliq, PorItem: map[int64]ClassificacaoDaLinha{}, Simples: simples}
+	if repo != nil && !rt.gTribSN() {
+		cg, err := repo.CompraGovDaNota(ctx, exit.ID)
+		if err != nil {
+			return TributacaoReforma{}, err
+		}
+		if cg.Ente != 0 && reforma.CobrancaIniciada(exit.DataEmissao) {
+			if err := cg.Validar(exit.DataEmissao); err != nil {
+				return TributacaoReforma{}, errorsuc.NewValidationError(err.Error())
+			}
+			rt.CompraGov = &cg
+		}
+	}
 	if repo == nil {
 		for _, it := range items {
 			rt.PorItem[it.ID] = ClassificacaoDaLinha{Classificacao: reforma.ClassificacaoPadrao(), Origem: reforma.OrigemPadrao}
 		}
 		return rt, nil
 	}
-	candidatos, err := repo.CandidatosDaNota(ctx, exit.ID)
-	if err != nil {
-		return TributacaoReforma{}, err
-	}
 	escolhas := make(map[int64][2]string, len(items))
+	espelhos := map[int64]string{}
 	codigos := []string{}
 	vistos := map[string]bool{}
+	incluir := func(codigo string) {
+		if !vistos[codigo] {
+			vistos[codigo] = true
+			codigos = append(codigos, codigo)
+		}
+	}
 	for _, it := range items {
 		c := candidatos[it.ID]
 		codigo, origem := reforma.EscolherClassTrib(c.DoItem, c.DoCFOP, c.DaClassificacao)
 		escolhas[it.ID] = [2]string{codigo, origem}
-		if !vistos[codigo] {
-			vistos[codigo] = true
-			codigos = append(codigos, codigo)
+		incluir(codigo)
+		// O cClassTrib trocado na linha (diferente do espelho) é escolha manual e vence.
+		if espelhaOrigem(exit) && c.Espelho != "" && (c.DoItem == "" || c.DoItem == c.Espelho) {
+			espelhos[it.ID] = c.Espelho
+			incluir(c.Espelho)
 		}
 	}
 	tabela, err := repo.BuscarClassificacoes(ctx, codigos)
@@ -93,6 +160,13 @@ func resolverReformaDaNota(ctx context.Context, repo repository.ReformaTributari
 	}
 	for _, it := range items {
 		codigo, origem := escolhas[it.ID][0], escolhas[it.ID][1]
+		// Espelho que a emissão não monta (CST sem grupo, fora da NF-e ou vencido)
+		// cai na regra normal em vez de travar a devolução.
+		if e, ok := espelhos[it.ID]; ok {
+			if of, existe := tabela[e]; existe && of.ValidarParaNFe(exit.DataEmissao) == nil {
+				codigo, origem = e, reforma.OrigemEspelho
+			}
+		}
 		oficial, ok := tabela[codigo]
 		if !ok {
 			return TributacaoReforma{}, errorsuc.NewValidationError(fmt.Sprintf(
@@ -102,9 +176,69 @@ func resolverReformaDaNota(ctx context.Context, repo repository.ReformaTributari
 		if err := oficial.ValidarParaNFe(exit.DataEmissao); err != nil {
 			return TributacaoReforma{}, errorsuc.NewValidationError(fmt.Sprintf("linha %d (%s): %s", it.Sequence, descreverOrigem(origem), err.Error()))
 		}
-		rt.PorItem[it.ID] = ClassificacaoDaLinha{Classificacao: oficial.Classificacao, Origem: origem}
+		rt.PorItem[it.ID] = ClassificacaoDaLinha{Classificacao: oficial.Classificacao, Origem: origem, CreditoOrigem: candidatos[it.ID].CreditoOrigem}
 	}
 	return rt, nil
+}
+
+// avisoCFOPEspecialNoPadrao: remessa, transferência, bonificação ou outra saída
+// que em regra não é venda, sem cClassTrib no CFOP, no item nem na classificação,
+// sai como tributação integral (000001). A prontidão só acusa CFOPs de notas já
+// autorizadas; o primeiro uso de um CFOP desses depois da virada passaria calado.
+func avisoCFOPEspecialNoPadrao(items []*entity.FiscalExitItem, rt TributacaoReforma) []response.PreviaPendenciaNFe {
+	if !rt.Aplica {
+		return nil
+	}
+	var cfops []string
+	visto := map[string]bool{}
+	for _, it := range items {
+		if rt.PorItem[it.ID].Origem == reforma.OrigemPadrao && reforma.CFOPEspecial(it.Cfop) && !visto[it.Cfop] {
+			visto[it.Cfop] = true
+			cfops = append(cfops, it.Cfop)
+		}
+	}
+	if len(cfops) == 0 {
+		return nil
+	}
+	return []response.PreviaPendenciaNFe{{
+		Nivel: NivelAtencao, Campo: "itens.ibs_cbs",
+		Mensagem:     fmt.Sprintf("CFOP %s sem cClassTrib cadastrado: o IBS/CBS sai como tributação integral de venda (000001)", strings.Join(cfops, ", ")),
+		ComoResolver: "confira com o contador e cadastre o cClassTrib do CFOP em VFIS0670 — Reforma Tributária (ou troque o da linha na prévia)",
+	}}
+}
+
+// avisoDevolucaoAcimaDoCredito: a devolução de compra espelha o cClassTrib e as
+// alíquotas da entrada, mas o IBS/CBS que ela debita pode passar do que a compra
+// creditou (fornecedor do Simples, que credita só o DAS; uso e consumo, sem
+// crédito). A NT não diz como espelhar o grupo do Simples numa nota do regime
+// regular: a nota sai pelo cálculo normal e a prévia avisa.
+func avisoDevolucaoAcimaDoCredito(exit *entity.FiscalExit, items []*entity.FiscalExitItem, itens []focusnfe.NFEItem, rt TributacaoReforma) []response.PreviaPendenciaNFe {
+	if exit.Finalidade != 4 || !rt.Aplica {
+		return nil
+	}
+	var out []response.PreviaPendenciaNFe
+	for i, it := range items {
+		c := rt.PorItem[it.ID]
+		if c.CreditoOrigem == nil || i >= len(itens) || itens[i].IBSCBS == nil {
+			continue
+		}
+		g := itens[i].IBSCBS
+		debito := decimal.NewFromFloat(g.ValorIBS).Add(decimal.NewFromFloat(g.ValorCBS))
+		if debito.Sub(*c.CreditoOrigem).GreaterThan(decimal.RequireFromString("0.01")) {
+			out = append(out, response.PreviaPendenciaNFe{
+				Nivel: NivelAtencao, Campo: "itens.ibs_cbs",
+				Mensagem: fmt.Sprintf("linha %d: a devolução debita %s de IBS/CBS e a compra creditou %s (fornecedor do Simples ou compra sem crédito)",
+					it.Sequence, strings.Replace(debito.StringFixed(2), ".", ",", 1), strings.Replace(c.CreditoOrigem.StringFixed(2), ".", ",", 1)),
+				ComoResolver: "confira com o contador o cClassTrib da linha antes de transmitir (pode ser trocado na prévia)",
+			})
+		}
+	}
+	return out
+}
+
+// espelhaOrigem: notas cujo IBS/CBS espelha a linha da nota de origem.
+func espelhaOrigem(exit *entity.FiscalExit) bool {
+	return exit.Finalidade == 4 || exit.NotaDeAjuste()
 }
 
 func descreverOrigem(origem string) string {
@@ -115,6 +249,8 @@ func descreverOrigem(origem string) string {
 		return "padrão do CFOP"
 	case reforma.OrigemClassificacao:
 		return "da classificação fiscal do item"
+	case reforma.OrigemEspelho:
+		return "espelho da linha da nota devolvida"
 	}
 	return "tributação integral padrão"
 }
@@ -135,7 +271,27 @@ func aplicarReforma(rt TributacaoReforma, items []*entity.FiscalExitItem, itens 
 		if !ok {
 			linha = ClassificacaoDaLinha{Classificacao: reforma.ClassificacaoPadrao(), Origem: reforma.OrigemPadrao}
 		}
-		g := reforma.Calcular(rt.Aliquotas, linha.Classificacao, composicaoDoItem(*it))
+		comp := composicaoDoItem(*it)
+		g := reforma.Calcular(rt.Aliquotas, linha.Classificacao, comp)
+		if rt.CompraGov != nil {
+			g = rt.CompraGov.CalcularValidada(rt.Aliquotas, linha.Classificacao, comp)
+		}
+		if rt.Simples != nil {
+			sn := reforma.CalcularSimples(*rt.Simples, linha.Classificacao, comp)
+			it.AtividadeSimples = sn.Atividade
+			if rt.gTribSN() {
+				// O IBS/CBS do DAS já está no preço e não vai à apuração: o
+				// retrato fica só com os códigos.
+				g = reforma.Grupo{CST: g.CST, ClassTrib: g.ClassTrib, FonteAliquotas: g.FonteAliquotas}
+				it.IBSCBS = grupoFocus(g)
+				if sn.ComValores {
+					it.IBSCBS.Simples = &focusnfe.NFEItemSimplesSN{AliqIBS: sn.AliqIBS.InexactFloat64(), ValorIBS: sn.IBS.InexactFloat64(),
+						AliqCBS: sn.AliqCBS.InexactFloat64(), ValorCBS: sn.CBS.InexactFloat64()}
+				}
+				retrato = append(retrato, reforma.RetratoItem{ItemID: items[i].ID, Origem: linha.Origem, Grupo: g})
+				continue
+			}
+		}
 		it.IBSCBS = grupoFocus(g)
 		retrato = append(retrato, reforma.RetratoItem{ItemID: items[i].ID, Origem: linha.Origem, Grupo: g})
 	}
@@ -174,7 +330,7 @@ var cstComICMSDestacado = map[string]bool{"00": true, "10": true, "20": true, "5
 // vItem = vProd − vDesc − vICMSDeson (motivo com dedução) + vICMSST + vFrete +
 // vSeg + vIPI + vIBS + vCBS. vNFTot = Σ vItem; vNF (valor_total) segue sem o
 // IBS/CBS.
-func fecharTotaisReforma(payload *focusnfe.NFEPayload, retrato []reforma.RetratoItem, emissao time.Time) {
+func fecharTotaisReforma(payload *focusnfe.NFEPayload, rt TributacaoReforma, retrato []reforma.RetratoItem, emissao time.Time) {
 	if len(retrato) == 0 || !reforma.SomaNoTotalDoItem(emissao) {
 		return
 	}
@@ -198,6 +354,10 @@ func fecharTotaisReforma(payload *focusnfe.NFEPayload, retrato []reforma.Retrato
 		it.ValorTotalItem = &vi
 		base, ibsUF, ibsMun = base.Add(g.Base), ibsUF.Add(g.IBSUF.Valor), ibsMun.Add(g.IBSMun.Valor)
 		ibs, cbs, total = ibs.Add(g.IBS), cbs.Add(g.CBS.Valor), total.Add(v)
+	}
+	if rt.gTribSN() {
+		// Simples sem regime regular: a Focus totaliza o gTribSN (W59h).
+		return
 	}
 	payload.TotaisIBSCBS = &focusnfe.NFETotaisIBSCBS{
 		Base: base.InexactFloat64(), IBSUF: ibsUF.InexactFloat64(), IBSMun: ibsMun.InexactFloat64(),
@@ -233,6 +393,13 @@ func grupoFocus(g reforma.Grupo) *focusnfe.NFEItemIBSCBS {
 		out.RedIBSMun, out.EfetIBSMun = g.IBSMun.PercReducao.InexactFloat64(), g.IBSMun.AliquotaEfetiva.InexactFloat64()
 		out.RedCBS, out.EfetCBS = g.CBS.PercReducao.InexactFloat64(), g.CBS.AliquotaEfetiva.InexactFloat64()
 	}
+	if gv := g.Gov; gv != nil {
+		out.Gov = &focusnfe.NFEItemCompraGov{
+			AliqIBSUF: gv.IBSUF.AliquotaEfetiva.InexactFloat64(), ValorIBSUF: gv.IBSUF.Valor.InexactFloat64(),
+			AliqIBSMun: gv.IBSMun.AliquotaEfetiva.InexactFloat64(), ValorIBSMun: gv.IBSMun.Valor.InexactFloat64(),
+			AliqCBS: gv.CBS.AliquotaEfetiva.InexactFloat64(), ValorCBS: gv.CBS.Valor.InexactFloat64(),
+		}
+	}
 	return out
 }
 
@@ -245,47 +412,48 @@ func totaisDoRetrato(retrato []reforma.RetratoItem) (ibs, cbs decimal.Decimal) {
 	return ibs, cbs
 }
 
-// avisoPISCOFINSExtintos: a LC 214/2025 revoga o PIS e a COFINS a partir de
-// 1º/01/2027 (art. 542). O motor já não os calcula para essa data; nota de
-// 2027 com valor deles foi calculada antes da mudança de data — avisa para
-// recalcular.
+// avisoPISCOFINSExtintos: o PIS e a COFINS deixam de existir com o início da
+// cobrança da CBS (01/03/2027; LC 214/2025, art. 542, e a decisão do STF). O
+// motor já não os calcula para essa data; nota com valor deles foi calculada
+// antes da mudança de data — avisa para recalcular.
 func avisoPISCOFINSExtintos(exit *entity.FiscalExit, items []*entity.FiscalExitItem) []response.PreviaPendenciaNFe {
-	if exit.DataEmissao.Year() < 2027 {
+	if !reforma.PISCOFINSExtintos(exit.DataEmissao) {
 		return nil
 	}
 	for _, it := range items {
 		if it.ValorPIS.IsPositive() || it.ValorCOFINS.IsPositive() {
 			return []response.PreviaPendenciaNFe{{
 				Nivel: NivelAtencao, Campo: "itens.pis_cofins",
-				Mensagem:     fmt.Sprintf("a linha %d tem PIS/COFINS, extintos a partir de 1º/01/2027 (LC 214/2025, art. 542)", it.Sequence),
-				ComoResolver: "recalcule os impostos da nota (salve-a de novo com a data de emissão de 2027): o PIS e a COFINS saem e a CBS os substitui",
+				Mensagem:     fmt.Sprintf("a linha %d tem PIS/COFINS, extintos a partir de 01/03/2027, início da cobrança da CBS (LC 214/2025, art. 542; STF, ADIs 8.053/8.071)", it.Sequence),
+				ComoResolver: "recalcule os impostos da nota (salve-a de novo com a data de emissão a partir de 01/03/2027): o PIS e a COFINS saem e a CBS os substitui",
 			}}
 		}
 	}
 	return nil
 }
 
-// avisoSimples2027: a NT 2026.005 criou para o Simples Nacional o código de
-// atividade por item (cAtivSN) e a composição do IBS/CBS do DAS (gTribSN).
-// São opcionais no leiaute e a Focus ainda não os recebe; a nota sai sem eles
-// (e sem o grupo IBS/CBS do regime regular), como em 2026.
-func avisoSimples2027(exit *entity.FiscalExit, cfg *entity.FiscalConfig) []response.PreviaPendenciaNFe {
-	if cfg == nil || !regimeSimples(cfg) || !reforma.SomaNoTotalDoItem(exit.DataEmissao) {
+// avisoSimples2027: de janeiro a fevereiro de 2027 o IBS/CBS do Simples é
+// opcional na NF-e (NT 2026.005; obrigatório em 01/03/2027 pelo Ato Conjunto
+// RFB/CGIBS nº 7/2026). Sem as alíquotas efetivas a nota sai sem ele e avisa.
+func avisoSimples2027(exit *entity.FiscalExit, cfg *entity.FiscalConfig, rt TributacaoReforma) []response.PreviaPendenciaNFe {
+	if cfg == nil || !regimeSimples(cfg) || rt.Simples == nil || rt.Simples.Pronto() {
 		return nil
 	}
 	return []response.PreviaPendenciaNFe{{
 		Nivel: NivelAtencao, Campo: "emitente.simples_nacional",
-		Mensagem:     "Simples Nacional em 2027: a nota sai sem o código de atividade (cAtivSN) e sem a composição do IBS/CBS do DAS (gTribSN) — opcionais na NT 2026.005 e ainda não aceitos pela emissora",
-		ComoResolver: "nenhuma ação na nota; se a empresa optar pelo regime regular do IBS/CBS, avise o suporte para ativar o grupo do regime regular",
+		Mensagem:     "Simples Nacional: a nota sai sem o IBS/CBS do DAS (cAtivSN e gTribSN da NT 2026.005), que passa a ser obrigatório em 01/03/2027",
+		ComoResolver: "cadastre as alíquotas efetivas do IBS e da CBS do DAS (contador) em VFIS0670 — Reforma Tributária",
 	}}
 }
 
 // semPISCOFINSPadrao: de 2027 em diante a linha SEM CST de PIS/COFINS gravado
 // não leva o grupo — o "01" que buildFocusItems assume é da época do PIS e
 // iria sem base nem valor (rejeição). O motor já grava o CST vazio em 2027;
-// isto cobre as linhas criadas por outros caminhos. CST explícito fica: a
-// devolução de uma venda de 2026 espelha a nota original.
-func semPISCOFINSPadrao(itens []focusnfe.NFEItem, items []*entity.FiscalExitItem, emissao time.Time) {
+// isto cobre as linhas criadas por outros caminhos. CST explícito só fica em
+// nota que se refere a outra (finalidade 2 complementar, 3 ajuste, 4
+// devolução): a devolução de uma venda de 2026 espelha a nota original. Na nota
+// normal (finalidade 1) ele sai — ex.: o CST 49 do retorno de beneficiamento.
+func semPISCOFINSPadrao(itens []focusnfe.NFEItem, items []*entity.FiscalExitItem, emissao time.Time, finalidade int) {
 	if !reforma.PISCOFINSExtintos(emissao) {
 		return
 	}
@@ -293,11 +461,13 @@ func semPISCOFINSPadrao(itens []focusnfe.NFEItem, items []*entity.FiscalExitItem
 		if i >= len(items) {
 			break
 		}
-		if items[i].CstPIS == nil {
-			itens[i].CodigoSituacaoTributariaPIS = ""
+		normal := finalidade <= 1
+		// Sem CST o valor iria sozinho (pis_valor > 0) e a SEFAZ rejeitaria: sai junto.
+		if normal || items[i].CstPIS == nil {
+			itens[i].CodigoSituacaoTributariaPIS, itens[i].AliquotaPIS, itens[i].ValorPIS = "", 0, 0
 		}
-		if items[i].CstCOFINS == nil {
-			itens[i].CodigoSituacaoTributariaCOFINS = ""
+		if normal || items[i].CstCOFINS == nil {
+			itens[i].CodigoSituacaoTributariaCOFINS, itens[i].AliquotaCOFINS, itens[i].ValorCOFINS = "", 0, 0
 		}
 	}
 }

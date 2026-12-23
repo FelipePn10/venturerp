@@ -5,6 +5,7 @@ import (
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/entity"
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
 	"github.com/shopspring/decimal"
 )
 
@@ -54,6 +55,7 @@ func toFiscalExitResponse(e *entity.FiscalExit) *response.FiscalExitResponse {
 		BaseICMSST:                e.BaseICMSST.InexactFloat64(),
 		ValorICMSST:               e.ValorICMSST.InexactFloat64(),
 		ValorTotal:                e.ValorTotal.InexactFloat64(),
+		ValorTotalComTributos:     totalComTributos(e),
 		SalesOrderCode:            e.SalesOrderCode,
 		SourceType:                e.SourceType,
 		FinalidadeCompra:          e.FinalidadeCompra,
@@ -199,6 +201,9 @@ func toFiscalEntryResponse(e *entity.FiscalEntry) *response.FiscalEntryResponse 
 		CreatedBy:           e.CreatedBy,
 		Itens:               toFiscalEntryItemValues(e.Itens),
 		Warnings:            e.Warnings,
+		ValorIBS:            e.ValorIBS.InexactFloat64(),
+		ValorCBS:            e.ValorCBS.InexactFloat64(),
+		ValorIS:             e.ValorIS.InexactFloat64(),
 	}
 }
 
@@ -391,4 +396,13 @@ func toNcmTaxTableResponses(list []*entity.NcmTaxTable) []*response.NcmTaxTableR
 		out = append(out, toNcmTaxTableResponse(n))
 	}
 	return out
+}
+
+// totalComTributos é o vNFTot: de 01/03/2027 em diante o IBS/CBS vai por fora do total.
+func totalComTributos(e *entity.FiscalExit) *float64 {
+	if !reforma.SomaNoTotalDoItem(e.DataEmissao) {
+		return nil
+	}
+	v := e.ValorTotal.Add(e.ValorIBS).Add(e.ValorCBS).InexactFloat64()
+	return &v
 }

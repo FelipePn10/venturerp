@@ -2382,6 +2382,30 @@ POST /api/fiscal/exits/{code}/authorize
 -- Parâmetro na URL: code (int64)
 -- Exemplo: POST /api/fiscal/exits/1/authorize
 
+POST /api/fiscal/exits/{id}/nota-ajuste
+{"tipo": "CREDITO", "codigo": "04", "motivo": "desconto comercial negociado",
+ "itens": [{"fiscal_exit_item_id": 31, "valor": "100.00"}]}
+-- Nota de crédito (CREDITO 01 multa e juros, 03 recusa total, 04 redução de valores, 06 recusa
+--   parcial) ou de débito (DEBITO 04, multa e juros) sobre NF-e de venda autorizada de 01/03/2027 em
+--   diante. 201 = rascunho (finalidade 5/6, só IBS/CBS); transmitir por /authorize. Crédito 04/06
+--   não passa do que resta da linha (devoluções e créditos). CREDITO 03 dispensa "itens" (todas as
+--   linhas pelo que resta). CREDITO 01 exige "data_fato": "AAAA-MM-DD" (data do pagamento, vira a
+--   emissão) e não tem teto.
+
+GET /api/fiscal/reforma/compra-gov
+-- Clientes marcados como ente governamental e redutores por ano. Sem corpo.
+
+PUT /api/fiscal/reforma/compra-gov/redutor/{ano}
+{"redutor": "39.70", "observacao": "Resolução do Senado"}
+-- ADMIN. Redutor da compra governamental do ano (2027+), percentual > 0 e < 100.
+
+PUT /api/fiscal/reforma/compra-gov/clientes/{code}
+{"ente": 4}
+-- ADMIN. Marca o cliente da empresa como ente: 1 União, 2 Estado, 3 DF, 4 Município; null retira.
+
+GET /api/fiscal/reforma/credito-presumido?competencia=MM/AAAA
+-- Crédito presumido de CBS/IBS das compras de resíduos sólidos (cClassTrib 410016) do mês.
+
 POST /api/fiscal/exits/{code}/cancel
 -- Parâmetro na URL: code (int64)
 -- Exemplo: POST /api/fiscal/exits/1/cancel

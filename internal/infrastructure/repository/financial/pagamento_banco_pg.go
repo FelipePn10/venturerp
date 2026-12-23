@@ -31,7 +31,7 @@ type consulta interface {
 
 // Título em aberto, ainda fora de remessa, com o favorecido: o líquido da folha
 // traz o funcionário (CPF, conta, PIX); os demais, o fornecedor e a conta
-// bancária/PIX PRINCIPAL dele (mig 553), em nome do titular da conta quando
+// bancária/PIX PRINCIPAL dele (mig 562), em nome do titular da conta quando
 // ele não é o próprio fornecedor; o bloqueio que alcança o pagamento e a forma
 // de pagamento do título vão junto para o Resolver. contas_pagar.fornecedor_id é o CÓDIGO do
 // fornecedor (suppliers.code), não o id.
@@ -129,8 +129,17 @@ func (r *PagamentosBanco) SalvarCodigoBarras(ctx context.Context, id int64, cb s
 	if cb != "" {
 		v = &cb
 	}
+	var enviado bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_remittance_items
+		 WHERE enterprise_id = $1 AND conta_pagar_id = $2 AND status IN ('ENVIADO', 'AGENDADO'))`, empresa, id).Scan(&enviado); err != nil {
+		return err
+	}
+	if enviado {
+		return errorsuc.NewConflictError("o título está numa remessa enviada ao banco: cancele a remessa antes de trocar o código de barras")
+	}
 	tag, err := r.pool.Exec(ctx, `UPDATE contas_pagar SET codigo_barras = $3, updated_at = NOW()
-		 WHERE enterprise_id = $1 AND id = $2 AND is_active AND UPPER(status) IN ('PENDENTE', 'APROVADO', 'VENCIDO')`, empresa, id, v)
+		 WHERE enterprise_id = $1 AND id = $2 AND is_active AND UPPER(status) IN ('PENDENTE', 'APROVADO', 'VENCIDO')
+		   AND NOT EXISTS (SELECT 1 FROM payment_remittance_items i WHERE i.conta_pagar_id = contas_pagar.id AND i.status IN ('ENVIADO', 'AGENDADO'))`, empresa, id, v)
 	if err != nil {
 		return err
 	}
@@ -449,4 +458,9 @@ func (r *PagamentosBanco) ReservarNSACobranca(ctx context.Context, conta int64, 
 		return 0, errorsuc.NewNotFoundError("conta bancária não encontrada")
 	}
 	return nsa, err
+}
+
+// FusoDaEmpresa: o "hoje" da remessa é o da empresa, não o do servidor.
+func (r *PagamentosBanco) FusoDaEmpresa(ctx context.Context) (*time.Location, error) {
+	return tenant.Fuso(ctx, r.pool)
 }

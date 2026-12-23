@@ -165,11 +165,11 @@ func TestLGPDDoFuncionario(t *testing.T) {
 		t.Fatal(err)
 	}
 	antiga := id(`INSERT INTO employee_absences(enterprise_id,employee_id,kind,starts_on,ends_on,created_by) VALUES($1,$2,'FOLGA','2026-10-05','2026-10-05',$3) RETURNING id`, a.ID, daviID, actor)
-	if err := saude.DeleteAbsence(a.Ctx, daviID, antiga); err == nil {
+	if err := saude.DeleteAbsence(a.Ctx, daviID, antiga, actor); err == nil {
 		t.Fatal("excluiu ausência de mês fechado")
 	}
 	exec(`UPDATE time_bank_closings SET status='REABERTO', reopened_by=$2, reopened_at=NOW() WHERE id=$1`, fech, actor)
-	if err := saude.DeleteAbsence(a.Ctx, daviID, antiga); err != nil {
+	if err := saude.DeleteAbsence(a.Ctx, daviID, antiga, actor); err != nil {
 		t.Fatalf("mês reaberto: %v", err)
 	}
 	t.Log("✓ ausência: o mês de ponto fechado com a pessoa não aceita incluir nem excluir; reaberto, aceita")

@@ -10,39 +10,41 @@ import (
 
 // FiscalExitResponse is the API representation of an outbound fiscal document (NF-e saída).
 type FiscalExitResponse struct {
-	ID                        int64                    `json:"id"`
-	ChaveAcesso               *string                  `json:"chave_acesso,omitempty"`
-	NumeroNF                  int64                    `json:"numero_nf"`
-	Serie                     string                   `json:"serie"`
-	DataEmissao               time.Time                `json:"data_emissao"`
-	DataSaida                 *time.Time               `json:"data_saida,omitempty"`
-	CnpjDestinatario          *string                  `json:"cnpj_destinatario,omitempty"`
-	RazaoSocialDestinatario   *string                  `json:"razao_social_destinatario,omitempty"`
-	IEDestinatario            *string                  `json:"ie_destinatario,omitempty"`
-	UFDestinatario            *string                  `json:"uf_destinatario,omitempty"`
-	DestLogradouro            *string                  `json:"dest_logradouro,omitempty"`
-	DestNumero                *string                  `json:"dest_numero,omitempty"`
-	DestComplemento           *string                  `json:"dest_complemento,omitempty"`
-	DestBairro                *string                  `json:"dest_bairro,omitempty"`
-	DestMunicipio             *string                  `json:"dest_municipio,omitempty"`
-	DestCodigoMunicipio       *string                  `json:"dest_codigo_municipio,omitempty"`
-	DestCEP                   *string                  `json:"dest_cep,omitempty"`
-	DestEmail                 *string                  `json:"dest_email,omitempty"`
-	DestTelefone              *string                  `json:"dest_telefone,omitempty"`
-	CustomerCode              *int64                   `json:"customer_code,omitempty"`
-	Cfop                      string                   `json:"cfop"`
-	NaturezaOperacao          string                   `json:"natureza_operacao"`
-	ValorProdutos             float64                  `json:"valor_produtos"`
-	ValorFrete                float64                  `json:"valor_frete"`
-	ValorSeguro               float64                  `json:"valor_seguro"`
-	ValorDesconto             float64                  `json:"valor_desconto"`
-	ValorIPI                  float64                  `json:"valor_ipi"`
-	ValorICMS                 float64                  `json:"valor_icms"`
-	ValorPIS                  float64                  `json:"valor_pis"`
-	ValorCOFINS               float64                  `json:"valor_cofins"`
-	BaseICMSST                float64                  `json:"base_icms_st"`
-	ValorICMSST               float64                  `json:"valor_icms_st"`
-	ValorTotal                float64                  `json:"valor_total"`
+	ID                      int64      `json:"id"`
+	ChaveAcesso             *string    `json:"chave_acesso,omitempty"`
+	NumeroNF                int64      `json:"numero_nf"`
+	Serie                   string     `json:"serie"`
+	DataEmissao             time.Time  `json:"data_emissao"`
+	DataSaida               *time.Time `json:"data_saida,omitempty"`
+	CnpjDestinatario        *string    `json:"cnpj_destinatario,omitempty"`
+	RazaoSocialDestinatario *string    `json:"razao_social_destinatario,omitempty"`
+	IEDestinatario          *string    `json:"ie_destinatario,omitempty"`
+	UFDestinatario          *string    `json:"uf_destinatario,omitempty"`
+	DestLogradouro          *string    `json:"dest_logradouro,omitempty"`
+	DestNumero              *string    `json:"dest_numero,omitempty"`
+	DestComplemento         *string    `json:"dest_complemento,omitempty"`
+	DestBairro              *string    `json:"dest_bairro,omitempty"`
+	DestMunicipio           *string    `json:"dest_municipio,omitempty"`
+	DestCodigoMunicipio     *string    `json:"dest_codigo_municipio,omitempty"`
+	DestCEP                 *string    `json:"dest_cep,omitempty"`
+	DestEmail               *string    `json:"dest_email,omitempty"`
+	DestTelefone            *string    `json:"dest_telefone,omitempty"`
+	CustomerCode            *int64     `json:"customer_code,omitempty"`
+	Cfop                    string     `json:"cfop"`
+	NaturezaOperacao        string     `json:"natureza_operacao"`
+	ValorProdutos           float64    `json:"valor_produtos"`
+	ValorFrete              float64    `json:"valor_frete"`
+	ValorSeguro             float64    `json:"valor_seguro"`
+	ValorDesconto           float64    `json:"valor_desconto"`
+	ValorIPI                float64    `json:"valor_ipi"`
+	ValorICMS               float64    `json:"valor_icms"`
+	ValorPIS                float64    `json:"valor_pis"`
+	ValorCOFINS             float64    `json:"valor_cofins"`
+	BaseICMSST              float64    `json:"base_icms_st"`
+	ValorICMSST             float64    `json:"valor_icms_st"`
+	ValorTotal              float64    `json:"valor_total"`
+	// ValorTotalComTributos é o vNFTot (total + IBS/CBS por fora), só de 01/03/2027 em diante.
+	ValorTotalComTributos     *float64                 `json:"valor_total_com_tributos,omitempty"`
 	SalesOrderCode            *int64                   `json:"sales_order_code,omitempty"`
 	SourceType                *string                  `json:"source_type,omitempty"`
 	FinalidadeCompra          *string                  `json:"finalidade_compra,omitempty"`

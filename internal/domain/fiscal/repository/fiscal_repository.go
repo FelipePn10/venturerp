@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"time"
+
 	"context"
 
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/entity"
@@ -61,9 +63,9 @@ type FiscalRepository interface {
 
 	// ICMS Tables
 	GetICMSInterstate(ctx context.Context, originUF, destUF string) (*decimal.Decimal, error)
-	GetICMSInternal(ctx context.Context, uf string) (*decimal.Decimal, *decimal.Decimal, error)
+	GetICMSInternal(ctx context.Context, uf string, em time.Time) (*decimal.Decimal, *decimal.Decimal, error)
 	ListICMSInterstate(ctx context.Context) (map[string]decimal.Decimal, error)
-	ListICMSInternal(ctx context.Context) (map[string]struct{ ICMS, FCP decimal.Decimal }, error)
+	ListICMSInternal(ctx context.Context, em time.Time) (map[string]struct{ ICMS, FCP decimal.Decimal }, error)
 	UpsertICMSInterstate(ctx context.Context, originUF, destUF string, aliq decimal.Decimal) error
 	UpsertICMSInternal(ctx context.Context, uf string, aliqICMS, aliqFCP decimal.Decimal) error
 

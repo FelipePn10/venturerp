@@ -55,6 +55,7 @@ type Periodo struct {
 	Feriados map[string]string
 	Pessoas  []PessoaPonto
 	Fechado  bool
+	LidoEm   time.Time // relógio do banco antes da leitura: o fechamento confere se nada mudou depois
 }
 
 // LinhaFechamento é o banco de uma pessoa no mês fechado.

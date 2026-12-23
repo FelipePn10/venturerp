@@ -1,6 +1,8 @@
 package fiscal_uc
 
 import (
+	"time"
+
 	"context"
 	"fmt"
 	"strings"
@@ -151,7 +153,7 @@ func (uc *ListICMSInternalUseCase) Execute(ctx context.Context) (map[string]stru
 	if !uc.Auth.CanManageFiscalConfig(ctx) {
 		return nil, errorsuc.ErrUnauthorized
 	}
-	tabela, err := uc.Repo.ListICMSInternal(ctx)
+	tabela, err := uc.Repo.ListICMSInternal(ctx, time.Time{})
 	if err != nil {
 		return nil, err
 	}

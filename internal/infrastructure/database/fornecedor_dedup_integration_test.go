@@ -12,17 +12,17 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/testutil"
 )
 
-// A 000552 inativa a duplicata de CNPJ sem movimento. O cadastro que fica é o
+// A 000561 inativa a duplicata de CNPJ sem movimento. O cadastro que fica é o
 // que tem movimento — não o de menor código —, e movimento é qualquer tabela
 // que aponte o fornecedor pelo código, não só as cinco principais.
 func TestMigracao552DeduplicaMantendoOCadastroComMovimento(t *testing.T) {
-	sqlArq, err := os.ReadFile("../../../migrations/000552_fornecedor_cadastro_enterprise.up.sql")
+	sqlArq, err := os.ReadFile("../../../migrations/000561_fornecedor_cadastro_enterprise.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ini, fim := strings.Index(string(sqlArq), "-- dedup:inicio"), strings.Index(string(sqlArq), "-- dedup:fim")
 	if ini < 0 || fim < ini {
-		t.Fatal("marcadores dedup:inicio/dedup:fim não encontrados na 000552")
+		t.Fatal("marcadores dedup:inicio/dedup:fim não encontrados na 000561")
 	}
 	bloco := string(sqlArq)[ini:fim]
 

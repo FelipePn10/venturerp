@@ -15,7 +15,7 @@ import (
 // Colunas do cadastro acrescentadas depois do último `sqlc generate` (que não
 // roda desde a migração 507): gravadas e lidas aqui, em pgx direto.
 
-// marcarAutor informa ao gatilho do histórico (mig 555) quem altera e por quê.
+// marcarAutor informa ao gatilho do histórico (mig 564) quem altera e por quê.
 func marcarAutor(ctx context.Context, tx pgx.Tx, motivo string) error {
 	if _, err := tx.Exec(ctx, `SELECT set_config('venture.supplier_actor', $1, true)`, tenant.Ator(ctx)); err != nil {
 		return fmt.Errorf("registrar o autor da alteração do fornecedor: %w", err)

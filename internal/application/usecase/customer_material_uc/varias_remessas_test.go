@@ -134,3 +134,37 @@ func TestFaturarRecusaPrincipalQueEstaEmNotaDeOutraRemessa(t *testing.T) {
 		t.Fatal("gravou a nota mesmo recusando")
 	}
 }
+
+// QA-116: a principal sem pedido não libera misturar adicionais de pedidos
+// diferentes; e remessa marcada sem nada devolvido não é citada na nota.
+func TestFaturarVariasRemessasPedidoUnicoESemDevolucaoVazia(t *testing.T) {
+	uc, repo, notas := montarFaturamento()
+	repo.remessa.SalesOrderCode = nil
+	terceira := segundaNF()
+	terceira.ID, terceira.NFeNumber, terceira.Itens[0].ID, terceira.Itens[0].RemittanceID = 3, 17300, 30, 3
+	outroPedido := int64(9)
+	terceira.SalesOrderCode = &outroPedido
+	repo.outras = map[int64]*entity.Remessa{2: segundaNF(), 3: terceira}
+	pedido := pedidoPadrao()
+	pedido.RemessasAdicionais = []int64{2, 3}
+	pedido.Devolucoes = append(pedido.Devolucoes,
+		DevolucaoDeMaterial{RemittanceItemID: 20, Quantidade: "2", Tipo: entity.MovimentoRetorno},
+		DevolucaoDeMaterial{RemittanceItemID: 30, Quantidade: "2", Tipo: entity.MovimentoRetorno})
+	if _, err := uc.Faturar(context.Background(), pedido, autorValido); err == nil || !strings.Contains(err.Error(), "outro pedido") || !strings.Contains(err.Error(), "17300") {
+		t.Fatalf("adicionais de pedidos diferentes com a principal sem pedido: %v", err)
+	}
+	if notas.saida != nil {
+		t.Fatal("gravou a nota mesmo recusando")
+	}
+
+	uc, repo, notas = montarFaturamento()
+	repo.outras = map[int64]*entity.Remessa{2: segundaNF()}
+	pedido = pedidoPadrao()
+	pedido.RemessasAdicionais = []int64{2} // marcada, mas sem nenhuma linha devolvida
+	if _, err := uc.Faturar(context.Background(), pedido, autorValido); err == nil || !strings.Contains(err.Error(), "17250") || !strings.Contains(err.Error(), "nada") {
+		t.Fatalf("remessa sem devolução citada na nota: %v", err)
+	}
+	if notas.saida != nil {
+		t.Fatal("gravou a nota citando remessa sem devolução")
+	}
+}

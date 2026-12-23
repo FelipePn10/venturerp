@@ -138,10 +138,15 @@ type FiscalExit struct {
 	// originou (migração 000374). É o que permite RETOMAR um rascunho quando o
 	// faturamento falha no meio, em vez de criar outra nota ao repetir.
 	CustomerMaterialRemittanceID *int64
-	// Finalidade da NF-e: 1 normal, 2 complementar, 3 ajuste, 4 devolução.
+	// Finalidade da NF-e: 1 normal, 2 complementar, 3 ajuste, 4 devolução,
+	// 5 nota de crédito, 6 nota de débito (reforma tributária).
 	Finalidade int
 	// NFeReferenciada é a chave da nota de origem (devolução de compra).
 	NFeReferenciada *string
+	// TipoNotaAjuste: tpNFCredito (finalidade 5) ou tpNFDebito (finalidade 6)
+	// da nota de crédito/débito da reforma; NotaAjustadaID é a venda ajustada.
+	TipoNotaAjuste *string
+	NotaAjustadaID *int64
 	// FiscalEntryID: a nota de entrada devolvida (devolução de compra).
 	FiscalEntryID *int64
 	// TipoDocumento da NF-e: 0 entrada (devolução de venda emitida pela

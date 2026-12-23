@@ -67,6 +67,13 @@ func (uc *BaixarContaPagarUseCase) Execute(ctx context.Context, id int64, dto re
 	if desconto.IsNegative() {
 		return errorsuc.NewValidationError("o desconto não pode ser negativo")
 	}
+	// Retorno do banco: o valor é o debitado de fato. O que passar do saldo são
+	// os encargos que o banco pagou (boleto/guia em atraso).
+	var encargosDoBanco decimal.Decimal
+	if dto.ValorTotalDoBanco && valorPago.Add(desconto).GreaterThan(valorOriginal) {
+		encargosDoBanco = valorPago.Add(desconto).Sub(valorOriginal)
+		valorPago = valorPago.Sub(encargosDoBanco)
+	}
 	if valorPago.Add(desconto).GreaterThan(valorOriginal.Add(decimal.NewFromFloat(0.005))) {
 		return errorsuc.NewValidationError(fmt.Sprintf("valor pago + desconto (%s) passa do saldo do título (%s)", valorPago.Add(desconto).StringFixed(2), valorOriginal.StringFixed(2)))
 	}
@@ -82,8 +89,8 @@ func (uc *BaixarContaPagarUseCase) Execute(ctx context.Context, id int64, dto re
 		}
 	}
 
-	var jurosDec, multaDec decimal.Decimal
-	if dataPagamento.After(cp.DataVencimento) {
+	jurosDec, multaDec := encargosDoBanco, decimal.Zero
+	if !dto.ValorTotalDoBanco && dataPagamento.After(cp.DataVencimento) {
 		daysLate := int(math.Ceil(dataPagamento.Sub(cp.DataVencimento).Hours() / 24))
 		monthsLate := float64(daysLate) / 30.0
 		// Juros e multa sobre o que está sendo quitado agora: na baixa parcial o

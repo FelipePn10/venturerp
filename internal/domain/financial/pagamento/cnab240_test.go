@@ -202,3 +202,34 @@ func TestRemessaRecusa(t *testing.T) {
 		t.Error("remessa vazia passou")
 	}
 }
+
+// QA-103: chave aleatória (EVP) vai como cadastrada no DICT (minúsculas) e o
+// retorno com nome acentuado (UTF-8) não desloca as posições.
+func TestPixEVPMinusculaERetornoAcentuado(t *testing.T) {
+	dia := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
+	cfg := Config{Banco: "341", NomeBanco: "Itaú", Empresa: "Indústria", CNPJ: "12345678000195", Convenio: "ABC",
+		Agencia: "1234", Conta: "56789", ContaDV: "0", NSA: 1, Geracao: dia}
+	evp := "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+	arq, err := Gerar(cfg, []Pagamento{{SeuNumero: "21", Meio: PIX, Data: dia, Valor: decimal.NewFromInt(10), Salario: true, Nome: "Beto", Documento: "11144477735", ChavePix: evp}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(arq, evp) {
+		t.Fatal("a chave aleatória saiu alterada (o DICT diferencia maiúsculas)")
+	}
+	var a string
+	for _, l := range strings.Split(arq, "\r\n") {
+		if len(l) == 240 && l[7] == '3' && l[13] == 'A' {
+			a = l
+		}
+	}
+	// O banco devolve o nome com acento: 2 bytes por letra em UTF-8.
+	l := a[:43] + "JOÃO DA CONCEIÇÃO" + strings.Repeat(" ", 13) + a[73:154] + "05012027" + "000000000001000" + a[177:230] + alfa("00", 10)
+	oc, err := LerRetorno(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oc) != 1 || oc[0].SeuNumero != "21" || oc[0].Situacao != Pago || !oc[0].Valor.Equal(decimal.NewFromInt(10)) {
+		t.Fatalf("retorno com acento: %+v", oc)
+	}
+}

@@ -23,8 +23,11 @@ import (
 
 type fakeAuth struct {
 	ports.AuthService
-	user uuid.UUID
+	user  uuid.UUID
+	admin bool
 }
+
+func (a fakeAuth) IsAdmin(context.Context) bool { return a.admin }
 
 func (fakeAuth) CanCreateEmployee(context.Context) bool      { return true }
 func (a fakeAuth) UserID(context.Context) (uuid.UUID, error) { return a.user, nil }

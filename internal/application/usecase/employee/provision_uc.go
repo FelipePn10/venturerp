@@ -2,6 +2,7 @@ package employee
 
 import (
 	"context"
+	"github.com/FelipePn10/panossoerp/internal/pkg/datetime"
 	"time"
 
 	"github.com/google/uuid"
@@ -36,7 +37,7 @@ func (uc *ProvisionUseCase) exige(ctx context.Context, a acesso.Acao) error {
 	return p.exige(ctx, a)
 }
 
-func (uc *ProvisionUseCase) mes(comp string) (time.Time, error) {
+func (uc *ProvisionUseCase) mes(ctx context.Context, comp string) (time.Time, error) {
 	c, err := competencia(comp)
 	if err != nil {
 		return c, err
@@ -45,7 +46,7 @@ func (uc *ProvisionUseCase) mes(comp string) (time.Time, error) {
 	if uc.Now != nil {
 		agora = uc.Now()
 	}
-	if c.After(entity.MonthStart(agora)) {
+	if c.After(entity.MonthStart(datetime.HojeNaEmpresa(ctx, uc.Store, agora))) {
 		return c, errorsuc.NewValidationError("não dá para provisionar um mês que ainda não começou")
 	}
 	return c, nil
@@ -55,7 +56,7 @@ func (uc *ProvisionUseCase) Preview(ctx context.Context, comp string) (*entity.P
 	if err := uc.exige(ctx, acesso.Ler); err != nil {
 		return nil, err
 	}
-	c, err := uc.mes(comp)
+	c, err := uc.mes(ctx, comp)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +67,7 @@ func (uc *ProvisionUseCase) Post(ctx context.Context, comp string) (*entity.Payr
 	if err := uc.exige(ctx, acesso.IncluirAlterar); err != nil {
 		return nil, err
 	}
-	c, err := uc.mes(comp)
+	c, err := uc.mes(ctx, comp)
 	if err != nil {
 		return nil, err
 	}

@@ -1618,6 +1618,9 @@ func (app *application) mount() chi.Router {
 	previaNFeUC := &fiscalUC.PreviaNFeUseCase{Identificacao: fiscalRepository.(fiscalUC.IdentificacaoFiscalDosItens), Unidades: unitOfMeasureRepo.NewCatalogo(app.db.Pool), TiposNota: fiscalRepo.NewCadastroTributarioPG(app.db.Pool), CFOPs: cfopCatalogo, Repo: fiscalRepository, Auth: authService, Customers: custRepo, Orders: soRepo, Reforma: reformaRepo, Series: serieRepository}
 	previaNFeUC.Desenho = documentosExport.Gerador{}
 	previaNFeHandler := handler.NewPreviaNFeHandler(previaNFeUC)
+	// Nota de crédito/débito da reforma (finNFe 5 e 6): abate o título da venda ao autorizar.
+	notaAjusteUC := &fiscalUC.NotaDeAjusteUseCase{Fiscal: fiscalRepository, Ajustes: fiscalRepo.NewNotaAjustePG(app.db.Pool), Auth: authService, Contabil: saidaContabil}
+	notaAjusteHandler := handler.NewNotaAjusteHandler(notaAjusteUC)
 	destinatarioNotaHandler := handler.NewDestinatarioNotaHandler(&fiscalUC.DestinatarioDaNotaUseCase{Customers: custRepo, Fiscal: fiscalRepository, Auth: authService})
 	// Nota de entrada completa: XML lido por inteiro, conciliação dos itens com
 	// o cadastro, plano de contas por item e parcelas distribuídas por plano —
@@ -1797,10 +1800,10 @@ func (app *application) mount() chi.Router {
 		&fiscalUC.GetFiscalEntryUseCase{Repo: fiscalRepository, Docs: fiscalEntryDocs, Tolerancias: purchaseToleranceUC, Auth: authService},
 		createFiscalExitUC,
 		notaDaCargaUC,
-		&fiscalUC.AuthorizeFiscalExitUseCase{ConferenciaEstoque: previaNFeUC, Identificacao: fiscalRepository.(fiscalUC.IdentificacaoFiscalDosItens), Unidades: unitOfMeasureRepo.NewCatalogo(app.db.Pool), TiposNota: fiscalRepo.NewCadastroTributarioPG(app.db.Pool), CFOPs: cfopCatalogo, Efeitos: efeitosNFe, Repo: fiscalRepository, FinancialRepo: fRepo, Auth: authService, StockRepo: stockRepository, SalesOrderRepo: soRepo, CustomerRepo: custRepo, BeneficiamentoGuard: customerMaterialUC, Faturamento: faturamentoDoPedido, Contabil: saidaContabil, Devolucao: devolucaoUC, DevolucaoVenda: devolucaoVendaUC, Reforma: reformaRepo, Series: serieRepository},
+		&fiscalUC.AuthorizeFiscalExitUseCase{ConferenciaEstoque: previaNFeUC, Identificacao: fiscalRepository.(fiscalUC.IdentificacaoFiscalDosItens), Unidades: unitOfMeasureRepo.NewCatalogo(app.db.Pool), TiposNota: fiscalRepo.NewCadastroTributarioPG(app.db.Pool), CFOPs: cfopCatalogo, Efeitos: efeitosNFe, Repo: fiscalRepository, FinancialRepo: fRepo, Auth: authService, StockRepo: stockRepository, SalesOrderRepo: soRepo, CustomerRepo: custRepo, BeneficiamentoGuard: customerMaterialUC, Faturamento: faturamentoDoPedido, Contabil: saidaContabil, Devolucao: devolucaoUC, DevolucaoVenda: devolucaoVendaUC, NotaAjuste: notaAjusteUC, Reforma: reformaRepo, Series: serieRepository},
 		// BeneficiamentoEstorno: cancelar a nota de retorno devolve ao saldo do
 		// cliente o material que ela havia baixado (documento 6 da Usimac).
-		&fiscalUC.CancelFiscalExitUseCase{EstoqueDaNota: stockRepository, Efeitos: efeitosNFe, Repo: fiscalRepository, FinancialRepo: fRepo, Auth: authService, BeneficiamentoEstorno: customerMaterialUC, Faturamento: faturamentoDoPedido, Pedidos: soRepo, Contabil: saidaContabil, Devolucao: devolucaoUC, DevolucaoVenda: devolucaoVendaUC},
+		&fiscalUC.CancelFiscalExitUseCase{EstoqueDaNota: stockRepository, Efeitos: efeitosNFe, Repo: fiscalRepository, FinancialRepo: fRepo, Auth: authService, BeneficiamentoEstorno: customerMaterialUC, Faturamento: faturamentoDoPedido, Pedidos: soRepo, Contabil: saidaContabil, Devolucao: devolucaoUC, DevolucaoVenda: devolucaoVendaUC, NotaAjuste: notaAjusteUC},
 		&fiscalUC.ListFiscalExitsUseCase{Repo: fiscalRepository, Auth: authService},
 		&fiscalUC.GetFiscalExitUseCase{Repo: fiscalRepository, Auth: authService},
 		&fiscalUC.GetFiscalConfigUseCase{Repo: fiscalRepository, Auth: authService},
@@ -1816,7 +1819,7 @@ func (app *application) mount() chi.Router {
 		&fiscalUC.ListICMSInterstateUseCase{Repo: fiscalRepository, Auth: authService},
 		&fiscalUC.UpsertICMSInternalUseCase{Repo: fiscalRepository, Auth: authService},
 		&fiscalUC.ListICMSInternalUseCase{Repo: fiscalRepository, Auth: authService},
-		&fiscalUC.ConsultarNFeUseCase{Repo: fiscalRepository, Auth: authService, Efeitos: efeitosNFe, DevolucaoVenda: devolucaoVendaUC},
+		&fiscalUC.ConsultarNFeUseCase{Repo: fiscalRepository, Auth: authService, Efeitos: efeitosNFe, DevolucaoVenda: devolucaoVendaUC, NotaAjuste: notaAjusteUC},
 		&fiscalUC.ListCartasCorrecaoUseCase{Repo: fiscalRepository, Auth: authService},
 		&fiscalUC.GetDANFEUseCase{Repo: fiscalRepository, Auth: authService},
 	)
@@ -3322,6 +3325,8 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/exits/{id}/previa", previaNFeHandler.Previa)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/exits/{id}/previa/pdf", previaNFeHandler.PreviaPDF)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/exits/{id}/previa/xml", previaNFeHandler.PreviaXML)
+			// Nota de crédito (desconto depois da venda) e de débito (multa e juros) da reforma.
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/exits/{id}/nota-ajuste", notaAjusteHandler.Criar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/exits/{id}/itens/{itemId}/cclass-trib", reformaTributariaHandler.DefinirClassTribDaLinha)
 			// Número de série das linhas de item que controla série.
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/exits/{id}/series", serieHandler.LinhasDaNota)
@@ -3331,12 +3336,17 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/reforma/classificacoes", reformaTributariaHandler.ListarClassificacoes)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/reforma/aliquotas", reformaTributariaHandler.ListarAliquotas)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/reforma/modo", reformaTributariaHandler.Modo)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/reforma/prontidao", reformaTributariaHandler.Prontidao)
 			r.With(httpmw.RequireRole("ADMIN")).Put("/reforma/modo", reformaTributariaHandler.SalvarModo)
 			r.With(httpmw.RequireRole("ADMIN")).Put("/reforma/aliquotas/{ano}", reformaTributariaHandler.SalvarAliquotas)
 			r.With(httpmw.RequireRole("ADMIN")).Delete("/reforma/aliquotas/{ano}", reformaTributariaHandler.ExcluirAliquotas)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/reforma/cfop", reformaTributariaHandler.ListarCFOP)
 			r.With(httpmw.RequireRole("ADMIN")).Put("/reforma/cfop/{cfop}", reformaTributariaHandler.SalvarCFOP)
 			r.With(httpmw.RequireRole("ADMIN")).Delete("/reforma/cfop/{cfop}", reformaTributariaHandler.ExcluirCFOP)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/reforma/compra-gov", reformaTributariaHandler.CompraGov)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/reforma/credito-presumido", reformaTributariaHandler.CreditoPresumidoResiduos)
+			r.With(httpmw.RequireRole("ADMIN")).Put("/reforma/compra-gov/redutor/{ano}", reformaTributariaHandler.SalvarRedutorCompraGov)
+			r.With(httpmw.RequireRole("ADMIN")).Put("/reforma/compra-gov/clientes/{code}", reformaTributariaHandler.DefinirEnteDoCliente)
 			// NCM tax table management
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/tabelas/ncm", fiscalHandler.UpsertNcmTax)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/tabelas/ncm", fiscalHandler.ListNcmTaxes)

@@ -15,6 +15,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/financial_uc"
 	"github.com/FelipePn10/panossoerp/internal/domain/financial/pagamento"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/auth"
+	employeepg "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/employee"
 	financialpg "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/financial"
 	fiscalpg "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/fiscal"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/testutil"
@@ -251,6 +252,59 @@ func TestPagamentoPeloBanco(t *testing.T) {
 	}
 	if m := porID(must(uc.Titulos(a.Ctx, conta, ""))); m[beto].ContaPagarID == 0 {
 		t.Fatal("cancelar a remessa não liberou o título")
+	}
+	// QA-104: retorno atrasado da remessa cancelada não ressuscita o item nem trava o título.
+	var ret2 []string
+	for _, l := range strings.Split(strings.TrimSuffix(rem2.Conteudo, "\r\n"), "\r\n") {
+		if l[7] == '3' && l[13] == 'A' {
+			l = l[:230] + "BD        "
+		}
+		ret2 = append(ret2, l)
+	}
+	if r3, err := uc.Retorno(a.Ctx, strings.Join(ret2, "\r\n")); err != nil || len(r3.Agendados) != 0 || len(r3.Falhas) != 1 {
+		t.Fatalf("retorno da remessa cancelada: %+v %v", r3, err)
+	}
+	if m := porID(must(uc.Titulos(a.Ctx, conta, ""))); m[beto].ContaPagarID == 0 {
+		t.Fatal("o retorno da remessa cancelada travou o título")
+	}
+	// Título em remessa ativa (o boleto está agendado no banco): não troca o
+	// código de barras nem cancela a folha que o gerou.
+	if _, err := uc.CodigoBarras(a.Ctx, forn, boleto); err == nil || !strings.Contains(err.Error(), "remessa") {
+		t.Fatalf("trocou o código de barras de título já enviado ao banco: %v", err)
+	}
+	rem3, err := uc.Gerar(a.Ctx, financial_uc.GerarRemessaDTO{ContaBancariaID: conta, DataPagamento: amanha, Titulos: []int64{beto}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := employeepg.NewSafety(pool).CancelPayroll(a.Ctx, run, ator); err == nil || !strings.Contains(err.Error(), "remessa") {
+		t.Fatalf("cancelou a folha com título na remessa ativa: %v", err)
+	}
+	if err := uc.Cancelar(a.Ctx, rem3.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Revisão do PR #337: a remessa gerada junto trava o título e grava o item
+	// sem commit; o cancelamento da folha espera a trava e confere de novo.
+	gerando, err := pool.Begin(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gerando.Exec(bg, `SELECT id FROM contas_pagar WHERE id = $1 FOR UPDATE`, beto); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gerando.Exec(bg, `UPDATE payment_remittance_items SET status = 'ENVIADO' WHERE remittance_id = $1`, rem3.ID); err != nil {
+		t.Fatal(err)
+	}
+	cancelou := make(chan error, 1)
+	go func() { cancelou <- employeepg.NewSafety(pool).CancelPayroll(a.Ctx, run, ator) }()
+	time.Sleep(500 * time.Millisecond) // o cancelamento chega à trava do título
+	if err := gerando.Commit(bg); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-cancelou; err == nil || !strings.Contains(err.Error(), "remessa") {
+		t.Fatalf("cancelou a folha com a remessa gravada durante o cancelamento: %v", err)
+	}
+	if _, err := pool.Exec(bg, `UPDATE payment_remittance_items SET status = 'CANCELADO' WHERE remittance_id = $1`, rem3.ID); err != nil {
+		t.Fatal(err)
 	}
 	t.Log("✓ rejeitado volta para pagar (remessa nº 2); cancelar libera os títulos; B não cancela")
 

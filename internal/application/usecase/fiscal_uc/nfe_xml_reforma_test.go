@@ -46,6 +46,32 @@ func TestLerNFeReformaTributariaERetencoes(t *testing.T) {
 	}
 }
 
+// Fornecedor do Simples sem regime regular (NT 2026.005): o IBS/CBS vem no
+// gTribSN — é o que o adquirente pode creditar (LC 214/2025, art. 47, § 9º).
+func TestLerNFeDoSimplesComGTribSN(t *testing.T) {
+	base, err := os.ReadFile("testdata/nfe_mp_epi.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := strings.Replace(string(base), "</COFINS>\n        </imposto>",
+		`</COFINS>
+          <IBSCBS><CST>000</CST><cClassTrib>000001</cClassTrib>
+            <gTribSN><gIBSSN><pIBSSN>0.4200</pIBSSN><vIBSSN>201.60</vIBSSN></gIBSSN>
+            <gCBSSN><pCBSSN>1.9300</pCBSSN><vCBSSN>926.40</vCBSSN></gCBSSN></gTribSN></IBSCBS>
+        </imposto>`, 1)
+	n, err := LerNFe([]byte(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := n.Itens[0]
+	if !it.ValorIBS.Equal(decimal.RequireFromString("201.6")) || !it.ValorCBS.Equal(decimal.RequireFromString("926.4")) {
+		t.Fatalf("IBS/CBS do Simples no item: %s %s", it.ValorIBS, it.ValorCBS)
+	}
+	if !n.ValorIBS.Equal(decimal.RequireFromString("201.6")) || !n.ValorCBS.Equal(decimal.RequireFromString("926.4")) {
+		t.Fatalf("totais: %s %s", n.ValorIBS, n.ValorCBS)
+	}
+}
+
 // O leitor recebe arquivo de qualquer origem: nunca pode entrar em pânico.
 func FuzzLerNFe(f *testing.F) {
 	base, err := os.ReadFile("testdata/nfe_mp_epi.xml")

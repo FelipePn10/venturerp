@@ -61,7 +61,7 @@ recebem os dados das pastas correspondentes.
    `TRANSPORTADORA`, `TRANSP_REDESP` ou `REDESPACHO`.
 2. **MEI** não pode ser marcado quando `person_type = FISICA`.
 3. **Registro M.A.** quando informado deve obedecer ao formato `AA-99999-9`.
-4. **CNPJ/CPF único por empresa** (migração 000552) — comparado sem a máscara
+4. **CNPJ/CPF único por empresa** (migração 000561) — comparado sem a máscara
    (`suppliers.document_digits`, coluna gerada: dígitos e letras maiúsculas, já
    pronta para o CNPJ alfanumérico da IN RFB 2.229/2024 — a validação do CNPJ com
    letras, compartilhada pelo sistema, ainda não o aceita) entre os fornecedores
@@ -71,7 +71,7 @@ recebem os dados das pastas correspondentes.
    inativou duplicados sem movimento, mantendo o cadastro **com** movimento
    (qualquer coluna `supplier_code`/`fornecedor_id`, mais o terceiro de
    `operations`/`route_operations`), e para, listando, se os dois tiverem.
-5. **Regime tributário** (`tax_regime`: `SIMPLES` | `MEI` | `NORMAL`, 000553) e
+5. **Regime tributário** (`tax_regime`: `SIMPLES` | `MEI` | `NORMAL`, 000562) e
    `is_mei` andam juntos: MEI ⇔ regime MEI. Vazio na gravação mantém o gravado.
 6. **Forma de pagamento padrão** (`default_payment_method`): vazio mantém o gravado.
    Vai para o título gerado pela nota de entrada (parcela sem forma) e pelo CT-e
@@ -82,7 +82,7 @@ recebem os dados das pastas correspondentes.
    deixam o título fora da remessa ao banco ("fornecedor bloqueado para
    pagamento"). `PEDIDO` (pedido, cotação, OS de terceiros) é a Entrega 2 — até
    lá a tela não oferece essa abrangência.
-8. **Histórico imutável** (`supplier_history`, 000555) por gatilho: criação,
+8. **Histórico imutável** (`supplier_history`, 000564) por gatilho: criação,
    alteração campo a campo, bloqueio/desbloqueio (com motivo e abrangência) e
    alterações de conta bancária. Autor e motivo vêm de `venture.supplier_actor` /
    `venture.supplier_reason` na transação (a IE propagada a outro cadastro do
@@ -161,14 +161,14 @@ Base: `/api/suppliers` (todas exigem papel `ADMIN` ou `USER`).
 ### Vínculo com empresa
 - `GET /{code}/enterprises` · `POST /enterprises` · `PUT /enterprises`
 
-### Contas bancárias e PIX (`supplier_bank_accounts`, 000553)
+### Contas bancárias e PIX (`supplier_bank_accounts`, 000562)
 - `GET /{code}/bank-accounts` · `POST /bank-accounts` · `PUT /bank-accounts` · `DELETE /bank-accounts/{id}` (inativa)
 - Conta completa (banco de 3 dígitos, agência, conta) **ou** chave PIX validada pelo
   tipo (CNPJ/CPF com dígito, e-mail, telefone `+55`, aleatória UUID). Uma principal
   por fornecedor (marcar outra como principal desmarca a anterior). Titular de
   terceiro: nome **e** CPF/CNPJ válido juntos (a remessa paga em nome dele).
 
-### Documentos (`supplier_documents`, 000554)
+### Documentos (`supplier_documents`, 000563)
 - `GET /{code}/documents` · `POST /documents` · `PUT /documents` · `DELETE /documents/{id}` (inativa)
 - `GET /documents/{id}/arquivo` — o anexo (download só pelo módulo dono do arquivo).
 - Situação calculada: `SEM_VALIDADE` | `VIGENTE` | `A_VENCER` | `VENCIDO`, com a

@@ -72,6 +72,20 @@ func TestClassificarRota(t *testing.T) {
 	if !ClassificarRota("GET", "/api/acesso/minhas-preferencias").Livre || !ClassificarRota("PUT", "/api/acesso/minhas-preferencias").Livre {
 		t.Error("as preferências do próprio usuário são livres")
 	}
+	// QA-107: a delegação é do próprio aprovador (o caso de uso confere titular e administrador).
+	for _, r := range [][2]string{{"GET", "/api/aprovacoes/delegacoes"}, {"POST", "/api/aprovacoes/delegacoes"},
+		{"POST", "/api/aprovacoes/delegacoes/9/cancelar"}, {"GET", "/api/aprovacoes/usuarios"}} {
+		if !ClassificarRota(r[0], r[1]).Livre {
+			t.Errorf("%s %s devia ser livre (delegação do próprio aprovador)", r[0], r[1])
+		}
+	}
+	if ClassificarRota("PUT", "/api/aprovacoes/politicas/COMPRA").Livre {
+		t.Error("política de aprovação não é livre")
+	}
+	// QA-110: rejeitar o título é decisão de aprovação, como aprovar.
+	if r := ClassificarRota("POST", "/api/financial/contas-pagar/5/reject"); r.Acao != acesso.Aprovar {
+		t.Errorf("rejeitar título: %+v", r)
+	}
 	if ClassificarRota("GET", "/api/nao-existe").Conhecida {
 		t.Error("rota desconhecida não pode ser classificada")
 	}

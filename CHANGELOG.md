@@ -6,6 +6,20 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.39] — 2026-12-22
+
+- chore: min_client 1.19.38 (`9ca34403`)
+
+## [v1.19.38] — 2026-12-22
+
+- fix: apuração simultânea e tipo da nota de ajuste na autorização (`0f7f61f7`)
+- feat: reforma tributária 2027 (IBS/CBS) — fases 1 a 3 (`96c312ea`)
+
+## [v1.19.37] — 2026-12-22
+
+- fix: cancelamento da folha confere a remessa depois de travar os títulos (`498a0294`)
+- fix: correções da auditoria de QA de 21/12/2026 (QA-096 a QA-123, QA-041, QA-079) (`6b044bf9`)
+
 ## [v1.19.36] — 2026-12-16
 
 - fix(fiscal): nota de retorno com várias NF-e do cliente e dados adicionais completos (`238b80b1`)

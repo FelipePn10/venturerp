@@ -252,10 +252,23 @@ func (r *ReformaPG) CandidatosDaNota(ctx context.Context, exitID int64) (map[int
 		            ORDER BY (f.code::text = COALESCE(i.accounting_sale_fiscal_classification_code, '')) DESC,
 		                     (f.ncm = COALESCE(i.accounting_sale_fiscal_classification_code, '')) DESC,
 		                     f.valid_from DESC, f.id DESC
-		            LIMIT 1), '')
+		            LIMIT 1), ''),
+		       -- Devolução: a linha devolvida (venda da empresa ou nota do fornecedor), da mesma empresa.
+		       COALESCE(btrim(o.ibscbs_cclass_enviado), (SELECT k.cclass_trib FROM ibscbs_classificacoes k WHERE k.cclass_trib = btrim(ei.cclass_trib)), ''),
+		       -- Ano das alíquotas da origem: antes do início da cobrança, as de 2026.
+		       COALESCE(CASE WHEN COALESCE(oe.data_emissao, en.data_emissao)::date < DATE '`+reforma.InicioCobrancaSQL+`'
+		                      AND EXTRACT(YEAR FROM COALESCE(oe.data_emissao, en.data_emissao)) >= 2027 THEN 2026
+		                     ELSE EXTRACT(YEAR FROM COALESCE(oe.data_emissao, en.data_emissao))::int END, 0),
+		       CASE WHEN en.id IS NULL THEN NULL
+		            WHEN NOT COALESCE(ei.gera_credito_ibscbs, FALSE) OR COALESCE(ei.quantity, 0) <= 0 THEN 0
+		            ELSE ROUND((COALESCE(ei.valor_ibs, 0) + COALESCE(ei.valor_cbs, 0)) * it.quantity / ei.quantity, 2) END
 		  FROM fiscal_exit_items it
 		  JOIN fiscal_exits e ON e.id = it.fiscal_exit_id
 		  LEFT JOIN ibscbs_cfop_classificacoes m ON m.enterprise_id = e.enterprise_id AND m.cfop = it.cfop
+		  LEFT JOIN fiscal_exit_items o ON e.finalidade IN (4, 5, 6) AND o.id = it.fiscal_exit_item_origem_id
+		  LEFT JOIN fiscal_exits oe ON oe.id = o.fiscal_exit_id AND oe.enterprise_id = e.enterprise_id
+		  LEFT JOIN fiscal_entry_items ei ON e.finalidade = 4 AND ei.id = it.fiscal_entry_item_id
+		  LEFT JOIN fiscal_entries en ON en.id = ei.fiscal_entry_id AND en.enterprise_id = e.enterprise_id
 		 WHERE it.fiscal_exit_id = $1 AND e.enterprise_id = $2`, exitID, empresa)
 	if err != nil {
 		return nil, fmt.Errorf("resolvendo o cClassTrib dos itens da nota %d: %w", exitID, err)
@@ -265,10 +278,177 @@ func (r *ReformaPG) CandidatosDaNota(ctx context.Context, exitID int64) (map[int
 	for rows.Next() {
 		var id int64
 		var c reforma.Candidatos
-		if err := rows.Scan(&id, &c.DoItem, &c.DoCFOP, &c.DaClassificacao); err != nil {
+		var espelho string
+		var ano int
+		var credito *decimal.Decimal
+		if err := rows.Scan(&id, &c.DoItem, &c.DoCFOP, &c.DaClassificacao, &espelho, &ano, &credito); err != nil {
 			return nil, err
 		}
+		if ano > 0 { // a nota devolvida é desta empresa
+			c.Espelho, c.AnoOrigem, c.CreditoOrigem = strings.TrimSpace(espelho), ano, credito
+		}
 		out[id] = c
+	}
+	return out, rows.Err()
+}
+
+func (r *ReformaPG) CompraGovDaNota(ctx context.Context, exitID int64) (reforma.CompraGov, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return reforma.CompraGov{}, err
+	}
+	var cg reforma.CompraGov
+	var ente *int16
+	var redutor *decimal.Decimal
+	err = r.pool.QueryRow(ctx,
+		`SELECT c.ente_governamental,
+		        (SELECT g.redutor FROM ibscbs_redutor_compra_gov g WHERE g.ano = EXTRACT(YEAR FROM e.data_emissao)::int)
+		   FROM fiscal_exits e
+		   LEFT JOIN customers c ON c.code = e.customer_code AND c.enterprise_id = e.enterprise_id
+		  WHERE e.id = $1 AND e.enterprise_id = $2`, exitID, empresa).Scan(&ente, &redutor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return cg, nil
+	}
+	if err != nil {
+		return cg, fmt.Errorf("lendo a compra governamental da nota %d: %w", exitID, err)
+	}
+	if ente != nil {
+		cg.Ente = int(*ente)
+	}
+	if redutor != nil {
+		cg.Redutor = *redutor
+	}
+	return cg, nil
+}
+
+func (r *ReformaPG) ClientesEntesGovernamentais(ctx context.Context) ([]reforma.ClienteEnte, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(ctx, `SELECT code, name, ente_governamental FROM customers
+		WHERE enterprise_id = $1 AND ente_governamental IS NOT NULL ORDER BY name, code`, empresa)
+	if err != nil {
+		return nil, fmt.Errorf("listando os clientes entes governamentais: %w", err)
+	}
+	defer rows.Close()
+	out := []reforma.ClienteEnte{}
+	for rows.Next() {
+		var c reforma.ClienteEnte
+		var ente int16
+		if err := rows.Scan(&c.Code, &c.Nome, &ente); err != nil {
+			return nil, err
+		}
+		c.Ente = int(ente)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (r *ReformaPG) DefinirEnteDoCliente(ctx context.Context, code int64, ente *int) error {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE customers SET ente_governamental = $3 WHERE enterprise_id = $1 AND code = $2`, empresa, code, ente)
+	if err != nil {
+		return fmt.Errorf("gravando o ente governamental do cliente %d: %w", code, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errorsuc.NewNotFoundError(fmt.Sprintf("cliente %d não encontrado", code))
+	}
+	return nil
+}
+
+func (r *ReformaPG) ListarRedutoresCompraGov(ctx context.Context) ([]reforma.RedutorDoAno, error) {
+	rows, err := r.pool.Query(ctx, `SELECT ano, redutor, observacao, atualizado_em FROM ibscbs_redutor_compra_gov ORDER BY ano`)
+	if err != nil {
+		return nil, fmt.Errorf("listando o redutor das compras governamentais: %w", err)
+	}
+	defer rows.Close()
+	out := []reforma.RedutorDoAno{}
+	for rows.Next() {
+		var x reforma.RedutorDoAno
+		if err := rows.Scan(&x.Ano, &x.Redutor, &x.Observacao, &x.AtualizadoEm); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// SalvarRedutorCompraGov: o redutor é nacional (art. 370) — global, como a
+// agenda do ICMS interno.
+func (r *ReformaPG) SalvarRedutorCompraGov(ctx context.Context, ano int, redutor decimal.Decimal, observacao *string, actor uuid.UUID) error {
+	_, err := r.pool.Exec(ctx, `INSERT INTO ibscbs_redutor_compra_gov (ano, redutor, observacao, atualizado_por)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (ano) DO UPDATE SET redutor = EXCLUDED.redutor, observacao = EXCLUDED.observacao,
+		    atualizado_por = EXCLUDED.atualizado_por, atualizado_em = now()`, ano, redutor, observacao, actor)
+	if err != nil {
+		return fmt.Errorf("gravando o redutor das compras governamentais de %d: %w", ano, err)
+	}
+	return nil
+}
+
+// CreditoPresumidoResiduos: NF-e de entrada própria autorizada (compra de
+// pessoa física) pela emissão e NF-e recebida aprovada pela entrada, com linha
+// 410016. Sucata de cobre (NCM 7404) não gera crédito (art. 170, § 3º).
+func (r *ReformaPG) CreditoPresumidoResiduos(ctx context.Context, ano, mes int) ([]reforma.LinhaCreditoPresumido, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(ctx, `
+		WITH linhas AS (
+		    SELECT 'PROPRIA' AS origem, e.id, e.numero_nf::bigint AS numero, e.data_emissao::date AS data,
+		           COALESCE(e.razao_social_destinatario, '') AS fornecedor, COALESCE(it.ncm, '') AS ncm,
+		           COALESCE(it.description, '') AS descricao, it.total_price AS valor
+		      FROM fiscal_exit_items it
+		      JOIN fiscal_exits e ON e.id = it.fiscal_exit_id
+		     -- só a nota de entrada de compra (finalidade 1): devolução de venda e nota
+		     -- de crédito também são entradas próprias e levam o cClassTrib da venda.
+		     WHERE e.enterprise_id = $1 AND e.status = 'AUTHORIZED' AND e.tipo_documento = 0 AND e.is_active AND e.finalidade = 1
+		       AND btrim(COALESCE(it.ibscbs_cclass_enviado, '')) = $4
+		       AND EXTRACT(YEAR FROM e.data_emissao) = $2 AND EXTRACT(MONTH FROM e.data_emissao) = $3
+		    UNION ALL
+		    SELECT 'RECEBIDA', f.id, f.numero_nf::bigint, f.data_entrada::date, COALESCE(f.razao_social_emitente, ''),
+		           COALESCE(fi.ncm, ''), COALESCE(fi.description, ''), fi.total_price
+		      FROM fiscal_entry_items fi
+		      JOIN fiscal_entries f ON f.id = fi.fiscal_entry_id
+		     WHERE f.enterprise_id = $1 AND f.is_active AND f.status IN ('APPROVED','WRITTEN_OFF')
+		       AND btrim(COALESCE(fi.cclass_trib, '')) = $4
+		       -- a NF-e de entrada própria lançada também como recebida conta uma vez (pela própria).
+		       AND NOT EXISTS (SELECT 1 FROM fiscal_exits px WHERE px.enterprise_id = f.enterprise_id AND px.is_active
+		                          AND px.status = 'AUTHORIZED' AND px.chave_acesso = f.chave_acesso)
+		       -- devolução/retorno do que a empresa vendeu não é compra de resíduo.
+		       AND right(btrim(COALESCE(fi.cfop, '')), 3) NOT IN ('201','202','203','204','208','209','410','411','503','504','553','660','661','662','918','919')
+		       AND EXTRACT(YEAR FROM f.data_entrada) = $2 AND EXTRACT(MONTH FROM f.data_entrada) = $3)
+		SELECT l.origem, l.id, l.numero, l.data, l.fornecedor, l.ncm, l.descricao, l.valor,
+		       COALESCE(p.perc_cbs, 0), COALESCE(p.perc_ibs, 0),
+		       regexp_replace(l.ncm, '[^0-9]', '', 'g') LIKE '7404%' AS cobre
+		  FROM linhas l
+		  LEFT JOIN LATERAL (SELECT perc_cbs, perc_ibs FROM ibscbs_credito_presumido_residuos
+		                      WHERE vigente_desde <= l.data ORDER BY vigente_desde DESC LIMIT 1) p ON TRUE
+		 ORDER BY l.data, l.numero`, empresa, ano, mes, reforma.ClassTribResiduos)
+	if err != nil {
+		return nil, fmt.Errorf("levantando o crédito presumido de resíduos de %02d/%d: %w", mes, ano, err)
+	}
+	defer rows.Close()
+	out := []reforma.LinhaCreditoPresumido{}
+	cem := decimal.NewFromInt(100)
+	for rows.Next() {
+		var l reforma.LinhaCreditoPresumido
+		var cobre bool
+		if err := rows.Scan(&l.Origem, &l.NotaID, &l.Numero, &l.Data, &l.Fornecedor, &l.NCM, &l.Descricao, &l.Valor, &l.PercCBS, &l.PercIBS, &cobre); err != nil {
+			return nil, err
+		}
+		if cobre {
+			l.Excluida = "sucata de cobre (NCM 7404) não gera crédito presumido — LC 214/2025, art. 170, § 3º"
+			l.PercCBS, l.PercIBS = decimal.Zero, decimal.Zero
+		}
+		l.CreditoCBS = l.Valor.Mul(l.PercCBS).Div(cem).Round(2)
+		l.CreditoIBS = l.Valor.Mul(l.PercIBS).Div(cem).Round(2)
+		out = append(out, l)
 	}
 	return out, rows.Err()
 }
@@ -399,8 +579,11 @@ func (r *ReformaPG) Parametros(ctx context.Context) (reforma.Parametros, error) 
 	}
 	p := reforma.Parametros{Modo: reforma.ModoAutomatico, Cobranca: reforma.CobrancaPorFora}
 	var modo, cobranca string
-	err = r.pool.QueryRow(ctx, `SELECT modo, cobranca, motivo, updated_at, updated_by FROM ibscbs_parametros WHERE enterprise_id = $1`, empresa).
-		Scan(&modo, &cobranca, &p.Motivo, &p.UpdatedAt, &p.UpdatedBy)
+	err = r.pool.QueryRow(ctx, `SELECT modo, cobranca, motivo, updated_at, updated_by,
+	        simples_aliq_ibs, simples_aliq_cbs, simples_atividade, simples_regime_regular
+	   FROM ibscbs_parametros WHERE enterprise_id = $1`, empresa).
+		Scan(&modo, &cobranca, &p.Motivo, &p.UpdatedAt, &p.UpdatedBy,
+			&p.Simples.AliqIBS, &p.Simples.AliqCBS, &p.Simples.Atividade, &p.Simples.RegimeRegular)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, nil
 	}
@@ -417,13 +600,25 @@ func (r *ReformaPG) SalvarParametros(ctx context.Context, p reforma.Parametros, 
 		return err
 	}
 	_, err = r.pool.Exec(ctx, `
-		INSERT INTO ibscbs_parametros (enterprise_id, modo, cobranca, motivo, updated_by) VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO ibscbs_parametros (enterprise_id, modo, cobranca, motivo, updated_by,
+		       simples_aliq_ibs, simples_aliq_cbs, simples_atividade, simples_regime_regular)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (enterprise_id) DO UPDATE SET modo = EXCLUDED.modo, cobranca = EXCLUDED.cobranca, motivo = EXCLUDED.motivo,
-		       updated_by = EXCLUDED.updated_by, updated_at = NOW()`, empresa, string(p.Modo), string(cobrancaOuPadrao(p.Cobranca)), p.Motivo, actor)
+		       simples_aliq_ibs = EXCLUDED.simples_aliq_ibs, simples_aliq_cbs = EXCLUDED.simples_aliq_cbs,
+		       simples_atividade = EXCLUDED.simples_atividade, simples_regime_regular = EXCLUDED.simples_regime_regular,
+		       updated_by = EXCLUDED.updated_by, updated_at = NOW()`, empresa, string(p.Modo), string(cobrancaOuPadrao(p.Cobranca)), p.Motivo, actor,
+		p.Simples.AliqIBS, p.Simples.AliqCBS, atividadeOuPadrao(p.Simples.Atividade), p.Simples.RegimeRegular)
 	if err != nil {
 		return fmt.Errorf("gravando o modo da reforma tributária: %w", err)
 	}
 	return nil
+}
+
+func atividadeOuPadrao(a string) string {
+	if a == "" {
+		return reforma.AtividadePadrao
+	}
+	return a
 }
 
 func cobrancaOuPadrao(c reforma.Cobranca) reforma.Cobranca {
@@ -431,4 +626,117 @@ func cobrancaOuPadrao(c reforma.Cobranca) reforma.Cobranca {
 		return reforma.CobrancaPorFora
 	}
 	return c
+}
+
+// contasDaProntidao: coluna de accounting_posting_params × nome na tela.
+// contasDaProntidao: as contas de IBS/CBS e a chave que liga o lançamento que
+// as usa — a saída (vendas e a recolher) e a entrada (a recuperar).
+var contasDaProntidao = []struct{ coluna, nome, chave string }{
+	{"ibs_vendas_account_id", "IBS sobre vendas", "contabilizar_saidas"}, {"ibs_recolher_account_id", "IBS a recolher", "contabilizar_saidas"},
+	{"cbs_vendas_account_id", "CBS sobre vendas", "contabilizar_saidas"}, {"cbs_recolher_account_id", "CBS a recolher", "contabilizar_saidas"},
+	{"ibs_recuperar_account_id", "IBS a recuperar", "contabilizar_entrada"}, {"cbs_recuperar_account_id", "CBS a recuperar", "contabilizar_entrada"},
+}
+
+// FatosDaProntidao levanta, da empresa da sessão, o que a prontidão de 2027 avalia.
+func (r *ReformaPG) FatosDaProntidao(ctx context.Context, desde time.Time) (reforma.FatosDaEmpresa, error) {
+	var f reforma.FatosDaEmpresa
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return f, err
+	}
+	var regime *string
+	err = r.pool.QueryRow(ctx, `SELECT regime_tributario FROM fiscal_configs WHERE enterprise_id = $1`, empresa).Scan(&regime)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return f, fmt.Errorf("lendo o regime da empresa: %w", err)
+	}
+	if regime != nil {
+		f.Regime = *regime
+	}
+
+	var modo *string
+	err = r.pool.QueryRow(ctx, `SELECT modo, simples_regime_regular OR (simples_aliq_ibs IS NOT NULL AND simples_aliq_cbs IS NOT NULL)
+	   FROM ibscbs_parametros WHERE enterprise_id = $1`, empresa).Scan(&modo, &f.SimplesPronto)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		f.Modo = reforma.ModoAutomatico
+	case err != nil:
+		return f, fmt.Errorf("lendo os parâmetros da reforma: %w", err)
+	default:
+		f.ParametrosGravados, f.Modo = true, reforma.Modo(*modo)
+	}
+
+	sel := make([]string, len(contasDaProntidao))
+	for i, c := range contasDaProntidao {
+		sel[i] = "(" + c.chave + " AND " + c.coluna + " IS NULL)"
+	}
+	faltam := make([]bool, len(contasDaProntidao))
+	dest := make([]any, len(faltam))
+	for i := range faltam {
+		dest[i] = &faltam[i]
+	}
+	err = r.pool.QueryRow(ctx, `SELECT `+strings.Join(sel, ", ")+` FROM accounting_posting_params WHERE enterprise_id = $1`, empresa).Scan(dest...)
+	// Sem parâmetros a empresa não contabiliza nada automaticamente: nenhuma conta falta.
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return f, fmt.Errorf("lendo as contas de IBS/CBS: %w", err)
+	}
+	for i, falta := range faltam {
+		if falta {
+			f.ContasFaltando = append(f.ContasFaltando, contasDaProntidao[i].nome)
+		}
+	}
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT DISTINCT i.cfop
+		  FROM fiscal_exit_items i
+		  JOIN fiscal_exits x ON x.id = i.fiscal_exit_id
+		 WHERE x.enterprise_id = $1 AND x.status = 'AUTHORIZED' AND x.data_emissao >= $2
+		   AND NOT EXISTS (SELECT 1 FROM ibscbs_cfop_classificacoes m WHERE m.enterprise_id = $1 AND m.cfop = i.cfop)
+		 ORDER BY i.cfop`, empresa, desde)
+	if err != nil {
+		return f, fmt.Errorf("listando os CFOPs usados: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cfop string
+		if err := rows.Scan(&cfop); err != nil {
+			return f, err
+		}
+		if reforma.CFOPEspecial(cfop) {
+			f.CFOPsSemClassTrib = append(f.CFOPsSemClassTrib, cfop)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return f, err
+	}
+	rows.Close()
+
+	if err := r.pool.QueryRow(ctx, `
+		SELECT count(*) FROM nfse
+		 WHERE enterprise_id = $1 AND is_active AND data_emissao >= $2
+		   AND COALESCE(btrim(codigo_nbs), '') = ''
+		   AND COALESCE(status, '') <> 'CANCELADA'`, empresa, desde).Scan(&f.NFSeSemNBS); err != nil {
+		return f, fmt.Errorf("contando as NFS-e sem NBS: %w", err)
+	}
+
+	// O NCM é tabela global; a empresa entra pela nota.
+	ncms, err := r.pool.Query(ctx, `
+		SELECT DISTINCT i.ncm
+		  FROM fiscal_exit_items i
+		  JOIN fiscal_exits x ON x.id = i.fiscal_exit_id
+		  LEFT JOIN ncm_tax_table n ON n.ncm = i.ncm AND n.is_active
+		 WHERE x.enterprise_id = $1 AND x.status = 'AUTHORIZED' AND x.data_emissao >= $2
+		   AND i.valor_ipi > 0 AND COALESCE(i.ncm, '') <> '' AND NOT COALESCE(n.ipi_mantido_zfm, FALSE)
+		 ORDER BY i.ncm`, empresa, desde)
+	if err != nil {
+		return f, fmt.Errorf("listando os NCMs com IPI: %w", err)
+	}
+	defer ncms.Close()
+	for ncms.Next() {
+		var ncm string
+		if err := ncms.Scan(&ncm); err != nil {
+			return f, err
+		}
+		f.NCMsComIPI = append(f.NCMsComIPI, ncm)
+	}
+	return f, ncms.Err()
 }

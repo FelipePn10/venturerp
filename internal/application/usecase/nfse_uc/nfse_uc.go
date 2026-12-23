@@ -214,7 +214,7 @@ type gravadorIBSCBS interface {
 }
 
 // gravarIBSCBS calcula e grava, antes da transmissão, o IBS/CBS da prestação
-// (base = serviço − ISS, art. 12): é o débito da apuração de 2027 em diante e
+// (base = serviço − ISS, art. 12): é o débito da apuração de 03/2027 em diante e
 // o que o título cobra por fora.
 func (uc *AuthorizeNFSeUseCase) gravarIBSCBS(ctx context.Context, n *entity.NFSe, cfg *fiscalentity.FiscalConfig) error {
 	g, ok := uc.Repo.(gravadorIBSCBS)
@@ -229,7 +229,7 @@ func (uc *AuthorizeNFSeUseCase) gravarIBSCBS(ctx context.Context, n *entity.NFSe
 	return g.GravarIBSCBS(ctx, n.ID, est.IBS, est.CBS)
 }
 
-// somaIBSCBSNoTitulo: de 2027 em diante, na cobrança por fora (padrão), o
+// somaIBSCBSNoTitulo: de 01/03/2027 em diante, na cobrança por fora (padrão), o
 // tomador paga o serviço mais o IBS/CBS.
 func (uc *AuthorizeNFSeUseCase) somaIBSCBSNoTitulo(ctx context.Context, n *entity.NFSe) (bool, error) {
 	if !reforma.SomaNoTotalDoItem(n.DataEmissao) {

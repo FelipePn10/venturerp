@@ -212,14 +212,20 @@ func (uc *UseCase) Faturar(ctx context.Context, pedido PedidoDeFaturamento, usua
 	}
 	retomada := criada != nil
 
+	// A data da nota decide os tributos: a retomada vale pela data do rascunho.
+	emissao := uc.agora()
+	if pedido.DataEmissao != nil {
+		emissao = *pedido.DataEmissao
+	}
+	if retomada {
+		emissao = criada.DataEmissao
+	}
+	nota.semPISCOFINSEm(emissao)
+
 	if !retomada {
 		serie := strings.TrimSpace(pedido.Serie)
 		if serie == "" {
 			serie = "1"
-		}
-		emissao := uc.agora()
-		if pedido.DataEmissao != nil {
-			emissao = *pedido.DataEmissao
 		}
 		criada, err = uc.criarRascunhoNumerado(ctx, pedido, remessa, nota, destinatario, serie, emissao, autor)
 		if err != nil {
@@ -295,6 +301,9 @@ func (uc *UseCase) remessasDaNota(ctx context.Context, principal *entity.Remessa
 	}
 	out := []*entity.Remessa{principal}
 	vistas := map[int64]bool{principal.ID: true}
+	// O pedido da nota é o primeiro que aparecer — na principal ou numa adicional:
+	// a principal sem pedido não libera juntar adicionais de pedidos diferentes.
+	pedidoDaNota := principal.SalesOrderCode
 	var rascunho *fiscalentity.FiscalExit
 	for _, id := range adicionais {
 		if vistas[id] {
@@ -309,9 +318,13 @@ func (uc *UseCase) remessasDaNota(ctx context.Context, principal *entity.Remessa
 			return nil, errorsuc.NewValidationError(fmt.Sprintf(
 				"a remessa da NF %d é de outro cliente: a nota de retorno junta só material do mesmo cliente", r.NFeNumber))
 		}
-		if r.SalesOrderCode != nil && principal.SalesOrderCode != nil && *r.SalesOrderCode != *principal.SalesOrderCode {
-			return nil, errorsuc.NewValidationError(fmt.Sprintf(
-				"a remessa da NF %d é de outro pedido de beneficiamento: junte só remessas do mesmo pedido", r.NFeNumber))
+		if r.SalesOrderCode != nil {
+			if pedidoDaNota == nil {
+				pedidoDaNota = r.SalesOrderCode
+			} else if *r.SalesOrderCode != *pedidoDaNota {
+				return nil, errorsuc.NewValidationError(fmt.Sprintf(
+					"a remessa da NF %d é de outro pedido de beneficiamento: junte só remessas do mesmo pedido", r.NFeNumber))
+			}
 		}
 		if r.NotaPendente != nil {
 			// A pendência que é o próprio rascunho desta remessa (retomada do
