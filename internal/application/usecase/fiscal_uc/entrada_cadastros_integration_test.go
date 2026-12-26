@@ -157,8 +157,19 @@ func TestIntegration_NotaDeFornecedorEItensSemCadastro(t *testing.T) {
 		t.Fatalf("nota deveria fechar: %+v", doc.Pendencias)
 	}
 
-	// Fornecedor bloqueado trava a aprovação.
-	testutil.Exec(t, pool, `UPDATE suppliers SET blocked=TRUE WHERE code=$1 AND enterprise_id=$2`, *r.SupplierCode, empresa)
+	// Bloqueio só de pagamento ou de pedido não segura a nota: ela é do que já foi comprado.
+	for _, abrangencia := range []string{"PAGAMENTO", "PEDIDO"} {
+		testutil.Exec(t, pool, `UPDATE suppliers SET blocked=TRUE, block_scope=$3 WHERE code=$1 AND enterprise_id=$2`, *r.SupplierCode, empresa, abrangencia)
+		if f, err := docs.SupplierByCode(ctx, *r.SupplierCode); err != nil || f == nil || f.Blocked {
+			t.Fatalf("bloqueio de %s travaria a nota: %+v (%v)", abrangencia, f, err)
+		}
+		// O aviso do XML (busca pelo CNPJ) usa a mesma regra.
+		if f, err := docs.FindSupplierByDocument(ctx, cnpj); err != nil || f == nil || f.Blocked {
+			t.Fatalf("bloqueio de %s apareceria como bloqueado no XML: %+v (%v)", abrangencia, f, err)
+		}
+	}
+	// Fornecedor bloqueado para recebimento (ou tudo) trava a aprovação.
+	testutil.Exec(t, pool, `UPDATE suppliers SET blocked=TRUE, block_scope='RECEBIMENTO' WHERE code=$1 AND enterprise_id=$2`, *r.SupplierCode, empresa)
 	if _, err := (&ApproveFiscalEntryUseCase{FiscalRepo: fiscalRepo, Docs: docs, Auth: auth}).Execute(ctx, request.ApproveFiscalEntryDTO{ID: nota.ID}); err == nil || !strings.Contains(err.Error(), "bloqueado") {
 		t.Fatalf("fornecedor bloqueado deveria impedir: %v", err)
 	}

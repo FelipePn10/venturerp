@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 
@@ -16,6 +18,72 @@ import (
 )
 
 // ---- Receiving notices + divergences (FAVR) ----
+
+// conferirFornecedorDoRecebimento resolve o fornecedor do aviso ou da
+// divergência: o do aviso informado, senão o do pedido de compra, senão o
+// digitado. Aviso e pedido têm de ser desta empresa, o fornecedor digitado tem
+// de ser o mesmo deles e estar no cadastro desta empresa. Sem isso a divergência
+// ficava sem fornecedor (fora do IQF), contava para o fornecedor errado ou
+// apontava cadastro de outra empresa.
+func conferirFornecedorDoRecebimento(ctx context.Context, q pgx.Tx, emp int64, aviso, pedido, fornecedor *int64) (*int64, *int64, error) {
+	pegar := func(sql, oque string, codigo int64) (*int64, *int64, error) {
+		var forn, ped *int64
+		err := q.QueryRow(ctx, sql, codigo, emp).Scan(&forn, &ped)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, errorsuc.NewValidationError(fmt.Sprintf("%s %d não encontrado nesta empresa", oque, codigo))
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("lendo o %s %d: %w", oque, codigo, err)
+		}
+		return forn, ped, nil
+	}
+	mesmo := func(origem *int64, oque string, codigo int64) error {
+		if origem == nil {
+			return nil
+		}
+		if fornecedor == nil {
+			fornecedor = origem
+			return nil
+		}
+		if *fornecedor != *origem {
+			return errorsuc.NewValidationError(fmt.Sprintf("o %s %d é do fornecedor %d, não do %d", oque, codigo, *origem, *fornecedor))
+		}
+		return nil
+	}
+	if aviso != nil {
+		forn, ped, err := pegar(`SELECT supplier_code, purchase_order_code FROM receiving_notices WHERE id=$1 AND enterprise_code=$2`, "aviso de recebimento", *aviso)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := mesmo(forn, "aviso de recebimento", *aviso); err != nil {
+			return nil, nil, err
+		}
+		if pedido == nil {
+			pedido = ped
+		}
+	}
+	if pedido != nil {
+		forn, _, err := pegar(`SELECT supplier_code, code FROM purchase_orders WHERE code=$1 AND enterprise_code=$2`, "pedido de compra", *pedido)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := mesmo(forn, "pedido de compra", *pedido); err != nil {
+			return nil, nil, err
+		}
+	}
+	if fornecedor != nil {
+		var existe bool
+		if err := q.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM suppliers s JOIN enterprise e ON e.id = s.enterprise_id WHERE s.code=$1 AND e.code=$2)`,
+			*fornecedor, emp).Scan(&existe); err != nil {
+			return nil, nil, fmt.Errorf("conferindo o fornecedor %d: %w", *fornecedor, err)
+		}
+		if !existe {
+			return nil, nil, errorsuc.NewValidationError(fmt.Sprintf("fornecedor %d não encontrado no cadastro desta empresa", *fornecedor))
+		}
+	}
+	return fornecedor, pedido, nil
+}
 
 func (r *Repository) CreateReceivingNotice(ctx context.Context, n *entity.ReceivingNotice) (*entity.ReceivingNotice, error) {
 	emp, err := empresa(ctx)
@@ -42,6 +110,12 @@ func (r *Repository) CreateReceivingNotice(ctx context.Context, n *entity.Receiv
 	}
 	if err := transportadora.Conferir(ctx, tx, n.ShippingCarrierID); err != nil {
 		return nil, err
+	}
+	if n.SupplierCode, _, err = conferirFornecedorDoRecebimento(ctx, tx, emp, nil, n.PurchaseOrderCode, n.SupplierCode); err != nil {
+		return nil, err
+	}
+	if n.SupplierCode == nil {
+		return nil, errorsuc.NewValidationError("informe o fornecedor ou o pedido de compra do aviso")
 	}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO receiving_notices
@@ -82,10 +156,10 @@ func (r *Repository) GetReceivingNotice(ctx context.Context, id int64) (*entity.
 	var n entity.ReceivingNotice
 	err = r.pool.QueryRow(ctx, `
 		SELECT id, enterprise_code, notice_number, supplier_code, purchase_order_code, carrier_code, status,
-		       dock, scheduled_at, arrived_at, invoice_number, blocked, notes, created_by, created_at, updated_at, shipping_carrier_id
+		       dock, scheduled_at, arrived_at, invoice_number, blocked, notes, created_by, created_at, updated_at, shipping_carrier_id, origem
 		FROM receiving_notices WHERE id=$1 AND enterprise_code=$2`, id, emp).Scan(
 		&n.ID, &n.EnterpriseCode, &n.NoticeNumber, &n.SupplierCode, &n.PurchaseOrderCode, &n.CarrierCode, &n.Status,
-		&n.Dock, &n.ScheduledAt, &n.ArrivedAt, &n.InvoiceNumber, &n.Blocked, &n.Notes, &n.CreatedBy, &n.CreatedAt, &n.UpdatedAt, &n.ShippingCarrierID)
+		&n.Dock, &n.ScheduledAt, &n.ArrivedAt, &n.InvoiceNumber, &n.Blocked, &n.Notes, &n.CreatedBy, &n.CreatedAt, &n.UpdatedAt, &n.ShippingCarrierID, &n.Origem)
 	if err != nil {
 		return nil, naoEncontrado(fmt.Errorf("fetching receiving notice: %w", err), fmt.Sprintf("aviso de recebimento %d não encontrado", id))
 	}
@@ -110,7 +184,7 @@ func (r *Repository) GetReceivingNotice(ctx context.Context, id int64) (*entity.
 func (r *Repository) ListReceivingNotices(ctx context.Context, status string) ([]*entity.ReceivingNotice, error) {
 	query := `
 		SELECT id, enterprise_code, notice_number, supplier_code, purchase_order_code, carrier_code, status,
-		       dock, scheduled_at, arrived_at, invoice_number, blocked, notes, created_by, created_at, updated_at, shipping_carrier_id
+		       dock, scheduled_at, arrived_at, invoice_number, blocked, notes, created_by, created_at, updated_at, shipping_carrier_id, origem
 		FROM receiving_notices WHERE enterprise_code=$1`
 	emp, err := empresa(ctx)
 	if err != nil {
@@ -132,7 +206,7 @@ func (r *Repository) ListReceivingNotices(ctx context.Context, status string) ([
 		var n entity.ReceivingNotice
 		if err := rows.Scan(&n.ID, &n.EnterpriseCode, &n.NoticeNumber, &n.SupplierCode, &n.PurchaseOrderCode,
 			&n.CarrierCode, &n.Status, &n.Dock, &n.ScheduledAt, &n.ArrivedAt, &n.InvoiceNumber, &n.Blocked,
-			&n.Notes, &n.CreatedBy, &n.CreatedAt, &n.UpdatedAt, &n.ShippingCarrierID); err != nil {
+			&n.Notes, &n.CreatedBy, &n.CreatedAt, &n.UpdatedAt, &n.ShippingCarrierID, &n.Origem); err != nil {
 			return nil, fmt.Errorf("scanning receiving notice: %w", err)
 		}
 		out = append(out, &n)
@@ -165,8 +239,19 @@ func (r *Repository) CreateReceivingDivergence(ctx context.Context, d *entity.Re
 	if err != nil {
 		return nil, err
 	}
-	// Aviso informado tem de ser da mesma empresa.
-	err = r.pool.QueryRow(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("beginning receiving divergence tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	// Aviso e pedido informados têm de ser da mesma empresa; o fornecedor é o deles.
+	if d.SupplierCode, d.PurchaseOrderCode, err = conferirFornecedorDoRecebimento(ctx, tx, emp, d.NoticeID, d.PurchaseOrderCode, d.SupplierCode); err != nil {
+		return nil, err
+	}
+	if d.SupplierCode == nil && d.AffectsSupplierScore {
+		return nil, errorsuc.NewValidationError("informe o fornecedor, o aviso ou o pedido de compra para a divergência contar no IQF")
+	}
+	err = tx.QueryRow(ctx, `
 		INSERT INTO receiving_divergences
 			(notice_id, purchase_order_code, purchase_order_item_code, supplier_code, item_code, mask,
 			 divergence_type, expected_qty, actual_qty, expected_price, actual_price, resolution,
@@ -184,20 +269,37 @@ func (r *Repository) CreateReceivingDivergence(ctx context.Context, d *entity.Re
 	if err != nil {
 		return nil, fmt.Errorf("creating receiving divergence: %w", err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("committing receiving divergence tx: %w", err)
+	}
 	return d, nil
 }
 
-func (r *Repository) ListReceivingDivergences(ctx context.Context, supplierCode *int64, resolution string) ([]*entity.ReceivingDivergence, error) {
+func (r *Repository) ListReceivingDivergences(ctx context.Context, supplierCode, noticeID *int64, resolution string) ([]*entity.ReceivingDivergence, error) {
 	emp, err := empresa(ctx)
 	if err != nil {
 		return nil, err
 	}
-	query := baseDivergenceSelect()
+	// A reclamação que tem a divergência agora (vínculo ativo: a da
+	// transportadora, se a recusa foi cobrada dela), da
+	// mesma empresa: a tela mostra "em reclamação nº X" no lugar da decisão.
+	query := "SELECT " + divergenceColumns() + `,
+		(SELECT rf.numero FROM recuperacao_divergencias rdv JOIN recuperacoes_fornecedor rf ON rf.id = rdv.recuperacao_id
+		   JOIN enterprise e ON e.id = rf.enterprise_id AND e.code = receiving_divergences.enterprise_code
+		  WHERE rdv.divergence_id = receiving_divergences.id AND rdv.ativa ORDER BY rf.id DESC LIMIT 1),
+		COALESCE((SELECT rf.situacao FROM recuperacao_divergencias rdv JOIN recuperacoes_fornecedor rf ON rf.id = rdv.recuperacao_id
+		   JOIN enterprise e ON e.id = rf.enterprise_id AND e.code = receiving_divergences.enterprise_code
+		  WHERE rdv.divergence_id = receiving_divergences.id AND rdv.ativa ORDER BY rf.id DESC LIMIT 1), '')
+		FROM receiving_divergences`
 	args := []any{emp}
 	conds := []string{"enterprise_code=$1"}
 	if supplierCode != nil {
 		args = append(args, *supplierCode)
 		conds = append(conds, fmt.Sprintf("supplier_code=$%d", len(args)))
+	}
+	if noticeID != nil {
+		args = append(args, *noticeID)
+		conds = append(conds, fmt.Sprintf("notice_id=$%d", len(args)))
 	}
 	if resolution != "" {
 		args = append(args, resolution)
@@ -215,7 +317,18 @@ func (r *Repository) ListReceivingDivergences(ctx context.Context, supplierCode 
 		return nil, fmt.Errorf("listing receiving divergences: %w", err)
 	}
 	defer rows.Close()
-	return scanDivergences(rows)
+	var out []*entity.ReceivingDivergence
+	for rows.Next() {
+		var d entity.ReceivingDivergence
+		if err := rows.Scan(&d.ID, &d.NoticeID, &d.PurchaseOrderCode, &d.PurchaseOrderItemCode, &d.SupplierCode,
+			&d.ItemCode, &d.Mask, &d.DivergenceType, &d.ExpectedQty, &d.ActualQty, &d.ExpectedPrice, &d.ActualPrice,
+			&d.Resolution, &d.AffectsSupplierScore, &d.Notes, &d.CreatedBy, &d.CreatedAt, &d.ResolvedAt,
+			&d.ComplaintNumber, &d.ComplaintStatus); err != nil {
+			return nil, fmt.Errorf("scanning receiving divergence: %w", err)
+		}
+		out = append(out, &d)
+	}
+	return out, rows.Err()
 }
 
 func (r *Repository) ResolveReceivingDivergence(ctx context.Context, id int64, resolution string) (*entity.ReceivingDivergence, error) {
@@ -223,10 +336,28 @@ func (r *Repository) ResolveReceivingDivergence(ctx context.Context, id int64, r
 	if err != nil {
 		return nil, err
 	}
+	// A divergência que está numa reclamação ao fornecedor (vínculo ativo) é
+	// decidida pela reclamação: aberta, ela espera a resposta; recusada, a
+	// recusa se trata na VATC0320 (que grava a decisão aqui).
+	var numero int64
+	var situacao string
+	err = r.pool.QueryRow(ctx, `SELECT rf.numero, rf.situacao FROM receiving_divergences d
+		  JOIN recuperacao_divergencias x ON x.divergence_id = d.id AND x.ativa
+		  JOIN recuperacoes_fornecedor rf ON rf.id = x.recuperacao_id
+		 WHERE d.id = $1 AND d.enterprise_code = $2`, id, emp).Scan(&numero, &situacao)
+	switch {
+	case err == nil && situacao == "RECUSADA":
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("a divergência está na reclamação nº %d, recusada pelo fornecedor: trate a recusa na VATC0320", numero))
+	case err == nil:
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("a divergência está na reclamação nº %d (%s): ela é decidida pela reclamação, na VATC0320", numero, strings.ToLower(situacao)))
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, err
+	}
 	rows, err := r.pool.Query(ctx, `
 		UPDATE receiving_divergences
 		SET resolution=$2, resolved_at = CASE WHEN $2='PENDING' THEN NULL ELSE NOW() END
 		WHERE id=$1 AND enterprise_code=$3
+		  AND NOT EXISTS (SELECT 1 FROM recuperacao_divergencias x WHERE x.divergence_id = $1 AND x.ativa)
 		RETURNING `+divergenceColumns(), id, resolution, emp)
 	if err != nil {
 		return nil, fmt.Errorf("resolving receiving divergence: %w", err)
@@ -688,4 +819,36 @@ func (r *Repository) ListHomologations(ctx context.Context, supplierCode int64) 
 		out = append(out, &h)
 	}
 	return out, rows.Err()
+}
+
+// JanelaDeRecebimento lê a janela de recebimento do fornecedor (o primeiro
+// vencimento, por ordem, que tem horário) e a hora de parede de `em` no fuso
+// da empresa da sessão. achou=false quando o fornecedor não é desta empresa
+// ou não tem janela.
+func (r *Repository) JanelaDeRecebimento(ctx context.Context, fornecedor int64, em time.Time) (entity.JanelaDeRecebimento, string, bool, error) {
+	emp, err := empresa(ctx)
+	if err != nil {
+		return entity.JanelaDeRecebimento{}, "", false, err
+	}
+	var j entity.JanelaDeRecebimento
+	var hora string
+	err = r.pool.QueryRow(ctx, `
+		SELECT COALESCE(d.receipt_start_time, ''), COALESCE(d.receipt_end_time, ''), COALESCE(d.avg_unload_minutes, 0),
+		       to_char($3::timestamptz AT TIME ZONE COALESCE(
+		           (SELECT NULLIF(ns.timezone, '') FROM enterprise_notification_settings ns WHERE ns.enterprise_id = e.id),
+		           'America/Sao_Paulo'), 'HH24:MI')
+		  FROM enterprise e
+		  JOIN suppliers s ON s.enterprise_id = e.id AND s.code = $1
+		  JOIN supplier_due_dates d ON d.supplier_id = s.id
+		 WHERE e.code = $2
+		   AND (NULLIF(btrim(d.receipt_start_time), '') IS NOT NULL OR NULLIF(btrim(d.receipt_end_time), '') IS NOT NULL)
+		 ORDER BY d.ranking, d.id
+		 LIMIT 1`, fornecedor, emp, em).Scan(&j.Inicio, &j.Fim, &j.DescargaMin, &hora)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return entity.JanelaDeRecebimento{}, "", false, nil
+	}
+	if err != nil {
+		return entity.JanelaDeRecebimento{}, "", false, err
+	}
+	return j, hora, true, nil
 }

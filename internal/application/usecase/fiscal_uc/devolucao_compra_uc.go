@@ -157,7 +157,7 @@ func (uc *DevolucaoCompraUseCase) Criar(ctx context.Context, dto DevolucaoCompra
 	if doc.Status != entity.EntryStatusApproved {
 		return nil, errorsuc.NewValidationError("só nota de entrada aprovada pode ser devolvida")
 	}
-	if doc.ChaveAcesso == nil || len(soDigitos(*doc.ChaveAcesso)) != 44 {
+	if doc.ChaveAcesso == nil || len(soDocumento(*doc.ChaveAcesso)) != 44 {
 		return nil, errorsuc.NewValidationError("a nota de entrada não tem chave de acesso: a NF-e de devolução precisa referenciar a NF-e de origem")
 	}
 	devolvidas, err := uc.Devolucoes.QuantidadesDevolvidas(ctx, doc.ID)
@@ -323,8 +323,8 @@ func (uc *DevolucaoCompraUseCase) PodeAutorizar(ctx context.Context, exit *entit
 	}
 	// A SEFAZ exige que o destinatário da devolução seja o emitente da nota
 	// referenciada (1194): o CNPJ do emitente está na própria chave (posições 7 a 20).
-	if ref := soDigitos(deref(exit.NFeReferenciada)); len(ref) == 44 {
-		if dest := soDigitos(deref(exit.CnpjDestinatario)); dest != "" && ref[6:20] != dest {
+	if ref := soDocumento(deref(exit.NFeReferenciada)); len(ref) == 44 {
+		if dest := soDocumento(deref(exit.CnpjDestinatario)); dest != "" && ref[6:20] != dest {
 			return errorsuc.NewValidationError(fmt.Sprintf("o destinatário da devolução (%s) não é o emitente da nota referenciada (%s, pela chave): a devolução vai para quem vendeu",
 				dest, ref[6:20]))
 		}

@@ -31,6 +31,9 @@ func (r *Repository) SituacaoParaPromessa(ctx context.Context, item int64) (serv
 		       (SELECT p.lead_time_days FROM item_preferred_suppliers p
 		         WHERE p.enterprise_id = $1 AND p.item_code = i.code AND p.is_active AND NOT p.blocked
 		           AND (p.valid_from IS NULL OR p.valid_from <= $3::date) AND (p.valid_until IS NULL OR p.valid_until >= $3::date)
+		           AND EXISTS (SELECT 1 FROM suppliers f
+		                        WHERE f.enterprise_id = p.enterprise_id AND f.code = p.supplier_code AND f.is_active
+		                          AND NOT (f.blocked AND COALESCE(NULLIF(f.block_scope, ''), 'TUDO') IN ('TUDO', 'PEDIDO')))
 		         ORDER BY p.is_preferred DESC, p.ranking, p.id LIMIT 1),
 		       COALESCE((SELECT SUM(GREATEST(b.quantity - b.reserved_qty, 0)) FROM stock_balances b
 		                   JOIN warehouse w ON w.id = b.warehouse_id AND w.enterprise_id = b.enterprise_id

@@ -1044,6 +1044,11 @@ func (r *MRPCalculationRepositorySQLC) FontesDeCompra(ctx context.Context, itemC
 		         AND q.is_active AND NOT q.blocked AND q.quota_percent IS NOT NULL) b
 		 WHERE s.enterprise_id = $1 AND s.item_code = $2 AND s.is_active AND NOT s.blocked
 		   AND (s.valid_from IS NULL OR s.valid_from <= $3::date) AND (s.valid_until IS NULL OR s.valid_until >= $3::date)
+		   -- O cadastro do fornecedor manda: inativo ou bloqueado para compras
+		   -- (VSUP0500, PEDIDO/TUDO) não é fonte; a geração do pedido o recusaria.
+		   AND EXISTS (SELECT 1 FROM suppliers f
+		                WHERE f.enterprise_id = s.enterprise_id AND f.code = s.supplier_code AND f.is_active
+		                  AND NOT (f.blocked AND COALESCE(NULLIF(f.block_scope, ''), 'TUDO') IN ('TUDO', 'PEDIDO')))
 		 ORDER BY s.is_preferred DESC, s.ranking, s.supplier_code, s.mask`,
 		enterpriseID, itemCode, time.Date(hoje.Year(), hoje.Month(), hoje.Day(), 0, 0, 0, 0, time.UTC))
 	if err != nil {
@@ -1074,10 +1079,13 @@ func (r *MRPCalculationRepositorySQLC) PrazoDeCompra(ctx context.Context, itemCo
 	hoje := time.Now()
 	var dias int
 	err = r.db.QueryRow(ctx, `
-		SELECT lead_time_days FROM item_preferred_suppliers
-		 WHERE enterprise_id = $1 AND item_code = $2 AND is_active AND NOT blocked
-		   AND (valid_from IS NULL OR valid_from <= $3::date) AND (valid_until IS NULL OR valid_until >= $3::date)
-		 ORDER BY is_preferred DESC, ranking, id
+		SELECT s.lead_time_days FROM item_preferred_suppliers s
+		 WHERE s.enterprise_id = $1 AND s.item_code = $2 AND s.is_active AND NOT s.blocked
+		   AND (s.valid_from IS NULL OR s.valid_from <= $3::date) AND (s.valid_until IS NULL OR s.valid_until >= $3::date)
+		   AND EXISTS (SELECT 1 FROM suppliers f
+		                WHERE f.enterprise_id = s.enterprise_id AND f.code = s.supplier_code AND f.is_active
+		                  AND NOT (f.blocked AND COALESCE(NULLIF(f.block_scope, ''), 'TUDO') IN ('TUDO', 'PEDIDO')))
+		 ORDER BY s.is_preferred DESC, s.ranking, s.id
 		 LIMIT 1`, enterpriseID, itemCode, time.Date(hoje.Year(), hoje.Month(), hoje.Day(), 0, 0, 0, 0, time.UTC)).Scan(&dias)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil

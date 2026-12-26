@@ -2,8 +2,11 @@ package estoque_uc
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
@@ -29,6 +32,22 @@ func (uc *UseCase) ReceberConsignacao(ctx context.Context, dto request.ReceberCo
 	}
 	if dto.SupplierCode <= 0 || dto.ItemCode <= 0 {
 		return nil, errorsuc.NewValidationError("escolha o fornecedor e o item")
+	}
+	if uc.Fornecedores != nil {
+		empresa, err := uc.Auth.EnterpriseCode(ctx)
+		if err != nil {
+			return nil, err
+		}
+		def, err := uc.Fornecedores.GetPurchasingDefaults(ctx, dto.SupplierCode, empresa)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		// Fornecedor de outra empresa ou inexistente: o repositório recusa.
+		if def != nil {
+			if motivo := def.ImpedimentoParaReceber(); motivo != "" {
+				return nil, errorsuc.NewValidationError(motivo)
+			}
+		}
 	}
 	q, err := quantidade("quantidade", dto.Quantity)
 	if err != nil {

@@ -3,6 +3,7 @@ package purchase_order_uc
 import (
 	"context"
 	"fmt"
+	"github.com/FelipePn10/panossoerp/internal/domain/acesso"
 	"github.com/shopspring/decimal"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
@@ -33,6 +34,20 @@ type ApprovePurchaseOrderUseCase struct {
 	Repo   porepo.PurchaseOrderRepository
 	Auth   ports.AuthService
 	Policy ApprovalPolicy // optional; nil disables alçada control (auto-approve)
+	// SupplierDefaults confere, na aprovação, que o fornecedor não foi
+	// inativado nem bloqueado para pedido depois de o pedido ser digitado.
+	// Opcional: nil não confere.
+	SupplierDefaults ports.SupplierPurchasingDefaultsProvider
+	// Autorizacao: quem autoriza a alçada — o administrador ou quem tem
+	// "autorizar" em Suprimentos num perfil (o usuário sem perfil não). Nil
+	// mantém só a trava da rota.
+	Autorizacao AutorizacaoExplicita
+}
+
+// AutorizacaoExplicita: o usuário pode a ação por ser administrador ou por um
+// perfil que a dê (o "sem perfil vale o papel" não vale aqui).
+type AutorizacaoExplicita interface {
+	PodeExplicitamente(ctx context.Context, m acesso.Modulo, a acesso.Acao) (bool, error)
 }
 
 func (uc *ApprovePurchaseOrderUseCase) Execute(ctx context.Context, code int64) (*response.ApprovePurchaseOrderResponse, error) {
@@ -73,6 +88,35 @@ func (uc *ApprovePurchaseOrderUseCase) Execute(ctx context.Context, code int64) 
 	amount := order.TotalNet
 
 	out := &response.ApprovePurchaseOrderResponse{AppliedAmount: amount.InexactFloat64()}
+	// A classe do IQF do fornecedor: D com o bloqueio ligado recusa (já na
+	// conferência do fornecedor), C pede a autorização da alçada e B avisa.
+	var iqfAviso string
+	var iqfAutorizacao bool
+	if uc.SupplierDefaults != nil && order.SupplierCode != nil {
+		def, err := resolverFornecedorDoTenant(ctx, uc.SupplierDefaults, *order.SupplierCode, order.EnterpriseCode)
+		if err != nil {
+			return nil, err
+		}
+		iqfAviso, iqfAutorizacao = def.AvisoIQF, def.ExigeAutorizacaoIQF
+		if iqfAutorizacao {
+			nome := "restrito"
+			if def.ClasseIQF == "D" {
+				nome = "reprovado"
+			}
+			iqfAviso = fmt.Sprintf("fornecedor classe %s no IQF (%s)", def.ClasseIQF, nome)
+		}
+	}
+	if iqfAutorizacao {
+		order.Status = poentity.PurchaseOrderStatusREQUESTED
+		order.AlcadaStatus = alcadaBlocked
+		out.RequiresAuthorization = true
+		out.AlcadaStatus = alcadaBlocked
+		out.Message = iqfAviso + ": o pedido precisa de autorização"
+		return uc.persist(ctx, order, out)
+	}
+	if iqfAviso != "" {
+		out.Message = "pedido aprovado — atenção: " + iqfAviso
+	}
 	if uc.Policy == nil {
 		return uc.finishApproval(ctx, order, out)
 	}
@@ -116,11 +160,27 @@ func (uc *ApprovePurchaseOrderUseCase) Authorize(ctx context.Context, code int64
 	if order.AlcadaStatus != alcadaBlocked {
 		return nil, errorsuc.NewValidationError(fmt.Sprintf("o pedido %d não está aguardando autorização de alçada", code))
 	}
+	if uc.Autorizacao != nil {
+		ok, err := uc.Autorizacao.PodeExplicitamente(ctx, acesso.Suprimentos, acesso.Autorizar)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errorsuc.NewForbiddenError("autorizar o pedido acima da alçada exige ser administrador ou ter a permissão de autorizar em Suprimentos num perfil de acesso")
+		}
+	}
 	out := &response.ApprovePurchaseOrderResponse{Message: "pedido autorizado e aprovado"}
 	return uc.finishApproval(ctx, order, out)
 }
 
 func (uc *ApprovePurchaseOrderUseCase) finishApproval(ctx context.Context, order *poentity.PurchaseOrder, out *response.ApprovePurchaseOrderResponse) (*response.ApprovePurchaseOrderResponse, error) {
+	// Aprovar é o compromisso com o fornecedor: bloqueado para pedido depois
+	// da digitação, o pedido fica como está até desbloquear ou trocar.
+	if uc.SupplierDefaults != nil && order.SupplierCode != nil {
+		if _, err := resolverFornecedorDoTenant(ctx, uc.SupplierDefaults, *order.SupplierCode, order.EnterpriseCode); err != nil {
+			return nil, err
+		}
+	}
 	order.Status = poentity.PurchaseOrderStatusAPPROVED
 	order.AlcadaStatus = alcadaApproved
 	out.Approved = true

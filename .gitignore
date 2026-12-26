@@ -81,6 +81,9 @@ scripts/*
 # de ADMIN_PASSWORD; o arquivo não tem token, CNPJ nem credencial.
 !scripts/test-fluxo-pedido-fabrica.sh
 !scripts/test-cadeia-of.sh
+!scripts/test-fornecedor-contrato-programado.sh
+!scripts/test-fornecedor-ponta-a-ponta.py
+!scripts/conferencia-fornecedor-pre-release.sql
 !scripts/test-unidades-compras.sh
 !scripts/test-cadeia-demanda-independente.sh
 scripts/test-e2e.sh

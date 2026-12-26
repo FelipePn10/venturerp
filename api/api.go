@@ -158,6 +158,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/clientereceita"
 	cnpjinfra "github.com/FelipePn10/panossoerp/internal/infrastructure/cnpj"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/config"
+	"github.com/FelipePn10/panossoerp/internal/infrastructure/contratoprogramado"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/creditorevisao"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/database"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/database/sqlc"
@@ -165,6 +166,7 @@ import (
 	documentosExport "github.com/FelipePn10/panossoerp/internal/infrastructure/export/documentos"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/fiscalefeitos"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/integracoes"
+	"github.com/FelipePn10/panossoerp/internal/infrastructure/iqffoto"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/itemrevisoes"
 	applogger "github.com/FelipePn10/panossoerp/internal/infrastructure/logger"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/nesting"
@@ -307,6 +309,11 @@ type application struct {
 	arquivosVarredura *armazenamento.Varredura
 	// creditoRevisaoScheduler revê o limite de crédito no intervalo da política.
 	creditoRevisaoScheduler *creditorevisao.Scheduler
+	// iqfFotoScheduler grava a foto mensal do IQF de cada fornecedor.
+	iqfFotoScheduler *iqffoto.Scheduler
+	// contratoProgramadoScheduler roda os contratos de fornecedor programados
+	// e atualiza os índices de reajuste do Banco Central.
+	contratoProgramadoScheduler *contratoprogramado.Scheduler
 }
 
 func (app *application) mount() chi.Router {
@@ -722,7 +729,8 @@ func (app *application) mount() chi.Router {
 		WithMateriaisEDesempenho(&routing_uc.MateriaisEDesempenhoUseCase{Repo: rRepo.(*routingRepo.RoutingRepositorySQLC)})
 	thirdPartyServiceRepository := thirdPartyServiceRepo.New(app.db.Pool)
 	implantacaoHandler := &handler.ImplantacaoHandler{Painel: &implantacao_uc.PainelUseCase{Repo: implantacaoRepo.New(app.db.Pool)}}
-	thirdPartyServiceHandler := handler.NewThirdPartyServiceHandler(thirdPartyServiceUC.New(thirdPartyServiceRepository, itemRepo))
+	thirdPartyUC := thirdPartyServiceUC.New(thirdPartyServiceRepository, itemRepo)
+	thirdPartyServiceHandler := handler.NewThirdPartyServiceHandler(thirdPartyUC)
 
 	// tooling with useful-life tracking (R3)
 	toolRepository := toolRepo.New(queries)
@@ -771,7 +779,7 @@ func (app *application) mount() chi.Router {
 		SalesOrders: salesOrderRepo.NewSalesOrderRepositorySQLC(queries), Items: itemRepo, SLA: slaUC})
 	metrologiaHandler := handler.NewMetrologiaHandler(&metrologia_uc.UseCase{Repo: metrologiaRepository, Auth: authService})
 	loteUC := &lote_uc.UseCase{Repo: loteRepo.New(app.db.Pool), Fontes: loteRepo.NewFontes(app.db.Pool), Amostragem: amostragemRepo.New(app.db.Pool), Auth: authService,
-		Metrologia: metrologiaRepository}
+		Metrologia: metrologiaRepository, Fonte: loteRepo.NewConsultas(app.db.Pool)}
 	qualityUC.Lotes = loteUC
 	loteHandler := handler.NewLoteHandler(loteUC)
 	// Arquivos (desenho, 3D, instrução): disco do servidor, sem custo. Sem
@@ -781,6 +789,7 @@ func (app *application) mount() chi.Router {
 	employeeSafetyUC.Arquivos = arquivoUC
 	employeePayrollUC.Arquivos = arquivoUC
 	employeeHealthUC.Arquivos = arquivoUC
+	loteUC.Arquivos = arquivoUC
 	if app.config.ArquivosDir != "" {
 		if disco, err := armazenamento.NovoDisco(app.config.ArquivosDir); err != nil {
 			app.logger.Error("armazenamento de arquivos indisponível", "error", err)
@@ -802,8 +811,10 @@ func (app *application) mount() chi.Router {
 	capaUC := &capa_uc.UseCase{Repo: capaRepo.New(app.db.Pool), Auth: authService}
 	capaHandler := handler.NewCapaHandler(capaUC)
 	// Pós-venda 3.5: indicadores, chamado → CAPA e recuperação junto ao fornecedor.
-	posVendaQualidadeHandler := handler.NewPosVendaQualidadeHandler(&indicadores_pv_uc.UseCase{Repo: indicadoresPVRepo.New(app.db.Pool)},
-		&recuperacao_uc.UseCase{Repo: recuperacaoRepo.New(app.db.Pool), Auth: authService, CAPA: capaUC})
+	// Reclamação ao fornecedor (VATC0320): o timbre da empresa é ligado abaixo, com a impressão.
+	reclamacaoUC := &recuperacao_uc.UseCase{Repo: recuperacaoRepo.New(app.db.Pool), Auth: authService, CAPA: capaUC,
+		Desenho: documentosExport.ReclamacaoFornecedor{}, Arquivos: arquivoUC}
+	posVendaQualidadeHandler := handler.NewPosVendaQualidadeHandler(&indicadores_pv_uc.UseCase{Repo: indicadoresPVRepo.New(app.db.Pool)}, reclamacaoUC)
 	qualityHandler := handler.NewQualityHandler(qualityUC)
 
 	// standard cost
@@ -1011,7 +1022,7 @@ func (app *application) mount() chi.Router {
 
 	// supplier (created before purchase order so it can provide purchasing defaults)
 	suppRepo := supplierRepo.New(queries, app.db.Pool)
-	supplierUC := supplier_uc.NewSupplierUseCase(suppRepo, authService)
+	supplierUC := supplier_uc.NewSupplierUseCase(suppRepo, authService).WithReceita(cnpjProvider)
 	supplierUC.TransportadoraAtiva = func(ctx context.Context, supplierCode int64) (bool, error) {
 		t, err := shippingCarrierRepo.New(app.db.Pool).ObterPorFornecedor(ctx, supplierCode)
 		if err != nil {
@@ -1022,6 +1033,14 @@ func (app *application) mount() chi.Router {
 		}
 		return t.IsActive, nil
 	}
+	if p, ok := suppRepo.(interface {
+		PendenciasParaInativar(context.Context, int64) ([]string, []string, error)
+	}); ok {
+		supplierUC.PendenciasParaInativar = p.PendenciasParaInativar
+	}
+	supplierUC.Arquivos = arquivoUC
+	// A OS de terceiro não é liberada para fornecedor bloqueado para compras.
+	thirdPartyUC.SupplierDefaults = supplierUC
 	supplierHandler := handler.NewSupplierHandler(supplierUC)
 
 	// fiscal classifications (Cadastro de Classificações Fiscais)
@@ -1053,6 +1072,7 @@ func (app *application) mount() chi.Router {
 
 	// preferred supplier per item (Fornecedor preferencial / Descrição por fornecedor)
 	itemSupplierUC := item_supplier_uc.NewItemSupplierUseCase(itemSupplierRepo.New(queries, app.db.Pool), authService)
+	itemSupplierUC.UsarArquivos(arquivoUC)
 	itemSupplierHandler := handler.NewItemSupplierHandler(itemSupplierUC)
 
 	purchaseToleranceUC := &purchase_tolerance_uc.UseCase{Repo: purchaseToleranceRepo.New(app.db.Pool), Auth: authService}
@@ -1082,28 +1102,41 @@ func (app *application) mount() chi.Router {
 		Transferencias: stockRepository,
 		Lotes:          loteUC,
 	}
+	iqfRepository := procurementRepo.NewIQF(app.db.Pool)
+	iqfUC := &procurement_uc.IQFUseCase{Repo: iqfRepository, Auth: authService}
+	// A classe do IQF vale nas compras (aviso, autorização, bloqueio da D).
+	supplierUC.ClasseIQF = iqfUC
+	procurementUC.IQF = iqfUC
+	app.iqfFotoScheduler = iqffoto.NewScheduler(iqfRepository, procurementUC, app.logger)
+	iqfHandler := handler.NewIQFHandler(iqfUC, fiscalRepo.NewFiscalRepositoryPG(app.db.Pool))
 	procurementHandler := handler.NewProcurementHandler(procurementUC)
 
 	// purchase order
 	poRepo := purchaseOrderRepo.NewPurchaseOrderRepositorySQLC(app.db.Pool)
 	// O fornecedor escolhido pelo MRP sobrevive ao recálculo do plano.
 	mrpFirmarSugestaoUC.Fornecedores = poRepo
-	poApproveUC := &purchase_order_uc.ApprovePurchaseOrderUseCase{Repo: poRepo, Auth: authService, Policy: procurementUC}
+	// Preço da linha de pedido que aponta para um contrato de fornecedor (VCON0200).
+	precoDeContrato, _ := procurementRepository.(purchase_order_uc.PrecoDeContrato)
+	poApproveUC := &purchase_order_uc.ApprovePurchaseOrderUseCase{Repo: poRepo, Auth: authService, Policy: procurementUC, SupplierDefaults: supplierUC}
 	// Unidade interna: toda linha de pedido guarda quantidade e preço na unidade
 	// de estoque do cadastro (e recusa unidade de compra sem conversão).
 	poUnidade := &purchase_order_uc.UnidadeInterna{Unidades: poRepo, Conversor: itemConversionUC, Catalogo: unitOfMeasureRepo.NewCatalogo(app.db.Pool)}
 	poGeracao := &purchase_order_uc.Geracao{Repo: poRepo, Almoxarifados: poRepo, Aprovacao: poApproveUC, Unidade: poUnidade}
+	poCreateUC := &purchase_order_uc.CreatePurchaseOrderUseCase{Repo: poRepo, Auth: authService, SupplierDefaults: supplierUC, Almoxarifados: poRepo, Unidade: poUnidade, Contratos: precoDeContrato}
+	// O saldo da requisição volta quando o pedido é cancelado ou a linha sai do
+	// pedido em digitação (o repositório é o mesmo da requisição, sem estado).
+	poCancelUC := &purchase_order_uc.CancelPurchaseOrderUseCase{Repo: poRepo, Auth: authService}
 	purchaseOrderHandler := handler.NewPurchaseOrderHandler(
-		&purchase_order_uc.CreatePurchaseOrderUseCase{Repo: poRepo, Auth: authService, SupplierDefaults: supplierUC, Almoxarifados: poRepo, Unidade: poUnidade},
+		poCreateUC,
 		&purchase_order_uc.UpdatePurchaseOrderUseCase{Repo: poRepo, Auth: authService, SupplierDefaults: supplierUC},
 		&purchase_order_uc.GetPurchaseOrderUseCase{Repo: poRepo, Auth: authService},
 		&purchase_order_uc.ListPurchaseOrdersUseCase{Repo: poRepo, Auth: authService},
 		&purchase_order_uc.ListPurchaseOrdersBySupplierUseCase{Repo: poRepo, Auth: authService},
 		&purchase_order_uc.ListPurchaseOrdersByStatusUseCase{Repo: poRepo, Auth: authService},
-		&purchase_order_uc.CancelPurchaseOrderUseCase{Repo: poRepo, Auth: authService},
+		poCancelUC,
 		// Inspection gate wires FINS0212: material with an active inspection route is
 		// received into the inspection warehouse and an inspection order is opened.
-		&purchase_order_uc.ReceivePurchaseOrderUseCase{Regras: poRepo, Repo: poRepo, StockRepo: stockRepository, Auth: authService, Inspection: loteUC, Tolerances: purchaseToleranceUC, Unidade: poUnidade,
+		&purchase_order_uc.ReceivePurchaseOrderUseCase{SupplierDefaults: supplierUC, Regras: poRepo, Repo: poRepo, StockRepo: stockRepository, Auth: authService, Inspection: loteUC, Tolerances: purchaseToleranceUC, Unidade: poUnidade,
 			Transacao: func(ctx context.Context, fn func(purchase_order_uc.RecebimentoRepos) error) error {
 				tx, err := app.db.Pool.Begin(ctx)
 				if err != nil {
@@ -1125,17 +1158,19 @@ func (app *application) mount() chi.Router {
 
 	// purchase order item with cross-module resolution (price table / UOM / IPI).
 	// Providers are wired after their use cases are created below.
+	poAddItemUC := &purchase_order_uc.AddPurchaseOrderItemUseCase{
+		Repo:           poRepo,
+		Auth:           authService,
+		PriceProvider:  purchasePriceUC,
+		UOMConverter:   itemConversionUC,
+		FiscalClass:    fiscalClassUC,
+		Classificacoes: poRepo,
+		Almoxarifados:  poRepo,
+		Unidade:        poUnidade,
+		Contratos:      precoDeContrato,
+	}
 	purchaseOrderItemHandler := handler.NewPurchaseOrderItemHandler(
-		&purchase_order_uc.AddPurchaseOrderItemUseCase{
-			Repo:           poRepo,
-			Auth:           authService,
-			PriceProvider:  purchasePriceUC,
-			UOMConverter:   itemConversionUC,
-			FiscalClass:    fiscalClassUC,
-			Classificacoes: poRepo,
-			Almoxarifados:  poRepo,
-			Unidade:        poUnidade,
-		},
+		poAddItemUC,
 		&purchase_order_uc.UpdatePurchaseOrderItemUseCase{Repo: poRepo, Auth: authService},
 		&purchase_order_uc.CancelPurchaseOrderItemUseCase{Repo: poRepo, Auth: authService},
 	)
@@ -1174,8 +1209,10 @@ func (app *application) mount() chi.Router {
 
 	// purchase quotations (liberação p/ cotação → preços → seleção → pedidos)
 	purchaseQuotationRepository := purchaseQuotationRepo.New(queries, app.db.Pool)
+	purchaseQuotationUC := purchase_quotation_uc.NewPurchaseQuotationUseCase(purchaseQuotationRepository, purchaseReqRepository, plannedRepo, authService)
+	purchaseQuotationUC.SupplierDefaults = supplierUC // não convida fornecedor bloqueado para compras
 	purchaseQuotationHandler := handler.NewPurchaseQuotationHandler(
-		purchase_quotation_uc.NewPurchaseQuotationUseCase(purchaseQuotationRepository, purchaseReqRepository, plannedRepo, authService),
+		purchaseQuotationUC,
 		&purchase_quotation_uc.GenerateOrdersFromQuotationUseCase{
 			Geracao:          poGeracao,
 			Quotations:       purchaseQuotationRepository,
@@ -1359,6 +1396,8 @@ func (app *application) mount() chi.Router {
 		Compras:    purchase_requisition_uc.NewPurchaseRequisitionUseCase(purchaseReqRepository, authService).ComAprovacoesDoCentro(costCenterGestaoRepo).ComCatalogoDeUnidades(unitOfMeasureRepo.NewCatalogo(app.db.Pool)).ComFontes(itemSupplierUC),
 		Planejadas: plannedCreateUC,
 		Aprovacoes: aprovacaoUC,
+		// Consignação recebida confere fornecedor inativo/bloqueado p/ recebimento.
+		Fornecedores: supplierUC,
 	}}
 	createStockMovementUC := &stock_uc.CreateStockMovementUseCase{Repo: stockRepository, Auth: authService, Tipos: stockRepository}
 	demandaUC.Saida = createStockMovementUC
@@ -1473,6 +1512,7 @@ func (app *application) mount() chi.Router {
 	}
 	// Documentos impressos: cada rotina com o layout próprio.
 	impressaoUC := &impressao_uc.UseCase{Consultas: impressaoRepo.New(app.db.Pool), Gerador: documentosExport.Gerador{}, Auth: authService}
+	reclamacaoUC.Timbre = impressaoUC
 	impressaoHandler := &handler.ImpressaoHandler{UC: impressaoUC}
 	// Documentos do RH com o timbre da empresa.
 	employeePontoUC.Timbre, employeePontoUC.Desenho = impressaoUC, documentosExport.RH{}
@@ -1542,6 +1582,20 @@ func (app *application) mount() chi.Router {
 	interWebhookHandler := &handler.InterWebhookHandler{Token: app.config.InterWebhookToken, EmpresaID: app.config.InterEmpresaID, Sessao: fRepoPG.SessaoDoSistema,
 		UC: &financial_uc.AvisoDoBancoUseCase{Cobranca: cobrancaBancaria, Titulos: fRepoPG, ContaBancariaID: app.config.InterContaBancariaID,
 			Baixa: &financial_uc.BaixarContaReceberUseCase{Repo: fRepo, Auth: authService, FiscalRepo: fiscalRepository, Contabil: saidaContabil}}}
+
+	// Contrato programado (VCON0200): pedido aprovado ou título no dia útil do
+	// calendário industrial, renovação automática e reajuste pelo índice.
+	contratoProgramadoRepo := procurementRepo.NewContratoProgramado(app.db.Pool)
+	indicesUC := &procurement_uc.IndicesUseCase{Repo: procurementRepo.NewIndices(app.db.Pool), Fonte: contratoprogramado.NovoBancoCentral(), Auth: authService}
+	contratoProgramadoUC := &procurement_uc.ContratoProgramadoUseCase{
+		Repo:    contratoProgramadoRepo,
+		Auth:    authService,
+		Pedidos: &purchase_order_uc.PedidoDoContrato{Criar: poCreateUC, Incluir: poAddItemUC, Aprovar: poApproveUC, Cancelar: poCancelUC},
+		Titulos: &financial_uc.TituloDoContrato{Criar: &financial_uc.CreateContaPagarUseCase{Repo: fRepo, Auth: authService}},
+		Sessao:  contratoprogramado.SessaoDoResponsavel,
+	}
+	contratoProgramadoHandler := handler.NewContratoProgramadoHandler(contratoProgramadoUC, indicesUC)
+	app.contratoProgramadoScheduler = contratoprogramado.NewScheduler(iqfRepository, indicesUC, contratoProgramadoUC, app.logger)
 
 	financialHandler := handler.NewFinancialHandler(
 		&financial_uc.CreateContaBancariaUseCase{Repo: fRepo, Auth: authService},
@@ -1625,11 +1679,12 @@ func (app *application) mount() chi.Router {
 	// o cadastro, plano de contas por item e parcelas distribuídas por plano —
 	// que viram, na aprovação, um título do contas a pagar por parcela com rateio.
 	fiscalEntryDocs := contabilRepo
-	uploadNFeEntryUC := &fiscalUC.UploadNFEEntryUseCase{Repo: fiscalRepository, Docs: fiscalEntryDocs, Auth: authService, PurchaseOrders: poRepo, Tolerances: purchaseToleranceUC, SupplierItems: itemSupplierUC}
+	avisoPelaNota, _ := fiscalRepository.(fiscalDomainRepo.AvisoPelaNotaRepository)
+	uploadNFeEntryUC := &fiscalUC.UploadNFEEntryUseCase{Repo: fiscalRepository, Docs: fiscalEntryDocs, Auth: authService, PurchaseOrders: poRepo, Tolerances: purchaseToleranceUC, SupplierItems: itemSupplierUC, Avisos: avisoPelaNota}
 	fiscalEntryHandler := handler.NewFiscalEntryHandler(
 		uploadNFeEntryUC,
 		&fiscalUC.ImportNFeByKeyUseCase{Upload: uploadNFeEntryUC},
-		&fiscalUC.SaveFiscalEntryConciliationUseCase{Docs: fiscalEntryDocs, Fiscal: fiscalRepository, Tolerancias: purchaseToleranceUC, Auth: authService},
+		&fiscalUC.SaveFiscalEntryConciliationUseCase{Docs: fiscalEntryDocs, Fiscal: fiscalRepository, Tolerancias: purchaseToleranceUC, Auth: authService, Avisos: avisoPelaNota},
 		&fiscalUC.SuggestFiscalEntryItemUseCase{Docs: fiscalEntryDocs, Auth: authService},
 		fiscalEntryDocs,
 		authService,
@@ -1794,7 +1849,7 @@ func (app *application) mount() chi.Router {
 		uploadNFeEntryUC,
 		// Inspecao: o mesmo portão do recebimento físico (FINS0212) — material com
 		// roteiro de inspeção ativo entra no depósito de inspeção e abre a ordem.
-		&fiscalUC.ApproveFiscalEntryUseCase{Regras: fiscalRepository.(fiscalUC.RegrasDaEntrada), FiscalRepo: fiscalRepository, Docs: fiscalEntryDocs, FinancialRepo: fRepo, Tolerancias: purchaseToleranceUC, Inspecao: loteUC, Auth: authService, Terceiros: thirdPartyServiceRepository.(*thirdPartyServiceRepo.Repo)},
+		&fiscalUC.ApproveFiscalEntryUseCase{Regras: fiscalRepository.(fiscalUC.RegrasDaEntrada), FiscalRepo: fiscalRepository, Docs: fiscalEntryDocs, FinancialRepo: fRepo, Tolerancias: purchaseToleranceUC, Inspecao: loteUC, Auth: authService, Terceiros: thirdPartyServiceRepository.(*thirdPartyServiceRepo.Repo), FormaPadrao: suppRepo.(fiscalUC.FormaPadraoDoFornecedor)},
 		&fiscalUC.ListFiscalEntriesUseCase{Repo: fiscalRepository, Auth: authService},
 		&fiscalUC.GetFiscalEntryUseCase{Repo: fiscalRepository, Docs: fiscalEntryDocs, Tolerancias: purchaseToleranceUC, Auth: authService},
 		createFiscalExitUC,
@@ -1868,6 +1923,7 @@ func (app *application) mount() chi.Router {
 		AcompanhamentoUC: &purchase_order_uc.AcompanhamentoUseCase{Repo: poRepo, Consultas: poConsultas, Auth: authService},
 		Historico:        &purchase_order_uc.HistoricoPrecoUseCase{Consultas: poConsultas, Auth: authService},
 		NotasUC:          &purchase_order_uc.NotasDoPedidoUseCase{Repo: poRepo, Consultas: poConsultas, Auth: authService},
+		Acompanhar:       &purchase_order_uc.AcompanhamentoDoPedidoUseCase{Repo: poRepo, Fonte: poConsultas, Auth: authService},
 		Previsao:         poPrevisaoUC,
 	}
 
@@ -2053,6 +2109,10 @@ func (app *application) mount() chi.Router {
 	acessoRepository := acessoRepo.New(app.db.Pool)
 	controleDeAcesso := httpmw.NewControleDeAcesso(acessoRepository)
 	employeePersonalUC.Acesso = controleDeAcesso
+	// Contrato criado já ativo: exige aprovar em Suprimentos (liberação).
+	procurementUC.Areas = controleDeAcesso
+	poApproveUC.Autorizacao = controleDeAcesso    // autorizar a alçada: ADMIN ou perfil com autorizar em Suprimentos
+	contratoProgramadoUC.Areas = controleDeAcesso // termos do contrato em vigor: aprovar em Suprimentos
 	employeePayrollUC.Acesso = controleDeAcesso
 	employeeHealthUC.Acesso = controleDeAcesso
 	employeeProvisionUC.Acesso = controleDeAcesso
@@ -2836,6 +2896,14 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/recuperacoes", posVendaQualidadeHandler.Abrir)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/recuperacoes/{id}", posVendaQualidadeHandler.Obter)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/recuperacoes/{id}/situacao", posVendaQualidadeHandler.Mudar)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/recuperacoes/{id}/tratamento", posVendaQualidadeHandler.TratarRecusa)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/recuperacoes/doca", posVendaQualidadeHandler.AbrirDaDoca)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/recuperacoes/divergencias-livres", posVendaQualidadeHandler.DivergenciasLivres)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/recuperacoes/{id}/provas", posVendaQualidadeHandler.JuntarProva)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/recuperacoes/{id}/provas/{prova}", posVendaQualidadeHandler.TirarProva)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/recuperacoes/{id}/provas/{arquivo}/download", posVendaQualidadeHandler.BaixarProva)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/recuperacoes/{id}/enviada", posVendaQualidadeHandler.MarcarEnviada)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/recuperacoes/{id}/pdf", posVendaQualidadeHandler.PDF)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/sla/regras", slaHandler.Regras)
 			r.With(httpmw.RequireRole("ADMIN")).Post("/sla/regras", slaHandler.Criar)
 			r.With(httpmw.RequireRole("ADMIN")).Put("/sla/regras/{id}", slaHandler.Alterar)
@@ -3001,12 +3069,15 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/acompanhamento", poComprasHandler.Acompanhamento)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/historico-preco", poComprasHandler.HistoricoPreco)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/previsao-pagamentos", poComprasHandler.PrevisaoGeral)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/para-conferir", purchaseOrderHandler.ParaConferir)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/para-conferir", purchaseOrderHandler.LinhasParaConferir)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/pdf", poComprasHandler.PDF)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/destinatarios", poComprasHandler.Destinatarios)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/envios", poComprasHandler.Envios)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/enviar", poComprasHandler.Enviar)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/enviar-whatsapp", poComprasHandler.EnviarWhatsApp)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/notas", poComprasHandler.Notas)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/historico", poComprasHandler.AcompanhamentoDoPedido)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/previsao-pagamentos", poComprasHandler.PrevisaoDoPedido)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/items/{lineCode}/followups", poComprasHandler.Followups)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/items/{lineCode}/followups", poComprasHandler.RegistrarFollowup)
@@ -3024,10 +3095,11 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/{code}/items/{lineCode}", purchaseOrderItemHandler.UpdateItem)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/items/{lineCode}/cancel", purchaseOrderItemHandler.CancelItem)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/receipts", purchaseOrderHandler.Receive)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/conference", purchaseOrderHandler.Conferir)
 			// Alçada de valores: approve evaluates the limit; authorize releases a
 			// blocked order and is restricted to a higher authority (ADMIN).
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/approve", purchaseOrderHandler.Approve)
-			r.With(httpmw.RequireRole("ADMIN")).Post("/{code}/authorize", purchaseOrderHandler.Authorize)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/authorize", purchaseOrderHandler.Authorize) // autorizar em Suprimentos (perfil)
 		})
 		r.Route("/api/procurement", func(r chi.Router) {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/records", procurementHandler.CreateRecord)
@@ -3050,6 +3122,17 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/receiving-inspection-orders/{id}/quality-reports/{reportID}", procurementHandler.UnlinkReceivingInspectionQualityReport)
 			// IQF auto-computation from real inspection/delivery data.
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/supplier-scorecards/compute", procurementHandler.ComputeSupplierScorecard)
+			// IQF por recebimento (prazo, quantidade, qualidade, documentação).
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/supplier-iqf", iqfHandler.Resumos)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/supplier-evaluation/criteria", iqfHandler.Criterios)
+			r.With(httpmw.RequireRole("ADMIN")).Put("/supplier-evaluation/criteria", iqfHandler.SalvarCriterios)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/supplier-evaluation/suppliers/{supplierCode}", iqfHandler.Fornecedor)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/supplier-evaluation/suppliers/{supplierCode}/pdf", iqfHandler.Relatorio)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/supplier-evaluation/ranking", iqfHandler.Ranking)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/supplier-evaluation/receipts", iqfHandler.DetalheDoRecebimento)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/supplier-evaluation/checklists", iqfHandler.ResponderChecklist)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/supplier-evaluation/corrections", iqfHandler.Corrigir)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/supplier-evaluation/corrections/{recebimento}/{criterio}", iqfHandler.RemoverCorrecao)
 			// Alçada de valores (approval limits).
 			r.With(httpmw.RequireRole("ADMIN")).Post("/approval-limits", procurementHandler.CreateApprovalLimit)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/approval-limits", procurementHandler.ListApprovalLimits)
@@ -3059,6 +3142,14 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/supplier-contracts/{id}", procurementHandler.GetSupplierContract)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Patch("/supplier-contracts/{id}/status", procurementHandler.UpdateSupplierContractStatus)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/supplier-contracts/{id}/consume", procurementHandler.ConsumeSupplierContract)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/supplier-contracts/{id}/terms", contratoProgramadoHandler.Termos)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/supplier-contracts/{id}/terms", contratoProgramadoHandler.SalvarTermos)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/supplier-contracts/{id}/not-renew", contratoProgramadoHandler.NaoRenovar)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/supplier-contracts/{id}/process", contratoProgramadoHandler.Processar)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/economic-indices", contratoProgramadoHandler.Indices)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/economic-indices/refresh", contratoProgramadoHandler.AtualizarIndices)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/economic-indices/{code}/values", contratoProgramadoHandler.SalvarValorManual)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/economic-indices/{code}/values/{competence}", contratoProgramadoHandler.RemoverValorManual)
 			// Histórico consolidado de movimentações de compra.
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/purchase-movements", procurementHandler.ListPurchaseMovementHistory)
 			// Aviso de recebimento + divergências (FAVR).
@@ -3283,6 +3374,7 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/recebidas/{chave}/manifestar", fiscalEntryEnterpriseHandler.ManifestarRecebida)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/recebidas/{chave}/importar", fiscalEntryEnterpriseHandler.ImportarRecebida)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/entries/list", fiscalHandler.ListEntries)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/entries/lookup", fiscalHandler.LookupEntries)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/entries/{code}", fiscalHandler.GetEntry)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/exits/create", fiscalHandler.CreateExit)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/exits/from-load", fiscalHandler.CreateExitFromLoad)
@@ -4100,7 +4192,10 @@ func (app *application) mount() chi.Router {
 			// (APROVAR no catálogo), cancelamento (EXCLUIR) e laudos.
 			r.Route("/lotes", func(r chi.Router) {
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/", loteHandler.Listar)
+				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/fila", loteHandler.Fila)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/", loteHandler.Abrir)
+				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{id}/contexto", loteHandler.Contexto)
+				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{id}/fotos/{arquivo}/download", loteHandler.BaixarFoto)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{id}", loteHandler.Obter)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{id}/resultados", loteHandler.GravarResultados)
 				r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{id}/decisao", loteHandler.Decidir)
@@ -4368,7 +4463,9 @@ func (app *application) mount() chi.Router {
 			// ── Main supplier CRUD ───────────────────────────────────────────
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/", supplierHandler.CreateSupplier)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/", supplierHandler.ListSuppliers)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/saneamento", supplierHandler.Saneamento)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}", supplierHandler.GetSupplier)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/pendencias", supplierHandler.Pendencias)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/", supplierHandler.UpdateSupplier)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Patch("/{code}/block", supplierHandler.BlockSupplier)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Patch("/{code}/unblock", supplierHandler.UnblockSupplier)
@@ -4386,6 +4483,20 @@ func (app *application) mount() chi.Router {
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/enterprises", supplierHandler.ListEnterprises)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/enterprises", supplierHandler.AddEnterprise)
 			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/enterprises", supplierHandler.UpdateEnterprise)
+			// Conta bancária / chave PIX para a remessa de pagamento.
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/bank-accounts", supplierHandler.ListBankAccounts)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/bank-accounts", supplierHandler.AddBankAccount)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/bank-accounts", supplierHandler.UpdateBankAccount)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/bank-accounts/{id}", supplierHandler.DeactivateBankAccount)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/bank-accounts/{id}/confirm", supplierHandler.ConfirmBankAccount)
+			// Certidões, certificações e licenças com validade.
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/documents", supplierHandler.ListDocuments)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/{code}/history", supplierHandler.History)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/{code}/receita", supplierHandler.AtualizarDaReceita)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Post("/documents", supplierHandler.AddDocument)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Put("/documents", supplierHandler.UpdateDocument)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Delete("/documents/{id}", supplierHandler.DeactivateDocument)
+			r.With(httpmw.RequireRole("ADMIN", "USER")).Get("/documents/{id}/arquivo", supplierHandler.DocumentFile)
 		})
 
 		r.Route("/api/fiscal-classifications", func(r chi.Router) {
@@ -4637,6 +4748,12 @@ func (app *application) run(r chi.Router) error {
 	}
 	if app.creditoRevisaoScheduler != nil {
 		go app.creditoRevisaoScheduler.Run(ctx)
+	}
+	if app.iqfFotoScheduler != nil {
+		go app.iqfFotoScheduler.Run(ctx)
+	}
+	if app.contratoProgramadoScheduler != nil {
+		go app.contratoProgramadoScheduler.Run(ctx)
 	}
 	if app.clienteReceitaScheduler != nil {
 		go app.clienteReceitaScheduler.Run(ctx)

@@ -70,11 +70,14 @@ func (uc *CreateContaPagarParceladaUseCase) Execute(ctx context.Context, dto req
 		return nil, errorsuc.NewValidationError(fmt.Sprintf("as parcelas somam %s e o valor líquido do título é %s", soma.StringFixed(2), liquido.StringFixed(2)))
 	}
 
+	criador := CreateContaPagarUseCase{Repo: uc.Repo, Auth: uc.Auth}
+	if err := criador.conferirFornecedor(ctx, &dto.CreateContaPagarDTO); err != nil {
+		return nil, err
+	}
 	titulos, err := desdobrarTitulo(dto, userID, emissao, vencimentos, bruto, desconto, liquido)
 	if err != nil {
 		return nil, err
 	}
-	criador := CreateContaPagarUseCase{Repo: uc.Repo, Auth: uc.Auth}
 	for _, titulo := range titulos { // cada parcela leva o seu rateio (QA-085)
 		if err := criador.conferirPlanosDaEmpresa(ctx, titulo); err != nil {
 			return nil, err

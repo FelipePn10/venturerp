@@ -97,3 +97,14 @@ func AsExternalService(err error) (*ExternalServiceError, bool) {
 // EhNaoEncontrado: o erro quer dizer "registro não existe" (tipado ou "nenhuma
 // linha" do banco) — ausência legítima, não falha.
 func EhNaoEncontrado(err error) bool { return domainerr.EhNaoEncontrado(err) }
+
+// semPermissao é a falta de permissão com o motivo para o usuário: continua
+// sendo ErrUnauthorized (403), mas a tela mostra qual permissão falta.
+type semPermissao struct{ msg string }
+
+func (e semPermissao) Error() string       { return e.msg }
+func (e semPermissao) Unwrap() error       { return ErrUnauthorized }
+func (e semPermissao) MotivoDo403() string { return e.msg }
+
+// NewForbiddenError: falta de permissão com o motivo legível.
+func NewForbiddenError(msg string) error { return semPermissao{msg: msg} }

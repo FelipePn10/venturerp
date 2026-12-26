@@ -42,21 +42,29 @@ type ReceivingInspectionDispositionResponse struct {
 }
 
 type SupplierScorecardResponse struct {
-	ID               int64      `json:"id"`
-	SupplierCode     int64      `json:"supplier_code"`
-	PeriodStart      time.Time  `json:"period_start"`
-	PeriodEnd        time.Time  `json:"period_end"`
-	QualityScore     float64    `json:"quality_score"`
-	DeliveryScore    float64    `json:"delivery_score"`
-	CommercialScore  float64    `json:"commercial_score"`
-	ServiceScore     float64    `json:"service_score"`
-	OverallScore     float64    `json:"overall_score"`
-	TotalReceipts    int        `json:"total_receipts"`
-	RejectedReceipts int        `json:"rejected_receipts"`
-	LateReceipts     int        `json:"late_receipts"`
-	Notes            *string    `json:"notes,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	CreatedBy        *uuid.UUID `json:"created_by,omitempty"`
+	ID                 int64     `json:"id"`
+	SupplierCode       int64     `json:"supplier_code"`
+	PeriodStart        time.Time `json:"period_start"`
+	PeriodEnd          time.Time `json:"period_end"`
+	QualityScore       *float64  `json:"quality_score"`
+	DeliveryScore      *float64  `json:"delivery_score"`
+	CommercialScore    *float64  `json:"commercial_score"`
+	ServiceScore       *float64  `json:"service_score"`
+	OverallScore       float64   `json:"overall_score"`
+	TotalReceipts      int       `json:"total_receipts"`
+	RejectedReceipts   int       `json:"rejected_receipts"`
+	LateReceipts       int       `json:"late_receipts"`
+	QuantityScore      *float64  `json:"quantity_score"`
+	DocumentationScore *float64  `json:"documentation_score"`
+	PriceScore         *float64  `json:"price_score"`
+	Automatico         bool      `json:"automatico,omitempty"`
+	RNCCount           int       `json:"rnc_count"`
+	Classe             *string   `json:"classe,omitempty"`
+	// Resumo: o IQF do período com o que não foi avaliado em branco (cálculo).
+	Resumo    *IQFResumo `json:"resumo,omitempty"`
+	Notes     *string    `json:"notes,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	CreatedBy *uuid.UUID `json:"created_by,omitempty"`
 	// Computed indicates the scorecard was derived from real data (IQF auto-compute)
 	// rather than entered manually. Persisted is true when it was also saved.
 	Computed  bool `json:"computed,omitempty"`
@@ -98,17 +106,19 @@ type SupplierContractResponse struct {
 }
 
 type SupplierContractItemResponse struct {
-	ID            int64   `json:"id"`
-	ContractID    int64   `json:"contract_id"`
-	ItemCode      int64   `json:"item_code"`
-	Mask          string  `json:"mask"`
-	Unit          *string `json:"unit,omitempty"`
-	ContractedQty float64 `json:"contracted_qty"`
-	ConsumedQty   float64 `json:"consumed_qty"`
-	RemainingQty  float64 `json:"remaining_qty"`
-	UnitPrice     float64 `json:"unit_price"`
-	MinOrderQty   float64 `json:"min_order_qty"`
-	Notes         *string `json:"notes,omitempty"`
+	ID            int64           `json:"id"`
+	ContractID    int64           `json:"contract_id"`
+	ItemCode      int64           `json:"item_code"`
+	Mask          string          `json:"mask"`
+	Unit          *string         `json:"unit,omitempty"`
+	ContractedQty decimal.Decimal `json:"contracted_qty"`
+	ConsumedQty   decimal.Decimal `json:"consumed_qty"`
+	// CommittedQty: em pedidos de compra aprovados ligados ao contrato.
+	CommittedQty decimal.Decimal `json:"committed_qty"`
+	RemainingQty decimal.Decimal `json:"remaining_qty"`
+	UnitPrice    decimal.Decimal `json:"unit_price"`
+	MinOrderQty  decimal.Decimal `json:"min_order_qty"`
+	Notes        *string         `json:"notes,omitempty"`
 }
 
 type PurchaseMovementHistoryResponse struct {
@@ -125,4 +135,92 @@ type PurchaseMovementHistoryResponse struct {
 	Status            string     `json:"status"`
 	EmissionDate      time.Time  `json:"emission_date"`
 	DeliveryDate      *time.Time `json:"delivery_date,omitempty"`
+}
+
+// SupplierContractTermsResponse é a programação do contrato com o que ela já
+// gerou (liberações) e o histórico (reajustes, renovações, esperas).
+type SupplierContractTermsResponse struct {
+	ContractID                int64                               `json:"contract_id"`
+	Saved                     bool                                `json:"saved"`
+	ContractKind              string                              `json:"contract_kind"`
+	TermMonths                *int                                `json:"term_months,omitempty"`
+	AutoRenew                 bool                                `json:"auto_renew"`
+	NotRenew                  bool                                `json:"not_renew"`
+	AdjustmentIndex           string                              `json:"adjustment_index"`
+	AdjustmentFixedPct        *decimal.Decimal                    `json:"adjustment_fixed_pct,omitempty"`
+	AdjustmentEveryMonths     int                                 `json:"adjustment_every_months"`
+	AdjustmentAllowsReduction bool                                `json:"adjustment_allows_reduction"`
+	NextAdjustmentDate        *string                             `json:"next_adjustment_date,omitempty"`
+	ReleaseEveryMonths        int                                 `json:"release_every_months"`
+	ReleaseRule               string                              `json:"release_rule"`
+	ReleaseDay                int                                 `json:"release_day"`
+	NextReleaseCompetence     *string                             `json:"next_release_competence,omitempty"`
+	NextReleaseDate           *string                             `json:"next_release_date,omitempty"`
+	PaymentDays               int                                 `json:"payment_days"`
+	WarehouseID               *int64                              `json:"warehouse_id,omitempty"`
+	Items                     []SupplierContractTermsItemResponse `json:"items"`
+	Releases                  []SupplierContractReleaseResponse   `json:"releases"`
+	Events                    []SupplierContractEventResponse     `json:"events"`
+}
+
+type SupplierContractTermsItemResponse struct {
+	ContractItemID int64           `json:"contract_item_id"`
+	ItemCode       int64           `json:"item_code"`
+	Mask           string          `json:"mask"`
+	UnitPrice      decimal.Decimal `json:"unit_price"`
+	ReleaseQty     decimal.Decimal `json:"release_qty"`
+}
+
+type SupplierContractReleaseResponse struct {
+	Competence        string `json:"competence"`
+	ReleaseDate       string `json:"release_date"`
+	Kind              string `json:"kind"`
+	Status            string `json:"status"`
+	PurchaseOrderCode *int64 `json:"purchase_order_code,omitempty"`
+	// PurchaseOrderStatus é a situação de hoje do pedido gerado.
+	PurchaseOrderStatus string           `json:"purchase_order_status,omitempty"`
+	PayableID           *int64           `json:"payable_id,omitempty"`
+	Amount              *decimal.Decimal `json:"amount,omitempty"`
+	Error               string           `json:"error,omitempty"`
+	Attempts            int              `json:"attempts"`
+}
+
+type SupplierContractEventResponse struct {
+	Event         string           `json:"event"`
+	ReferenceDate string           `json:"reference_date,omitempty"`
+	IndexCode     string           `json:"index_code,omitempty"`
+	WindowFrom    string           `json:"window_from,omitempty"`
+	WindowTo      string           `json:"window_to,omitempty"`
+	Percent       *decimal.Decimal `json:"percent,omitempty"`
+	OldValidTo    string           `json:"old_valid_to,omitempty"`
+	NewValidTo    string           `json:"new_valid_to,omitempty"`
+	Message       string           `json:"message"`
+	At            time.Time        `json:"at"`
+}
+
+// ContractProcessingResponse resume um processamento dos contratos programados.
+type ContractProcessingResponse struct {
+	PurchaseOrders int      `json:"purchase_orders"`
+	Payables       int      `json:"payables"`
+	Renewals       int      `json:"renewals"`
+	Adjustments    int      `json:"adjustments"`
+	WaitingIndex   int      `json:"waiting_index"`
+	Failures       []string `json:"failures"`
+}
+
+// EconomicIndexResponse é o índice com os valores dos últimos meses.
+type EconomicIndexResponse struct {
+	Code        string                       `json:"code"`
+	Name        string                       `json:"name"`
+	BCBSeries   *int                         `json:"bcb_series,omitempty"`
+	Description string                       `json:"description"`
+	Values      []EconomicIndexValueResponse `json:"values"`
+}
+
+type EconomicIndexValueResponse struct {
+	Competence string          `json:"competence"`
+	Percent    decimal.Decimal `json:"percent"`
+	// Source: BCB (oficial) ou MANUAL (lançado nesta empresa; vence o oficial).
+	Source   string           `json:"source"`
+	Official *decimal.Decimal `json:"official,omitempty"`
 }

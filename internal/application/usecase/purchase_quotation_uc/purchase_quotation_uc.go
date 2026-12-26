@@ -19,6 +19,9 @@ type PurchaseQuotationUseCase struct {
 	reqs    reqrepo.PurchaseRequisitionRepository
 	planned plannedrepo.PlannedOrderRepository
 	auth    ports.AuthService
+	// SupplierDefaults recusa convidar fornecedor inativo ou bloqueado para
+	// pedido. Opcional: nil não confere.
+	SupplierDefaults ports.SupplierPurchasingDefaultsProvider
 }
 
 func NewPurchaseQuotationUseCase(
@@ -64,6 +67,11 @@ func (uc *PurchaseQuotationUseCase) Create(ctx context.Context, dto request.Crea
 		ri, gerr := uc.reqs.GetItem(ctx, reqItemID)
 		if gerr != nil {
 			return nil, fmt.Errorf("requisition item %d: %w", reqItemID, gerr)
+		}
+		// Linha sem saldo (já comprada ou cancelada) não vai para cotação:
+		// entrava com quantidade zero e pedia preço de nada ao fornecedor.
+		if !ri.Balance().IsPositive() {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("a linha %d (item %d) da requisição %d já foi atendida: não há saldo para cotar", ri.ID, ri.ItemCode, ri.RequisitionCode))
 		}
 		seq++
 		srcCode := ri.RequisitionCode
@@ -143,6 +151,15 @@ func (uc *PurchaseQuotationUseCase) List(ctx context.Context, onlyOpen bool) ([]
 }
 
 func (uc *PurchaseQuotationUseCase) AddSupplier(ctx context.Context, dto request.AddQuotationSupplierDTO) (*response.PurchaseQuotationSupplierResponse, error) {
+	if uc.SupplierDefaults != nil {
+		def, err := uc.SupplierDefaults.GetPurchasingDefaults(ctx, dto.SupplierCode, 0)
+		if err == nil && def != nil {
+			if motivo := def.ImpedimentoParaCompra(); motivo != "" {
+				return nil, errorsuc.NewValidationError(motivo)
+			}
+		}
+		// Fornecedor de fora da empresa: o INSERT abaixo já recusa com "não encontrado".
+	}
 	s, err := uc.repo.AddSupplier(ctx, &entity.PurchaseQuotationSupplier{QuotationCode: dto.QuotationCode, SupplierCode: dto.SupplierCode})
 	if err != nil {
 		return nil, err

@@ -150,6 +150,17 @@ func TestIntegration_GeneratePurchaseOrders_E2E(t *testing.T) {
 		PriceProvider:    nil, // suggested price from the requisition is used
 		ServiceLinker:    productionRepository,
 	}
+	// Fornecedor bloqueado para compras (VSUP0500): a linha fica de fora, com
+	// o motivo, e nada é gerado. Desbloqueado, a geração segue.
+	testutil.Exec(t, pool, `UPDATE suppliers SET blocked=TRUE, block_reason='auditoria', block_scope='PEDIDO' WHERE code=$1`, supplierCode)
+	if bloqueado, err := gen.Execute(ctx, request.GeneratePurchaseOrdersDTO{
+		EnterpriseCode: 1, CreatedBy: uuid.New(),
+		Selections: []request.GenerationSelection{{RequisitionItemID: reqItemID, QtyToAttend: decimal.NewFromFloat(10)}},
+	}); err == nil || !strings.Contains(err.Error(), "bloqueado para compras (motivo: auditoria)") {
+		t.Fatalf("fornecedor bloqueado: res=%+v err=%v", bloqueado, err)
+	}
+	testutil.Exec(t, pool, `UPDATE suppliers SET blocked=FALSE, block_reason=NULL, block_scope='TUDO' WHERE code=$1`, supplierCode)
+
 	res, err := gen.Execute(ctx, request.GeneratePurchaseOrdersDTO{
 		EnterpriseCode: 1, CreatedBy: uuid.New(),
 		Selections: []request.GenerationSelection{{RequisitionItemID: reqItemID, QtyToAttend: decimal.NewFromFloat(10)}},

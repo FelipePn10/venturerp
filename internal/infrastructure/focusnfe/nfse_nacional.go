@@ -77,7 +77,7 @@ func (n NFSeNacional) Campos() map[string]any {
 		"numero_dps":                     strconv.FormatInt(n.Numero, 10),
 		"emitente_dps":                   "1",
 		"codigo_municipio_emissora":      n.MunicipioEmissora,
-		"cnpj_prestador":                 soDigitos(n.PrestadorCNPJ),
+		"cnpj_prestador":                 soDocumento(n.PrestadorCNPJ),
 		"codigo_opcao_simples_nacional":  strconv.Itoa(n.OpcaoSimples),
 		"regime_especial_tributacao":     "0",
 		"codigo_municipio_prestacao":     n.MunicipioPrestacao,
@@ -88,7 +88,7 @@ func (n NFSeNacional) Campos() map[string]any {
 		"tipo_retencao_iss":              "1",
 	}
 	opcional := map[string]string{
-		"inscricao_municipal_prestador": n.PrestadorIM, "cnpj_tomador": soDigitos(n.TomadorCNPJ), "cpf_tomador": soDigitos(n.TomadorCPF),
+		"inscricao_municipal_prestador": n.PrestadorIM, "cnpj_tomador": soDocumento(n.TomadorCNPJ), "cpf_tomador": soDigitos(n.TomadorCPF),
 		"razao_social_tomador": n.TomadorNome, "email_tomador": n.TomadorEmail, "logradouro_tomador": n.TomadorLogradouro,
 		"numero_tomador": n.TomadorNumero, "complemento_tomador": n.TomadorComplemento, "bairro_tomador": n.TomadorBairro,
 		"codigo_municipio_tomador": n.TomadorCodigoMunicipio, "cep_tomador": soDigitos(n.TomadorCEP), "codigo_nbs": n.CodigoNBS,

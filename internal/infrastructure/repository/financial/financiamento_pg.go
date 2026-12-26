@@ -326,3 +326,15 @@ func (r *FinancialRepositoryPG) ContaBancariaExiste(ctx context.Context, id int6
 func NewFinanciamentoRepositoryPG(pool *pgxpool.Pool) repository.FinanciamentoRepository {
 	return &FinancialRepositoryPG{pool: pool}
 }
+
+// FormaPadraoDoFornecedor: a forma de pagamento padrão do fornecedor desta
+// empresa (VSUP0500 › Financeiro); vazia quando não tem ou não é da empresa.
+func (r *FinancialRepositoryPG) FormaPadraoDoFornecedor(ctx context.Context, codigo int64) (string, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return "", err
+	}
+	var forma string
+	err = r.pool.QueryRow(ctx, `SELECT COALESCE((SELECT default_payment_method FROM suppliers WHERE code = $1 AND enterprise_id = $2), '')`, codigo, empresa).Scan(&forma)
+	return forma, err
+}

@@ -17,6 +17,7 @@ import (
 	cnpjentity "github.com/FelipePn10/panossoerp/internal/domain/cnpj/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/customer/entity"
 	contextkey "github.com/FelipePn10/panossoerp/internal/interfaces/http/context"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // creditAnalysis é uma rodada da análise de crédito com o que a sustentou.
@@ -70,7 +71,7 @@ const companyCacheTTL = 10 * time.Minute
 // lookupCompany consulta a Receita; fresh ignora o cache (o usuário pediu
 // "Reconsultar Receita" e quer a situação de agora).
 func (uc *CustomerUseCase) lookupCompany(ctx context.Context, cnpj string, fresh bool) (*cnpjentity.Company, error) {
-	digits := onlyDigits(cnpj)
+	digits := validation.LimparDocumento(cnpj)
 	companyCacheMu.Lock()
 	if c, ok := companyCache[digits]; ok && !fresh && uc.now().Sub(c.at) < companyCacheTTL {
 		companyCacheMu.Unlock()
@@ -301,9 +302,9 @@ func (uc *CustomerUseCase) SuggestCredit(ctx context.Context, code *int64, docTy
 	if dt == "" {
 		dt = entity.DocumentCNPJ
 	}
-	digits := onlyDigits(document)
+	digits := validation.LimparDocumento(document)
 	if (dt == entity.DocumentCNPJ && len(digits) != 14) || (dt == entity.DocumentCPF && len(digits) != 11) {
-		return nil, errorsuc.NewValidationError("informe o CNPJ (14 dígitos) ou o CPF (11 dígitos) para calcular o limite")
+		return nil, errorsuc.NewValidationError("informe o CNPJ (14 posições) ou o CPF (11 dígitos) para calcular o limite")
 	}
 	a, err := uc.analyzeCredit(ctx, nil, dt, digits, false)
 	if err != nil {

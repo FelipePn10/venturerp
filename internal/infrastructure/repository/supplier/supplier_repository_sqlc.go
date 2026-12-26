@@ -175,7 +175,15 @@ func (r *SupplierRepositorySQLC) CreateSupplier(ctx context.Context, s *entity.S
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.q.CreateSupplier(ctx, sqlc.CreateSupplierParams{
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := marcarAutor(ctx, tx, ""); err != nil {
+		return nil, err
+	}
+	row, err := r.q.WithTx(tx).CreateSupplier(ctx, sqlc.CreateSupplierParams{
 		EnterpriseID:                    empresa,
 		Code:                            s.Code,
 		CorporateCode:                   s.CorporateCode,
@@ -205,9 +213,19 @@ func (r *SupplierRepositorySQLC) CreateSupplier(ctx context.Context, s *entity.S
 		CreatedBy:                       pgutil.ToPgUUID(s.CreatedBy),
 	})
 	if err != nil {
+		if c := documentoDuplicado(err, s.DocumentNumber); c != nil {
+			return nil, c
+		}
 		return nil, fmt.Errorf("creating supplier: %w", err)
 	}
-	return supplierToEntity(row), nil
+	if err := gravarCamposDoCadastro(ctx, tx, empresa, s); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	out := supplierToEntity(row)
+	return out, r.completarCadastro(ctx, empresa, out)
 }
 
 func (r *SupplierRepositorySQLC) UpdateSupplier(ctx context.Context, s *entity.Supplier) (*entity.Supplier, error) {
@@ -215,7 +233,15 @@ func (r *SupplierRepositorySQLC) UpdateSupplier(ctx context.Context, s *entity.S
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.q.UpdateSupplier(ctx, sqlc.UpdateSupplierParams{
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := marcarAutor(ctx, tx, ""); err != nil {
+		return nil, err
+	}
+	row, err := r.q.WithTx(tx).UpdateSupplier(ctx, sqlc.UpdateSupplierParams{
 		EnterpriseID:                    empresa,
 		Code:                            s.Code,
 		CorporateCode:                   s.CorporateCode,
@@ -243,9 +269,19 @@ func (r *SupplierRepositorySQLC) UpdateSupplier(ctx context.Context, s *entity.S
 		Homologated:                     s.Homologated,
 	})
 	if err != nil {
+		if c := documentoDuplicado(err, s.DocumentNumber); c != nil {
+			return nil, c
+		}
 		return nil, fmt.Errorf("updating supplier: %w", err)
 	}
-	return supplierToEntity(row), nil
+	if err := gravarCamposDoCadastro(ctx, tx, empresa, s); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	out := supplierToEntity(row)
+	return out, r.completarCadastro(ctx, empresa, out)
 }
 
 func (r *SupplierRepositorySQLC) GetSupplierByCode(ctx context.Context, code int64) (*entity.Supplier, error) {
@@ -257,7 +293,8 @@ func (r *SupplierRepositorySQLC) GetSupplierByCode(ctx context.Context, code int
 	if err != nil {
 		return nil, fmt.Errorf("supplier %d not found: %w", code, err)
 	}
-	return supplierToEntity(row), nil
+	out := supplierToEntity(row)
+	return out, r.completarCadastro(ctx, empresa, out)
 }
 
 func (r *SupplierRepositorySQLC) GetSupplierByDocument(ctx context.Context, document string) (*entity.Supplier, error) {
@@ -265,12 +302,28 @@ func (r *SupplierRepositorySQLC) GetSupplierByDocument(ctx context.Context, docu
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.q.GetSupplierByDocument(ctx, sqlc.GetSupplierByDocumentParams{DocumentNumber: document, EnterpriseID: empresa})
-	if err != nil {
+	// CNPJ/CPF compara só os dígitos: com ou sem máscara é o mesmo fornecedor.
+	// O ativo vem antes do inativo. (pgx direto: o sqlc generate não roda desde
+	// a migração 507.)
+	var code int64
+	if err := r.pool.QueryRow(ctx, sqlFornecedorPorDocumento, document, empresa).Scan(&code); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil // nenhum cadastro com esse documento
+		}
 		return nil, err
 	}
-	return supplierToEntity(row), nil
+	return r.GetSupplierByCode(ctx, code)
 }
+
+const sqlFornecedorPorDocumento = `
+SELECT code FROM suppliers
+ WHERE enterprise_id = $2
+   AND (document_number = $1
+        OR (document_type IN ('CNPJ', 'CPF')
+            AND regexp_replace(upper($1), '[^0-9A-Z]', '', 'g') <> ''
+            AND document_digits = regexp_replace(upper($1), '[^0-9A-Z]', '', 'g')))
+ ORDER BY is_active DESC, code
+ LIMIT 1`
 
 func (r *SupplierRepositorySQLC) ListSuppliers(ctx context.Context, onlyActive bool) ([]*entity.Supplier, error) {
 	empresa, err := tenant.ID(ctx)
@@ -285,7 +338,7 @@ func (r *SupplierRepositorySQLC) ListSuppliers(ctx context.Context, onlyActive b
 	for _, row := range rows {
 		out = append(out, supplierToEntity(row))
 	}
-	return out, nil
+	return out, r.completarCadastro(ctx, empresa, out...)
 }
 
 func (r *SupplierRepositorySQLC) ListEstablishments(ctx context.Context, corporateCode int64) ([]*entity.Supplier, error) {
@@ -301,41 +354,7 @@ func (r *SupplierRepositorySQLC) ListEstablishments(ctx context.Context, corpora
 	for _, row := range rows {
 		out = append(out, supplierToEntity(row))
 	}
-	return out, nil
-}
-
-func (r *SupplierRepositorySQLC) BlockSupplier(ctx context.Context, code int64, reason string) error {
-	empresa, err := tenant.ID(ctx)
-	if err != nil {
-		return err
-	}
-	linhas, err := r.q.BlockSupplier(ctx, sqlc.BlockSupplierParams{
-		Code:         code,
-		BlockReason:  pgutil.ToPgTextFromString(reason),
-		EnterpriseID: empresa,
-	})
-	if err != nil {
-		return err
-	}
-	if linhas == 0 {
-		return errorsuc.NewNotFoundError(fmt.Sprintf("fornecedor %d não encontrado", code))
-	}
-	return nil
-}
-
-func (r *SupplierRepositorySQLC) UnblockSupplier(ctx context.Context, code int64) error {
-	empresa, err := tenant.ID(ctx)
-	if err != nil {
-		return err
-	}
-	linhas, err := r.q.UnblockSupplier(ctx, sqlc.UnblockSupplierParams{Code: code, EnterpriseID: empresa})
-	if err != nil {
-		return err
-	}
-	if linhas == 0 {
-		return errorsuc.NewNotFoundError(fmt.Sprintf("fornecedor %d não encontrado", code))
-	}
-	return nil
+	return out, r.completarCadastro(ctx, empresa, out...)
 }
 
 func (r *SupplierRepositorySQLC) NextSupplierCode(ctx context.Context) (int64, error) {
@@ -348,11 +367,21 @@ func (r *SupplierRepositorySQLC) PropagateStateRegistration(ctx context.Context,
 	if err != nil {
 		return err
 	}
-	return r.q.PropagateStateRegistration(ctx, sqlc.PropagateStateRegistrationParams{
-		DocumentNumber:    document,
-		StateRegistration: pgutil.ToPgTextFromPtr(ie),
-		Code:              exceptCode,
-		EnterpriseID:      empresa,
+	// Mesmo documento com ou sem máscara (cadastro legado), só nesta empresa,
+	// e com autor e motivo no histórico de cada cadastro alterado. (pgx direto:
+	// o sqlc generate não roda desde a migração 507.)
+	return r.comAutor(ctx, fmt.Sprintf("inscrição estadual propagada do fornecedor %d (mesmo CNPJ/CPF)", exceptCode), func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE suppliers
+			   SET state_registration = $2, updated_at = NOW()
+			 WHERE enterprise_id = $4 AND code <> $3
+			   AND state_registration IS DISTINCT FROM $2
+			   AND (document_number = $1
+			        OR (document_type IN ('CNPJ', 'CPF')
+			            AND regexp_replace(upper($1), '[^0-9A-Z]', '', 'g') <> ''
+			            AND document_digits = regexp_replace(upper($1), '[^0-9A-Z]', '', 'g')))`,
+			document, ie, exceptCode, empresa)
+		return err
 	})
 }
 
@@ -836,16 +865,23 @@ func (r *SupplierRepositorySQLC) GetParameters(ctx context.Context, enterpriseCo
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Empresa que ainda não salvou parâmetros vê os padrões. Responder "não
 		// encontrado" fazia a tela abrir com erro antes de a pessoa fazer qualquer coisa.
-		return &entity.SupplierParameters{EnterpriseCode: enterpriseCode, DefaultDueBaseDate: entity.BaseDateEmissao}, nil
+		return &entity.SupplierParameters{EnterpriseCode: enterpriseCode, DefaultDueBaseDate: entity.BaseDateEmissao, DocumentAlertDays: 30}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return parametersToEntity(row), nil
+	out := parametersToEntity(row)
+	out.DocumentAlertDays, err = r.diasDeAvisoDaEmpresa(ctx, enterpriseCode)
+	return out, err
 }
 
 func (r *SupplierRepositorySQLC) UpsertParameters(ctx context.Context, p *entity.SupplierParameters) (*entity.SupplierParameters, error) {
-	row, err := r.q.UpsertSupplierParameters(ctx, sqlc.UpsertSupplierParametersParams{
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	row, err := r.q.WithTx(tx).UpsertSupplierParameters(ctx, sqlc.UpsertSupplierParametersParams{
 		EnterpriseCode:            p.EnterpriseCode,
 		DefaultFinancialAccount:   pgutil.ToPgTextFromPtr(p.DefaultFinancialAccount),
 		UniqueItemCodePerSupplier: p.UniqueItemCodePerSupplier,
@@ -861,7 +897,18 @@ func (r *SupplierRepositorySQLC) UpsertParameters(ctx context.Context, p *entity
 	if err != nil {
 		return nil, fmt.Errorf("upserting parameters: %w", err)
 	}
-	return parametersToEntity(row), nil
+	if p.DocumentAlertDays >= 0 {
+		if _, err := tx.Exec(ctx, `UPDATE supplier_parameters SET document_alert_days = $2 WHERE enterprise_code = $1`,
+			p.EnterpriseCode, p.DocumentAlertDays); err != nil {
+			return nil, fmt.Errorf("gravando a antecedência do aviso de documento: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	out := parametersToEntity(row)
+	out.DocumentAlertDays, err = r.diasDeAvisoDaEmpresa(ctx, p.EnterpriseCode)
+	return out, err
 }
 
 // ─── Mappers ──────────────────────────────────────────────────────────────────
@@ -1050,4 +1097,15 @@ func (r *SupplierRepositorySQLC) CodigoDaCondicao(ctx context.Context, id int64)
 		return 0, false, fmt.Errorf("lendo a condição de pagamento %d: %w", id, err)
 	}
 	return code, true, nil
+}
+
+// documentoDuplicado: o índice único do CNPJ/CPF ativo segurou um cadastro
+// simultâneo (os dois passaram pela conferência do caso de uso ao mesmo tempo).
+// Vira o conflito do cadastro, não o erro cru do banco.
+func documentoDuplicado(err error, documento string) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "ux_suppliers_documento_ativo" {
+		return errorsuc.NewConflictError(fmt.Sprintf("já existe um fornecedor ativo cadastrado para o documento %s nesta empresa", documento))
+	}
+	return nil
 }

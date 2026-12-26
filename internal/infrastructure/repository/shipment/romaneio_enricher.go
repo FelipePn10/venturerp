@@ -16,6 +16,7 @@ import (
 	supplierrepo "github.com/FelipePn10/panossoerp/internal/domain/supplier/repository"
 	romaneioExport "github.com/FelipePn10/panossoerp/internal/infrastructure/export/romaneio"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // RomaneioEnricherAdapter fills a romaneio with real company, party, carrier and
@@ -169,17 +170,7 @@ func deref(s *string) string {
 
 // maskCNPJ formats a 14-digit CNPJ as 00.000.000/0000-00; a CPF (11 digits) as
 // 000.000.000-00; anything else is returned unchanged.
-func maskCNPJ(s string) string {
-	d := digits(s)
-	switch len(d) {
-	case 14:
-		return d[0:2] + "." + d[2:5] + "." + d[5:8] + "/" + d[8:12] + "-" + d[12:14]
-	case 11:
-		return d[0:3] + "." + d[3:6] + "." + d[6:9] + "-" + d[9:11]
-	default:
-		return s
-	}
-}
+func maskCNPJ(s string) string { return validation.FormatarDocumento(s) }
 
 func digits(s string) string {
 	var b strings.Builder

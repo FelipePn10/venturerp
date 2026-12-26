@@ -49,7 +49,8 @@ func (uc *UpdatePurchaseOrderUseCase) Execute(
 		return nil, errorsuc.NewValidationError("fornecedor é obrigatório")
 	}
 	if uc.SupplierDefaults != nil {
-		if _, serr := resolverFornecedorDoTenant(ctx, uc.SupplierDefaults, *dto.SupplierCode, o.EnterpriseCode); serr != nil {
+		mesmo := o.SupplierCode != nil && *o.SupplierCode == *dto.SupplierCode
+		if _, serr := conferirFornecedor(ctx, uc.SupplierDefaults, *dto.SupplierCode, o.EnterpriseCode, !mesmo); serr != nil {
 			return nil, serr
 		}
 	}

@@ -69,6 +69,9 @@ func TestCnpjwsProviderParsesStateRegistrations(t *testing.T) {
 	if company.Email != "comercial@tecnofer.com.br" || company.Phone != "4498904502" {
 		t.Fatalf("unexpected contact: email=%q phone=%q", company.Email, company.Phone)
 	}
+	if !company.SimplesInformado || company.SimplesOptant {
+		t.Fatalf("simples \"Não\" informado: informado=%v optante=%v", company.SimplesInformado, company.SimplesOptant)
+	}
 	if company.MainActivity.Code != "2511000" {
 		t.Fatalf("main activity = %+v", company.MainActivity)
 	}

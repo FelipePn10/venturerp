@@ -3,6 +3,7 @@
 package supplier_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/FelipePn10/panossoerp/internal/domain/supplier/entity"
 	domainrepo "github.com/FelipePn10/panossoerp/internal/domain/supplier/repository"
+	"github.com/FelipePn10/panossoerp/internal/infrastructure/database/sqlc"
 	supplierrepo "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/supplier"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/testutil"
 )
@@ -102,7 +104,7 @@ func TestIntegration_Supplier_CRUD(t *testing.T) {
 	}
 
 	// Block / unblock.
-	if err := repo.BlockSupplier(ctx, code, "inadimplência"); err != nil {
+	if err := repo.BlockSupplier(ctx, code, "inadimplência", entity.BloqueiaTudo); err != nil {
 		t.Fatalf("BlockSupplier: %v", err)
 	}
 	got, _ = repo.GetSupplierByCode(ctx, code)
@@ -151,5 +153,44 @@ func TestIntegration_Supplier_PropagateStateRegistration(t *testing.T) {
 	got2, _ := repo.GetSupplierByCode(ctx, c2)
 	if got2.StateRegistration == nil || *got2.StateRegistration != newIE {
 		t.Errorf("c2 IE not propagated: %v", got2.StateRegistration)
+	}
+}
+
+// A IE propagada acha o outro cadastro do mesmo CNPJ mesmo gravado com máscara
+// (legado), e a alteração entra no histórico dele com autor e motivo.
+func TestIntegration_Supplier_PropagaIEComMascaraEAutor(t *testing.T) {
+	pool := testutil.Pool(t)
+	bg := context.Background()
+	ator := testutil.Actor(t, pool)
+	a, _ := testutil.DuasEmpresas(t, pool, func(a, b testutil.Empresa) {
+		_, _ = pool.Exec(bg, `DELETE FROM suppliers WHERE enterprise_id = ANY($1)`, []int64{a.ID, b.ID})
+	})
+	repo := supplierrepo.New(sqlc.New(pool), pool)
+	origem, outro := testutil.UniqueCode(), testutil.UniqueCode()
+	for _, x := range []struct {
+		code  int64
+		doc   string
+		ativo bool
+	}{{origem, "52454668000102", true}, {outro, "52.454.668/0001-02", false}} {
+		if _, err := pool.Exec(bg, `INSERT INTO suppliers(code,name,document_type,document_number,created_by,enterprise_id,is_active)
+			VALUES($1,'F','CNPJ',$2,$3,$4,$5)`, x.code, x.doc, ator, a.ID, x.ativo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ie := "9998887776"
+	if err := repo.PropagateStateRegistration(a.Ctx, "52454668000102", &ie, origem); err != nil {
+		t.Fatal(err)
+	}
+	var got *string
+	if err := pool.QueryRow(bg, `SELECT state_registration FROM suppliers WHERE code=$1`, outro).Scan(&got); err != nil || got == nil || *got != ie {
+		t.Fatalf("IE não chegou ao cadastro com máscara: %v (%v)", got, err)
+	}
+	var semAutor, semMotivo bool
+	if err := pool.QueryRow(bg, `SELECT por IS NULL, motivo IS NULL FROM supplier_history
+		WHERE enterprise_id=$1 AND supplier_code=$2 AND campo='state_registration' ORDER BY id DESC LIMIT 1`, a.ID, outro).Scan(&semAutor, &semMotivo); err != nil {
+		t.Fatal(err)
+	}
+	if semAutor || semMotivo {
+		t.Fatalf("propagação no histórico sem autor (%v) ou sem motivo (%v)", semAutor, semMotivo)
 	}
 }

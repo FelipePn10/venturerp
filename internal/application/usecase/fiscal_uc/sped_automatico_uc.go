@@ -172,7 +172,7 @@ func (uc *SpedAutomaticoUseCase) Gerar(ctx context.Context, req SpedAutomaticoRe
 	d.Empresa.ContabilistaNome = strings.TrimSpace(req.ContabilistaNome)
 	d.Empresa.ContabilistaCPF = cpf
 	d.Empresa.ContabilistaCRC = strings.TrimSpace(req.ContabilistaCRC)
-	d.Empresa.ContabilistaCNPJ = soDigitos(req.ContabilistaCNPJ)
+	d.Empresa.ContabilistaCNPJ = soDocumento(req.ContabilistaCNPJ)
 	d.Periodo = sped.EFDPeriodo{DataInicial: inicio, DataFinal: fim, IndicadorSituacaoEspecial: req.Finalidade}
 	d.SaldoCredorAnteriorICMS = req.SaldoCredorAnteriorICMS
 	d.SaldoCredorAnteriorIPI = req.SaldoCredorAnteriorIPI

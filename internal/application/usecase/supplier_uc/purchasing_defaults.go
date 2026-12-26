@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // GetPurchasingDefaults implements ports.SupplierPurchasingDefaultsProvider.
@@ -33,6 +34,20 @@ func (uc *SupplierUseCase) GetPurchasingDefaults(ctx context.Context, supplierCo
 		FreightType:        string(s.FreightType),
 		ICMSContributor:    string(s.ICMSContributor),
 		StateRegistration:  s.StateRegistration,
+		// Bloqueio com abrangência: só PEDIDO e TUDO impedem comprar.
+		BloqueadoParaPedido:      s.BloqueadoParaPedido(),
+		BloqueadoParaRecebimento: s.BloqueadoParaRecebimento(),
+	}
+	if (out.BloqueadoParaPedido || out.BloqueadoParaRecebimento) && s.BlockReason != nil {
+		out.MotivoDoBloqueio = *s.BlockReason
+	}
+	if uc.ClasseIQF != nil {
+		e, err := uc.ClasseIQF.EfeitoIQF(ctx, s.Code)
+		if err != nil {
+			return nil, fmt.Errorf("calculando o IQF do fornecedor %d: %w", s.Code, err)
+		}
+		out.ClasseIQF, out.IQF, out.AvisoIQF = e.Classe, e.IQF, e.Aviso
+		out.ExigeAutorizacaoIQF, out.BloqueadoPeloIQF = e.ExigeAutorizacao, e.BloqueiaPedido
 	}
 
 	// Fallback for payment condition: lowest-ranking "vencimento" carrying one.
@@ -86,6 +101,21 @@ func (uc *SupplierUseCase) GetPurchasingDefaults(ctx context.Context, supplierCo
 				break
 			}
 		}
+		// Sem conta no vínculo do fornecedor, vale a conta financeira padrão
+		// dos parâmetros de fornecedor da empresa (VSUP0500 › Configurações).
+		if out.FinancialAccount != nil && strings.TrimSpace(*out.FinancialAccount) == "" {
+			out.FinancialAccount = nil
+		}
+		if out.FinancialAccount == nil {
+			p, err := uc.repo.GetParameters(ctx, enterpriseCode)
+			if err != nil {
+				return nil, fmt.Errorf("lendo os parâmetros de fornecedor: %w", err)
+			}
+			if p != nil && p.DefaultFinancialAccount != nil && strings.TrimSpace(*p.DefaultFinancialAccount) != "" {
+				conta := strings.TrimSpace(*p.DefaultFinancialAccount)
+				out.FinancialAccount = &conta
+			}
+		}
 	}
 
 	return out, nil
@@ -95,7 +125,7 @@ func (uc *SupplierUseCase) GetPurchasingDefaults(ctx context.Context, supplierCo
 // It normalises the document to digits and looks up a supplier. A missing match
 // is reported as (0, false, nil) — callers treat it as best-effort.
 func (uc *SupplierUseCase) FindSupplierCodeByDocument(ctx context.Context, document string) (int64, bool, error) {
-	digits := onlyDigits(document)
+	digits := validation.LimparDocumento(document)
 	if digits == "" {
 		return 0, false, nil
 	}

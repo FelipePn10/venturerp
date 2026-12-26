@@ -25,6 +25,7 @@ scripts/
 ├── test-procurement-governance.sh  # Teste de governança de compras
 ├── test-routing.sh        # Teste do módulo de roteiro
 ├── test-comercial-*.sh    # Testes dos módulos comerciais (15 scripts)
+├── test-fornecedor-contrato-programado.sh # Aceite do contrato programado, índices e conferência na doca (contra o demo)
 └── loadtest/              # Scripts de teste de carga
 ```
 

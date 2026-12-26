@@ -50,7 +50,9 @@ const (
 	IncluirAlterar Acao = "INCLUIR_ALTERAR"
 	Excluir        Acao = "EXCLUIR"
 	// Aprovar: alçadas e liberações (pedido de compra, nota de entrada,
-	// título a pagar, liberação comercial do pedido).
+	// título a pagar, liberação comercial do pedido, decisão do lote de inspeção,
+	// encerramento da CAPA, tratamento da recusa do fornecedor, faturamento da OS
+	// e situação do item na governança).
 	Aprovar Acao = "APROVAR"
 	// Autorizar: transmitir ou cancelar documento na SEFAZ/prefeitura.
 	Autorizar Acao = "AUTORIZAR"
@@ -72,14 +74,14 @@ func com(extras ...Acao) []Acao { return append(append([]Acao{}, basicas...), ex
 // Catalogo é a lista de módulos e ações que um perfil pode receber.
 var Catalogo = []ModuloInfo{
 	{Comercial, "Comercial (clientes, orçamentos, pedidos, representantes)", com(Aprovar)},
-	{Suprimentos, "Suprimentos (compras, fornecedores, cotações, importação)", com(Aprovar)},
-	{Qualidade, "Qualidade e inspeção", com()},
+	{Suprimentos, "Suprimentos (compras, fornecedores, cotações, importação)", com(Aprovar, Autorizar)},
+	{Qualidade, "Qualidade e inspeção", com(Aprovar)},
 	{Estoque, "Estoque, almoxarifado e expedição", com()},
-	{Engenharia, "Engenharia (itens, estruturas, roteiros, configurador)", com()},
+	{Engenharia, "Engenharia (itens, estruturas, roteiros, configurador)", com(Aprovar)},
 	{Planejamento, "Planejamento (MRP, CRP, previsão, demandas)", com(Executar)},
 	{Producao, "Produção (ordens, plano de corte, APS)", com()},
 	{Manutencao, "Manutenção", com()},
-	{Assistencia, "Assistência técnica e SAC", com()},
+	{Assistencia, "Assistência técnica e SAC", com(Aprovar)},
 	{Fiscal, "Fiscal (NF-e, CT-e, NFS-e, SPED, parâmetros)", com(Aprovar, Autorizar)},
 	{Financeiro, "Financeiro (contas a pagar e receber, bancos)", com(Aprovar)},
 	{Contabilidade, "Contabilidade", com()},

@@ -16,6 +16,7 @@ import (
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/ciap"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // CIAPPG: bens, parâmetros e apuração do CIAP da empresa da sessão.
@@ -185,7 +186,7 @@ func scanBem(row pgx.Row) (BemCIAP, error) {
 	b.VidaUtilMeses, b.ContaNivel, b.NumeroParcelas = vida, nivel, int(nParc)
 	if itemLinha != nil && numero != nil {
 		d := &ciap.Documento{Modelo: deref(modelo), Serie: deref(serie), Numero: fmt.Sprint(*numero), Chave: deref(chave),
-			CodPart: soDigitosRepo(deref(cnpj)), Unidade: strings.ToUpper(deref(uom))}
+			CodPart: validation.LimparDocumento(deref(cnpj)), Unidade: strings.ToUpper(deref(uom))}
 		if emissao != nil {
 			d.Emissao = *emissao
 		}

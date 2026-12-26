@@ -37,3 +37,17 @@ func TestCodigoDoRegimeAceitaOTextoAntigo(t *testing.T) {
 		}
 	}
 }
+
+// A empresa com CNPJ alfanumérico (IN RFB 2.229/2024) cadastra os dados fiscais.
+func TestDadosFiscaisComCNPJAlfanumerico(t *testing.T) {
+	d := dadosValidos()
+	d.CNPJ = "12.abc.345/01de-35"
+	if err := d.Conferir(); err != nil || d.CNPJ != "12ABC34501DE35" {
+		t.Fatalf("err=%v cnpj=%q", err, d.CNPJ)
+	}
+	d = dadosValidos()
+	d.CNPJ = "12ABC34501DE36"
+	if err := d.Conferir(); err == nil {
+		t.Fatal("CNPJ com dígito errado aceito")
+	}
+}

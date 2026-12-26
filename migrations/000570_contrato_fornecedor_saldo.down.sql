@@ -1,0 +1,14 @@
+BEGIN;
+DROP TRIGGER IF EXISTS trg_saldo_do_contrato ON purchase_orders;
+DROP TRIGGER IF EXISTS trg_contrato_da_linha ON purchase_order_items;
+DROP FUNCTION IF EXISTS erp_confere_saldo_do_contrato();
+DROP FUNCTION IF EXISTS erp_confere_contrato_da_linha();
+DROP FUNCTION IF EXISTS situacao_do_contrato(text);
+DROP FUNCTION IF EXISTS contrato_hoje(bigint);
+DROP FUNCTION IF EXISTS contrato_item_comprometido(bigint, bigint);
+DROP INDEX IF EXISTS idx_purchase_order_items_contract;
+ALTER TABLE purchase_order_items DROP CONSTRAINT IF EXISTS fk_purchase_order_items_contract;
+ALTER TABLE supplier_contract_items DROP CONSTRAINT IF EXISTS fk_supplier_contract_items_item;
+ALTER TABLE supplier_contracts DROP CONSTRAINT IF EXISTS fk_supplier_contracts_supplier;
+SELECT instalar_conferencia_de_empresa();
+COMMIT;

@@ -32,7 +32,7 @@ func (uc *ImportNFeByKeyUseCase) Execute(ctx context.Context, dto ImportNFeByKey
 	if !uc.Upload.Auth.CanCreateFiscalEntry(ctx) {
 		return nil, errorsuc.ErrUnauthorized
 	}
-	chave := soDigitos(firstNonEmpty(dto.ChaveAcesso, dto.AccessKey))
+	chave := soDocumento(firstNonEmpty(dto.ChaveAcesso, dto.AccessKey))
 	if len(chave) != 44 {
 		return nil, errorsuc.NewValidationError("a chave de acesso deve ter exatamente 44 dígitos")
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/domain/stock/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/stock/repository"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 var _ repository.ConsignacaoEstoque = (*StockRepositorySQLC)(nil)
@@ -587,7 +588,7 @@ func (r *StockRepositorySQLC) EmpresaIrma(ctx context.Context, cnpj string) (int
 	if err != nil {
 		return 0, err
 	}
-	cnpj = soDigitos(cnpj)
+	cnpj = validation.LimparDocumento(cnpj)
 	var proprio string
 	err = r.pool.QueryRow(ctx, `SELECT COALESCE(cnpj_empresa,'') FROM fiscal_configs WHERE enterprise_id=$1`, empresa).Scan(&proprio)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -596,12 +597,12 @@ func (r *StockRepositorySQLC) EmpresaIrma(ctx context.Context, cnpj string) (int
 	if err != nil {
 		return 0, fmt.Errorf("lendo o CNPJ da empresa: %w", err)
 	}
-	if !entity.MesmaRaizDeCNPJ(soDigitos(proprio), cnpj) {
+	if !entity.MesmaRaizDeCNPJ(validation.LimparDocumento(proprio), cnpj) {
 		return 0, nil
 	}
 	// Duas empresas com o mesmo CNPJ é cadastro errado: escolher uma delas gravaria o
 	// estoque de um cliente no outro.
-	rows, err := r.pool.Query(ctx, `SELECT enterprise_id FROM fiscal_configs WHERE regexp_replace(cnpj_empresa,'\D','','g')=$1 AND enterprise_id<>$2 LIMIT 2`, cnpj, empresa)
+	rows, err := r.pool.Query(ctx, `SELECT enterprise_id FROM fiscal_configs WHERE regexp_replace(upper(cnpj_empresa),'[^0-9A-Z]','','g')=$1 AND enterprise_id<>$2 LIMIT 2`, cnpj, empresa)
 	if err != nil {
 		return 0, fmt.Errorf("procurando o estabelecimento de destino: %w", err)
 	}

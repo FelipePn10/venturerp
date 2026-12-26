@@ -26,6 +26,11 @@ type UseCase struct {
 	Repo dom.Repository
 	Auth ports.AuthService
 	CAPA AbridorDeCAPA
+	// Impressão da reclamação e leitura das fotos (opcionais na montagem).
+	Timbre   TimbreDaEmpresa
+	Desenho  DesenhoDaReclamacao
+	Arquivos LeitorDeArquivos
+	Agora    func() time.Time
 }
 
 func (uc *UseCase) ator(ctx context.Context) *uuid.UUID {
@@ -107,13 +112,31 @@ type AberturaDTO struct {
 	CallCode       *int64          `json:"call_code,omitempty"`
 	Motivo         string          `json:"motivo"`
 	ValorReclamado decimal.Decimal `json:"valor_reclamado"`
+	// Exigencia e PrazoDias: opcionais na garantia.
+	Exigencia *string `json:"exigencia,omitempty"`
+	PrazoDias int     `json:"prazo_dias,omitempty"`
 }
 
+// Abrir é a reclamação manual da garantia (o custo do componente que falhou).
 func (uc *UseCase) Abrir(ctx context.Context, dto AberturaDTO) (*dom.Reclamacao, error) {
 	r := &dom.Reclamacao{SupplierCode: dto.SupplierCode, OSID: dto.OSID, CallCode: dto.CallCode, Motivo: strings.TrimSpace(dto.Motivo),
-		ValorReclamado: dto.ValorReclamado}
+		ValorReclamado: dto.ValorReclamado, Origem: dom.OrigemGarantia}
+	if e := limpo(dto.Exigencia); e != nil {
+		v := strings.ToUpper(*e)
+		r.Exigencia = &v
+	}
+	if dto.PrazoDias > 60 {
+		return nil, errorsuc.NewValidationError("o prazo de resposta vai até 60 dias úteis")
+	}
 	if err := r.ConferirAbertura(); err != nil {
 		return nil, err
+	}
+	if dto.PrazoDias > 0 {
+		prazo, err := uc.Repo.DiaUtil(ctx, uc.hoje(), dto.PrazoDias)
+		if err != nil {
+			return nil, err
+		}
+		r.PrazoResposta = &prazo
 	}
 	if err := uc.Repo.Abrir(ctx, r, uc.ator(ctx)); err != nil {
 		return nil, err
@@ -127,6 +150,7 @@ func (uc *UseCase) Obter(ctx context.Context, id int64) (*dom.Reclamacao, error)
 
 func (uc *UseCase) Listar(ctx context.Context, f dom.Filtro) ([]dom.Reclamacao, error) {
 	f.Situacao = strings.ToUpper(strings.TrimSpace(f.Situacao))
+	f.Origem = strings.ToUpper(strings.TrimSpace(f.Origem))
 	return uc.Repo.Listar(ctx, f)
 }
 

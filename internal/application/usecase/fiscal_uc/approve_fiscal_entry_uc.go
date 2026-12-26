@@ -51,7 +51,16 @@ type ApproveFiscalEntryUseCase struct {
 	Regras RegrasDaEntrada
 	// Terceiros recebe nas OS de terceiro o retorno de industrialização da nota. Opcional.
 	Terceiros RetornoNaOS
-	Auth      ports.AuthService
+	// FormaPadrao lê a forma de pagamento padrão do fornecedor, herdada pelo
+	// título da parcela que chega sem forma. Opcional.
+	FormaPadrao FormaPadraoDoFornecedor
+	Auth        ports.AuthService
+}
+
+// FormaPadraoDoFornecedor: a forma de pagamento padrão do cadastro do
+// fornecedor ("" quando não informada).
+type FormaPadraoDoFornecedor interface {
+	FormaDePagamentoPadrao(ctx context.Context, supplierCode int64) (string, error)
 }
 
 // RetornoNaOS: o retorno de industrialização (5902/6902) da nota do terceiro
@@ -195,7 +204,13 @@ func (uc *ApproveFiscalEntryUseCase) Execute(ctx context.Context, dto request.Ap
 	if err != nil {
 		return nil, err
 	}
-	titulos := montarTitulos(doc)
+	formaPadrao := ""
+	if uc.FormaPadrao != nil && doc.SupplierCode != nil {
+		if formaPadrao, err = uc.FormaPadrao.FormaDePagamentoPadrao(ctx, *doc.SupplierCode); err != nil {
+			return nil, err
+		}
+	}
+	titulos := montarTitulos(doc, formaPadrao)
 	titulosRet, err := montarTitulosRetencao(doc)
 	if err != nil {
 		return nil, err
@@ -549,7 +564,7 @@ func conciliacoesDoDoc(doc *entity.FiscalEntry) []repository.ItemConciliation {
 // montarTitulos gera um título por parcela. O título leva o plano de contas
 // quando a parcela vai inteira para um só; com mais de um, o plano fica no
 // rateio (e o filtro por plano de contas do contas a pagar olha o rateio).
-func montarTitulos(doc *entity.FiscalEntry) []repository.TituloAPagar {
+func montarTitulos(doc *entity.FiscalEntry, formaPadrao string) []repository.TituloAPagar {
 	total := len(doc.Parcelas)
 	fornecedor := doc.RazaoSocialEmitente
 	if doc.SupplierName != nil && *doc.SupplierName != "" {
@@ -576,7 +591,7 @@ func montarTitulos(doc *entity.FiscalEntry) []repository.TituloAPagar {
 			Valor:           p.Valor,
 			ParcelaNumero:   p.Numero,
 			ParcelaTotal:    total,
-			FormaPagamento:  p.FormaPagamento,
+			FormaPagamento:  formaDaParcela(p.FormaPagamento, formaPadrao),
 			Observacao:      &obs,
 			Rateio:          p.Distribuicao,
 		}
@@ -584,6 +599,18 @@ func montarTitulos(doc *entity.FiscalEntry) []repository.TituloAPagar {
 		out = append(out, t)
 	}
 	return out
+}
+
+// formaDaParcela: a forma da parcela (XML ou digitada); sem ela, a padrão do
+// fornecedor; sem as duas, nenhuma.
+func formaDaParcela(daParcela *string, padrao string) *string {
+	if daParcela != nil && strings.TrimSpace(*daParcela) != "" {
+		return daParcela
+	}
+	if padrao == "" {
+		return nil
+	}
+	return &padrao
 }
 
 // montarTitulosRetencao gera um título por imposto retido, com o rateio pela

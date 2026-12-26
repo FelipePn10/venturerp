@@ -91,6 +91,52 @@ func (r *PurchaseOrderRepositorySQLC) CreateWithItems(ctx context.Context, o *en
 	return created, nil
 }
 
+// CriarDaSugestao grava o pedido da sugestão do MRP com a ordem planejada
+// travada: confere, já sob a trava, que ela ainda não virou pedido. Duas
+// conversões juntas (duplo clique) viam a sugestão livre e gravavam duas vezes.
+func (r *PurchaseOrderRepositorySQLC) CriarDaSugestao(ctx context.Context, plannedCode int64, o *entity.PurchaseOrder, items []*entity.PurchaseOrderItem) (*entity.PurchaseOrder, error) {
+	enterpriseCode, err := tenant.Code(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('purchase_suggestion', $1))`, plannedCode); err != nil {
+		return nil, fmt.Errorf("travando a sugestão %d: %w", plannedCode, err)
+	}
+	var jaPedida bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM purchase_order_items poi
+		JOIN purchase_orders pc ON pc.code = poi.purchase_order_code AND pc.status <> 'CANCELLED'
+		WHERE poi.planned_order_code = $1 AND poi.status <> 'CANCELLED' AND pc.enterprise_code = $2)`,
+		plannedCode, enterpriseCode).Scan(&jaPedida); err != nil {
+		return nil, fmt.Errorf("conferindo a sugestão %d: %w", plannedCode, err)
+	}
+	if jaPedida {
+		return nil, errorsuc.NewConflictError(fmt.Sprintf("a sugestão %d acabou de virar pedido de compra em outro lançamento: atualize a tela", plannedCode))
+	}
+	o.AplicarTotais(entity.CalcularTotais(o, items))
+	created, err := insertOrder(ctx, tx, o)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		item.PurchaseOrderCode = created.Code
+		ci, ierr := insertItem(ctx, tx, item)
+		if ierr != nil {
+			return nil, ierr
+		}
+		created.Items = append(created.Items, ci)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit tx: %w", err)
+	}
+	return created, nil
+}
+
 func insertOrder(ctx context.Context, q pgQuerier, o *entity.PurchaseOrder) (*entity.PurchaseOrder, error) {
 	enterpriseCode, err := tenant.Code(ctx)
 	if err != nil {
@@ -345,12 +391,25 @@ func (r *PurchaseOrderRepositorySQLC) Cancel(ctx context.Context, code int64) er
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx,
 		`UPDATE public.purchase_orders SET status = 'CANCELLED', is_active = false, updated_at = NOW()
-		 WHERE code = $1 AND enterprise_code = $2`, code, enterpriseCode)
+		 WHERE code = $1 AND enterprise_code = $2 AND is_active AND status <> 'CANCELLED'`, code, enterpriseCode)
 	if err != nil {
 		return fmt.Errorf("cancelling purchase order %d: %w", code, err)
 	}
 	if tag.RowsAffected() == 0 {
+		var existe bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM purchase_orders WHERE code = $1 AND enterprise_code = $2)`, code, enterpriseCode).Scan(&existe); err != nil {
+			return err
+		}
+		if existe {
+			// Duplo clique: o outro cancelamento já passou (e já devolveu o saldo).
+			return errorsuc.NewConflictError(fmt.Sprintf("o pedido %d já foi cancelado", code))
+		}
 		return pgx.ErrNoRows
+	}
+	// O que o pedido ia comprar volta para a requisição, na mesma transação:
+	// no máximo o que cada linha reservou.
+	if err := devolverReservas(ctx, tx, enterpriseCode, code, nil); err != nil {
+		return err
 	}
 	// As linhas caem junto. Sem isto uma nota de entrada ainda ligada a uma
 	// linha "aberta" do pedido cancelado dava baixa nela ao ser aprovada e
@@ -502,7 +561,22 @@ func (r *PurchaseOrderRepositorySQLC) CreateItem(ctx context.Context, item *enti
 	if _, err := r.GetByCode(ctx, item.PurchaseOrderCode); err != nil {
 		return nil, err
 	}
-	return insertItem(ctx, r.db, item)
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if err := travarCapaAtiva(ctx, tx, item.PurchaseOrderCode); err != nil {
+		return nil, err
+	}
+	criado, err := insertItem(ctx, tx, item)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return criado, nil
 }
 
 func insertItem(ctx context.Context, q pgQuerier, item *entity.PurchaseOrderItem) (*entity.PurchaseOrderItem, error) {
@@ -521,6 +595,9 @@ func insertItem(ctx context.Context, q pgQuerier, item *entity.PurchaseOrderItem
 		promisedDate = pgtype.Date{Time: *item.PromisedDate, Valid: true}
 	}
 
+	if err := reservarNaGravacao(ctx, q, item); err != nil {
+		return nil, err
+	}
 	var result purchaseOrderItemRow
 	err := q.QueryRow(ctx,
 		`INSERT INTO public.purchase_order_items (
@@ -532,10 +609,11 @@ func insertItem(ctx context.Context, q pgQuerier, item *entity.PurchaseOrderItem
 			accounting_account, cost_center_code, requester_employee_code, contract_code,
 			quotation_code, utilization_type, fiscal_classification_code,
 			warehouse_id, planned_order_code, demand_type, demand_code, sales_order_code,
-			production_order_id, purchase_requisition_code, purchase_requisition_item_id
+			production_order_id, purchase_requisition_code, purchase_requisition_item_id,
+			requisition_reserved_qty
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
 			$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,
-			$33,$34,$35,$36,$37,$38,$39,$40)
+			$33,$34,$35,$36,$37,$38,$39,$40,$41)
 		RETURNING `+itemColumns,
 		item.PurchaseOrderCode, item.Sequence, item.ItemCode, item.Mask,
 		item.RequestedQty, item.ReceivedQty, item.CancelledQty,
@@ -547,6 +625,7 @@ func insertItem(ctx context.Context, q pgQuerier, item *entity.PurchaseOrderItem
 		item.QuotationCode, pgutil.ToPgTextFromPtr(item.UtilizationType), item.FiscalClassificationCode,
 		item.WarehouseID, item.PlannedOrderCode, pgutil.ToPgTextFromPtr(item.DemandType), item.DemandCode, item.SalesOrderCode,
 		item.ProductionOrderID, item.PurchaseRequisitionCode, item.PurchaseRequisitionItemID,
+		item.ReservadoDaRequisicao,
 	).Scan(result.dest()...)
 	if err != nil {
 		return nil, fmt.Errorf("creating purchase order item: %w", err)
@@ -569,8 +648,27 @@ func (r *PurchaseOrderRepositorySQLC) UpdateItem(ctx context.Context, item *enti
 		notes = pgtype.Text{String: *item.Notes, Valid: true}
 	}
 
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if err := travarCapaAtiva(ctx, tx, item.PurchaseOrderCode); err != nil {
+		return nil, err
+	}
+	if err := ajustarReservaPelaQuantidade(ctx, tx, enterpriseCode, item); err != nil {
+		return nil, err
+	}
+	// A linha que sai do pedido (pedido em digitação) devolve o que reservou da
+	// requisição na mesma transação: em duas, uma falha entre elas tirava a
+	// linha e deixava o saldo preso. Eliminar o saldo (linha ativa) não devolve.
+	if !item.IsActive && item.PurchaseRequisitionItemID != nil {
+		if err := devolverReservas(ctx, tx, enterpriseCode, item.PurchaseOrderCode, &item.Code); err != nil {
+			return nil, err
+		}
+	}
 	var result purchaseOrderItemRow
-	err = r.db.QueryRow(ctx,
+	err = tx.QueryRow(ctx,
 		`UPDATE public.purchase_order_items SET
 			sequence = $2, item_code = $3, mask = $4, requested_qty = $5,
 			received_qty = $6, cancelled_qty = $7, unit_price = $8, total_price = $9,
@@ -598,6 +696,9 @@ func (r *PurchaseOrderRepositorySQLC) UpdateItem(ctx context.Context, item *enti
 		}
 		return nil, fmt.Errorf("updating purchase order item: %w", err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
 	return rowItemToEntity(result), nil
 }
 
@@ -611,7 +712,7 @@ const itemColumns = `code, purchase_order_code, sequence, item_code, mask,
 			accounting_account, cost_center_code, requester_employee_code, contract_code,
 			quotation_code, utilization_type, fiscal_classification_code,
 			warehouse_id, planned_order_code, demand_type, demand_code, sales_order_code,
-			production_order_id, purchase_requisition_code, purchase_requisition_item_id, invoiced_qty`
+			production_order_id, purchase_requisition_code, purchase_requisition_item_id, invoiced_qty, requisition_reserved_qty`
 
 func (row *purchaseOrderItemRow) dest() []any {
 	return []any{
@@ -625,7 +726,7 @@ func (row *purchaseOrderItemRow) dest() []any {
 		&row.AccountingAccount, &row.CostCenterCode, &row.RequesterEmployeeCode, &row.ContractCode,
 		&row.QuotationCode, &row.UtilizationType, &row.FiscalClassificationCode,
 		&row.WarehouseID, &row.PlannedOrderCode, &row.DemandType, &row.DemandCode, &row.SalesOrderCode,
-		&row.ProductionOrderID, &row.PurchaseRequisitionCode, &row.PurchaseRequisitionItemID, &row.InvoicedQty,
+		&row.ProductionOrderID, &row.PurchaseRequisitionCode, &row.PurchaseRequisitionItemID, &row.InvoicedQty, &row.ReservadoDaRequisicao,
 	}
 }
 
@@ -808,11 +909,12 @@ func (r *PurchaseOrderRepositorySQLC) registerReceipts(
 
 		if ok && add.IsPositive() {
 			if _, err := tx.Exec(ctx,
+				// O recebimento físico é conferência: soma no recebido e no conferido.
 				`UPDATE public.purchase_order_items
-				 SET received_qty = $2, status = $3, updated_at = NOW()
+				 SET received_qty = $2, conferred_qty = conferred_qty + $5, status = $3, updated_at = NOW()
 				 WHERE code = $1
 				   AND EXISTS (SELECT 1 FROM purchase_orders po WHERE po.code=purchase_order_items.purchase_order_code AND po.enterprise_code=$4)`,
-				l.code, newReceived, string(status), enterpriseCode); err != nil {
+				l.code, newReceived, string(status), enterpriseCode, add); err != nil {
 				return 0, fmt.Errorf("updating received qty: %w", err)
 			}
 		}
@@ -950,6 +1052,7 @@ type purchaseOrderItemRow struct {
 	PurchaseRequisitionCode   *int64
 	PurchaseRequisitionItemID *int64
 	InvoicedQty               decimal.Decimal
+	ReservadoDaRequisicao     decimal.Decimal
 }
 
 func rowToEntity(row purchaseOrderRow) *entity.PurchaseOrder {
@@ -1073,6 +1176,7 @@ func rowItemToEntity(row purchaseOrderItemRow) *entity.PurchaseOrderItem {
 	item.PurchaseRequisitionCode = row.PurchaseRequisitionCode
 	item.PurchaseRequisitionItemID = row.PurchaseRequisitionItemID
 	item.InvoicedQty = row.InvoicedQty
+	item.ReservadoDaRequisicao = row.ReservadoDaRequisicao
 
 	return item
 }
@@ -1084,10 +1188,10 @@ func (r *PurchaseOrderRepositorySQLC) RegraDeRecebimento(ctx context.Context, it
 	if err != nil {
 		return regra, err
 	}
-	err = r.db.QueryRow(ctx, `SELECT supplies_receipt_routing, supplies_over_delivery_tolerance_pct, supplies_under_delivery_tolerance_pct,
+	err = r.db.QueryRow(ctx, `SELECT COALESCE(NULLIF(TRIM(business_code), ''), code::text), supplies_receipt_routing, supplies_over_delivery_tolerance_pct, supplies_under_delivery_tolerance_pct,
 			warehouse_shelf_life_days, warehouse_min_remaining_life_days, supplies_receiving_checklist, supplies_requires_certificate
 		  FROM items WHERE code = $1 AND enterprise_id = $2`, itemCode, empresa).
-		Scan(&regra.Roteiro, &regra.ToleranciaExcessoPct, &regra.ToleranciaFaltaPct, &regra.ValidadeDias, &regra.VidaMinimaDias, &regra.ExigeChecklist, &regra.ExigeCertificado)
+		Scan(&regra.Codigo, &regra.Roteiro, &regra.ToleranciaExcessoPct, &regra.ToleranciaFaltaPct, &regra.ValidadeDias, &regra.VidaMinimaDias, &regra.ExigeChecklist, &regra.ExigeCertificado)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return regra, nil
 	}
@@ -1170,6 +1274,45 @@ func conferirComprador(ctx context.Context, q interface {
 	}
 	if !aceito {
 		return errorsuc.NewValidationError(fmt.Sprintf("o comprador %d está desligado: escolha um funcionário ativo", *code))
+	}
+	return nil
+}
+
+// RegistrarLinhaDaEntrada guarda a linha do pedido que a entrada recebeu (o
+// movimento de estoque não tem a coluna). A empresa vem da sessão; o gatilho
+// confere que a entrada e a linha são do mesmo pedido e da mesma empresa.
+func (r *PurchaseOrderRepositorySQLC) RegistrarLinhaDaEntrada(ctx context.Context, movimento, linha int64) error {
+	enterpriseID, err := tenant.ID(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := r.db.Exec(ctx, `INSERT INTO purchase_receipt_lines (stock_movement_id, purchase_order_item_code, enterprise_id)
+		VALUES ($1, $2, $3)`, movimento, linha, enterpriseID); err != nil {
+		return fmt.Errorf("gravando a linha %d do recebimento: %w", linha, err)
+	}
+	return nil
+}
+
+// travarCapaAtiva segura a capa do pedido (FOR SHARE) até o fim da transação
+// e recusa mexer em linha de pedido cancelado: a tela aberta antes do
+// cancelamento ressuscitava a linha e tirava saldo da requisição para um
+// pedido que não compra mais. O cancelamento espera esta transação.
+func travarCapaAtiva(ctx context.Context, tx pgx.Tx, pedido int64) error {
+	empresa, err := tenant.Code(ctx)
+	if err != nil {
+		return err
+	}
+	var ativo bool
+	err = tx.QueryRow(ctx, `SELECT is_active AND status <> 'CANCELLED' FROM purchase_orders
+		WHERE code = $1 AND enterprise_code = $2 FOR SHARE`, pedido, empresa).Scan(&ativo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorsuc.NewNotFoundError(fmt.Sprintf("pedido de compra %d não encontrado", pedido))
+	}
+	if err != nil {
+		return err
+	}
+	if !ativo {
+		return errorsuc.NewConflictError(fmt.Sprintf("o pedido %d foi cancelado: atualize a tela", pedido))
 	}
 	return nil
 }

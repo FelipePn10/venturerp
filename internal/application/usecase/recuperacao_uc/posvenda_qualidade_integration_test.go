@@ -201,6 +201,16 @@ func TestPosVendaIndicadoresCAPAERecuperacao(t *testing.T) {
 	if r.CallCode == nil || *r.CallCode != call.Code || r.ItemCode == nil || *r.ItemCode != equip || r.CapaID == nil || *r.CapaID != capa.ID || r.Situacao != "RECLAMADA" {
 		t.Fatalf("reclamação: %+v", r)
 	}
+	// A reclamação de garantia nasce da OS: sem ela não há o que cobrar, e a
+	// mesma OS não é cobrada duas vezes.
+	if _, err := rec.Abrir(a.Ctx, recuperacao_uc.AberturaDTO{SupplierCode: fornecedor, Motivo: "sem OS", ValorReclamado: d("10")}); err == nil ||
+		!strings.Contains(err.Error(), "ordem de serviço") {
+		t.Fatalf("garantia sem OS devia ser recusada: %v", err)
+	}
+	if _, err := rec.Abrir(a.Ctx, recuperacao_uc.AberturaDTO{SupplierCode: fornecedor, OSID: &o.ID, Motivo: "de novo", ValorReclamado: d("10")}); err == nil ||
+		!strings.Contains(err.Error(), "já") {
+		t.Fatalf("a mesma OS cobrada duas vezes devia ser recusada: %v", err)
+	}
 	if _, err := rec.Mudar(a.Ctx, r.ID, recuperacao_uc.MudancaDTO{Situacao: "RECUPERADA", ValorRecuperado: d("200"), Forma: ptr("nota_credito"), RecuperadoEm: hoje}); err == nil {
 		t.Fatal("não recupera mais que o reclamado")
 	}

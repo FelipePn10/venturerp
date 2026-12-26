@@ -20,7 +20,12 @@ import (
 func RespondUseCaseError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errorsuc.ErrUnauthorized):
-		RespondErrorCode(w, http.StatusForbidden, "ACESSO_NEGADO", "usuário não autorizado para esta operação")
+		msg := "usuário não autorizado para esta operação"
+		var comMotivo interface{ MotivoDo403() string }
+		if errors.As(err, &comMotivo) {
+			msg = comMotivo.MotivoDo403()
+		}
+		RespondErrorCode(w, http.StatusForbidden, "ACESSO_NEGADO", msg)
 		return
 	}
 

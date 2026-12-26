@@ -29,6 +29,8 @@ type SaveFiscalEntryConciliationUseCase struct {
 	Fiscal      repository.FiscalRepository
 	Tolerancias ports.PurchaseToleranceEvaluator
 	Auth        ports.AuthService
+	// Avisos abre (ou completa) o aviso de recebimento pela nota (nil: não abre).
+	Avisos repository.AvisoPelaNotaRepository
 }
 
 func (uc *SaveFiscalEntryConciliationUseCase) Execute(ctx context.Context, entryID int64, dto request.SaveFiscalEntryConciliationDTO) (*response.FiscalEntryResponse, error) {
@@ -369,10 +371,13 @@ func (uc *SaveFiscalEntryConciliationUseCase) Execute(ctx context.Context, entry
 	if err := uc.Docs.SaveConciliation(ctx, entryID, cab, conciliacoes, vinculos, parcelas, status); err != nil {
 		return nil, err
 	}
+	// A linha de pedido ligada agora entra no aviso de recebimento da nota.
+	avisos := abrirAvisoDaNota(ctx, uc.Avisos, entryID)
 	atualizado, err := uc.Docs.GetEntryDocument(ctx, entryID)
 	if err != nil {
 		return nil, err
 	}
+	atualizado.Warnings = append(atualizado.Warnings, avisos...)
 	return servico.Responder(ctx, atualizado)
 }
 

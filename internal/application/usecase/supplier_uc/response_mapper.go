@@ -3,6 +3,7 @@ package supplier_uc
 import (
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
 	"github.com/FelipePn10/panossoerp/internal/domain/supplier/entity"
+	"github.com/google/uuid"
 )
 
 func toSupplierTypeResponse(t *entity.SupplierType) *response.SupplierTypeResponse {
@@ -85,6 +86,11 @@ func toSupplierResponse(s *entity.Supplier) *response.SupplierResponse {
 		SefazUpdateUser:                 s.SefazUpdateUser,
 		Blocked:                         s.Blocked,
 		BlockReason:                     s.BlockReason,
+		BlockScope:                      string(s.BlockScope),
+		TaxRegime:                       string(s.TaxRegime),
+		RegistrationStatus:              s.RegistrationStatus,
+		RegistrationCheckedAt:           s.RegistrationCheckedAt,
+		DefaultPaymentMethod:            string(s.DefaultPaymentMethod),
 		CreatedAt:                       s.CreatedAt,
 		CreatedBy:                       s.CreatedBy,
 		UpdatedAt:                       s.UpdatedAt,
@@ -354,7 +360,30 @@ func toParametersResponse(p *entity.SupplierParameters) *response.SupplierParame
 		UseStockUOM:               p.UseStockUOM,
 		GenericSupplierCode:       p.GenericSupplierCode,
 		DefaultDueBaseDate:        string(p.DefaultDueBaseDate),
+		DocumentAlertDays:         p.DocumentAlertDays,
 		CreatedAt:                 p.CreatedAt,
 		UpdatedAt:                 p.UpdatedAt,
 	}
+}
+
+func toBankAccountResponse(c *entity.SupplierBankAccount) *response.SupplierBankAccountResponse {
+	if c == nil {
+		return nil
+	}
+	return &response.SupplierBankAccountResponse{
+		ID: c.ID, SupplierID: c.SupplierID, BankCode: c.BankCode, Agency: c.Agency, AgencyDigit: c.AgencyDigit,
+		Account: c.Account, AccountDigit: c.AccountDigit, AccountType: c.AccountType, HolderName: c.HolderName,
+		HolderDocument: c.HolderDocument, PixKeyType: c.PixKeyType, PixKey: c.PixKey, IsDefault: c.IsDefault,
+		IsActive: c.IsActive, CreatedAt: c.CreatedAt,
+		AwaitingConfirmation: c.AguardandoConfirmacao(), ChangedBy: uuidTexto(c.AlteradaPor), ChangedAt: c.AlteradaEm,
+		ConfirmedAt: c.ConfirmadaEm, ConfirmedBy: uuidTexto(c.ConfirmadaPor),
+	}
+}
+
+func uuidTexto(u *uuid.UUID) *string {
+	if u == nil {
+		return nil
+	}
+	s := u.String()
+	return &s
 }

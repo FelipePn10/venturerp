@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/fiscal_uc"
@@ -188,6 +189,33 @@ func (h *FiscalHandler) ListEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	security.RespondJSON(w, http.StatusOK, results)
+}
+
+// notaParaBusca é a nota de entrada no campo do título a pagar (VFIN0200):
+// sem CNPJ, impostos, parcelas nem informações complementares.
+type notaParaBusca struct {
+	ID                  int64     `json:"id"`
+	NumeroNF            int64     `json:"numero_nf"`
+	Serie               string    `json:"serie"`
+	RazaoSocialEmitente string    `json:"razao_social_emitente"`
+	DataEntrada         time.Time `json:"data_entrada"`
+	ValorTotal          float64   `json:"valor_total"`
+	Status              string    `json:"status"`
+}
+
+// LookupEntries é a busca enxuta das notas de entrada (VFIN0200).
+func (h *FiscalHandler) LookupEntries(w http.ResponseWriter, r *http.Request) {
+	results, err := h.listEntriesUC.Execute(r.Context())
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	out := make([]notaParaBusca, 0, len(results))
+	for _, e := range results {
+		out = append(out, notaParaBusca{ID: e.ID, NumeroNF: e.NumeroNF, Serie: e.Serie, RazaoSocialEmitente: e.RazaoSocialEmitente,
+			DataEntrada: e.DataEntrada, ValorTotal: e.ValorTotal, Status: e.Status})
+	}
+	security.RespondJSON(w, http.StatusOK, out)
 }
 
 func (h *FiscalHandler) GetEntry(w http.ResponseWriter, r *http.Request) {

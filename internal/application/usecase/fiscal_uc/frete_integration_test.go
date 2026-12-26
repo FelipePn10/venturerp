@@ -60,6 +60,8 @@ func TestIntegration_FreteSobreCompras(t *testing.T) {
 	}
 	testutil.Exec(t, pool, `INSERT INTO suppliers(code,name,document_number,created_by,enterprise_id) VALUES($1,'ACO LTDA',$2,$3,$4),($5,'TRANSPORTES RAPIDO',$6,$3,$4)`,
 		supplier, cnpj, actor, empresa, transportadora, "11222333000181")
+	// A transportadora recebe por boleto: o título do CT-e herda a forma, como o da nota.
+	testutil.Exec(t, pool, `UPDATE suppliers SET default_payment_method='BOLETO' WHERE code=$1`, transportadora)
 	testutil.Exec(t, pool, `INSERT INTO item_preferred_suppliers(enterprise_id,item_code,supplier_code,supplier_item_code,created_by) VALUES($1,$2,$3,'CH-3MM',$4),($1,$5,$3,'LUV-01',$4)`,
 		empresa, chapa, supplier, actor, luva)
 	var banco int64
@@ -214,9 +216,13 @@ func TestIntegration_FreteSobreCompras(t *testing.T) {
 		t.Fatalf("custo da luva subiu %s, esperado 211,20 (40%% de 528 ainda em estoque)", d)
 	}
 	var tituloValor, rateio decimal.Decimal
-	if err := pool.QueryRow(bg, `SELECT valor_bruto, (SELECT COALESCE(SUM(valor),0) FROM contas_pagar_rateios WHERE conta_pagar_id=c.id) FROM contas_pagar c WHERE id=$1`,
-		*lancado.ContaPagarID).Scan(&tituloValor, &rateio); err != nil {
+	var forma *string
+	if err := pool.QueryRow(bg, `SELECT valor_bruto, (SELECT COALESCE(SUM(valor),0) FROM contas_pagar_rateios WHERE conta_pagar_id=c.id), forma_pagamento FROM contas_pagar c WHERE id=$1`,
+		*lancado.ContaPagarID).Scan(&tituloValor, &rateio, &forma); err != nil {
 		t.Fatal(err)
+	}
+	if forma == nil || *forma != "BOLETO" {
+		t.Fatalf("título do CT-e sem a forma padrão da transportadora: %v", forma)
 	}
 	if !tituloValor.Equal(decimal.NewFromInt(1200)) || !rateio.Equal(tituloValor) {
 		t.Fatalf("título da transportadora %s, rateio %s", tituloValor, rateio)

@@ -230,8 +230,15 @@ func (uc *ApprovePurchaseSuggestionUseCase) Execute(ctx context.Context, dto req
 		return nil, err
 	}
 
-	// Atomic: order + item are created in one transaction.
-	created, err := uc.Repo.CreateWithItems(ctx, po, []*poentity.PurchaseOrderItem{item})
+	// Atomic: order + item are created in one transaction. Com o repositório
+	// que trava a sugestão, a conferência "já virou pedido" é refeita sob a
+	// trava (o duplo clique gravava um pedido por clique).
+	var created *poentity.PurchaseOrder
+	if travado, ok := uc.Repo.(criadorDaSugestao); ok {
+		created, err = travado.CriarDaSugestao(ctx, planned.Code, po, []*poentity.PurchaseOrderItem{item})
+	} else {
+		created, err = uc.Repo.CreateWithItems(ctx, po, []*poentity.PurchaseOrderItem{item})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("creating purchase order from suggestion: %w", err)
 	}
@@ -253,6 +260,11 @@ func (uc *ApprovePurchaseSuggestionUseCase) Execute(ctx context.Context, dto req
 		created = atual
 	}
 	return created, nil
+}
+
+// criadorDaSugestao: grava o pedido da sugestão com a ordem planejada travada.
+type criadorDaSugestao interface {
+	CriarDaSugestao(ctx context.Context, plannedCode int64, o *poentity.PurchaseOrder, items []*poentity.PurchaseOrderItem) (*poentity.PurchaseOrder, error)
 }
 
 // ─── Reject suggestion ──────────────────────────────────────────────────────

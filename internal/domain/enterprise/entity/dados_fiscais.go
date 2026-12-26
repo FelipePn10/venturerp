@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/FelipePn10/panossoerp/internal/domain/domainerr"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // DadosFiscais: a identificação da empresa (fiscal_configs). É mantida num
@@ -71,9 +72,9 @@ func soDigitos(s string) string {
 	return b.String()
 }
 
-// Normalizar e conferir: CNPJ com 14 dígitos, razão social, UF e regime.
+// Normalizar e conferir: CNPJ válido (numérico ou alfanumérico), razão social, UF e regime.
 func (d *DadosFiscais) Conferir() error {
-	d.CNPJ, d.CEP, d.CodigoMunicipio, d.IE = soDigitos(d.CNPJ), soDigitos(d.CEP), soDigitos(d.CodigoMunicipio), strings.TrimSpace(d.IE)
+	d.CNPJ, d.CEP, d.CodigoMunicipio, d.IE = validation.LimparDocumento(d.CNPJ), soDigitos(d.CEP), soDigitos(d.CodigoMunicipio), strings.TrimSpace(d.IE)
 	d.RazaoSocial, d.NomeFantasia = strings.TrimSpace(d.RazaoSocial), strings.TrimSpace(d.NomeFantasia)
 	if d.InscricaoMunicipal != nil {
 		im := strings.TrimSpace(*d.InscricaoMunicipal)
@@ -84,8 +85,8 @@ func (d *DadosFiscais) Conferir() error {
 	}
 	d.UF = strings.ToUpper(strings.TrimSpace(d.UF))
 	d.RegimeTributario = CodigoDoRegime(d.RegimeTributario)
-	if len(d.CNPJ) != 14 {
-		return domainerr.NewValidation("CNPJ da empresa com 14 dígitos")
+	if !validation.ValidateCNPJ(d.CNPJ) {
+		return domainerr.NewValidation("o CNPJ da empresa não é válido (14 posições; desde 07/2026 pode ter letras)")
 	}
 	if d.RazaoSocial == "" {
 		return domainerr.NewValidation("informe a razão social da empresa")

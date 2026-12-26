@@ -654,6 +654,8 @@ func (r *Repository) ScheduleOperationalAlerts(ctx context.Context) error {
 	statements = append(statements, slaAssistenciaStatements...)
 	statements = append(statements, cadastroItemStatements...)
 	statements = append(statements, contratoVendaStatements...)
+	statements = append(statements, documentoFornecedorStatements...)
+	statements = append(statements, recebimentoStatements...)
 	statements = append(statements, centroDeCustoStatements...)
 	statements = append(statements, epiStatements...)
 	statements = append(statements, exigenciaSetorStatements...)
@@ -1506,4 +1508,38 @@ var centroDeCustoStatements = []string{
 	`UPDATE notification_alerts al SET state='RESOLVIDO', resolved_at=NOW(), resolution_reason='Requisição decidida pelo aprovador do centro'
 	  WHERE al.state = 'ABERTO' AND al.event_key = 'COMPRAS_REQUISICAO_AGUARDANDO_CENTRO'
 	    AND NOT EXISTS (SELECT 1 FROM requisicao_aprovacoes_centro a WHERE a.enterprise_id = al.enterprise_id AND a.id::text = al.aggregate_internal_id AND a.status = 'PENDENTE')`,
+}
+
+// documentoFornecedorStatements: documento do fornecedor (certidão, ISO,
+// licença) a vencer na antecedência da empresa (supplier_parameters, padrão
+// 30 dias) e depois vencido — um aviso por documento, validade e situação
+// (renovar a validade no mesmo registro recomeça o ciclo). Resolve
+// quando o documento é renovado, inativado ou o fornecedor sai de ativo.
+const situacaoDocFornecedor = `CASE WHEN d.valid_until < CURRENT_DATE THEN 'VENCIDO'
+	WHEN d.valid_until <= CURRENT_DATE + COALESCE(p.document_alert_days, 30) THEN 'A_VENCER' END`
+
+const docFornecedorDe = `
+	  FROM supplier_documents d
+	  JOIN suppliers sp ON sp.id = d.supplier_id AND sp.enterprise_id = d.enterprise_id AND sp.is_active
+	  JOIN enterprise e ON e.id = d.enterprise_id
+	  LEFT JOIN supplier_parameters p ON p.enterprise_code = e.code
+	 WHERE d.is_active AND d.valid_until IS NOT NULL`
+
+var documentoFornecedorStatements = []string{
+	`INSERT INTO notification_outbox(enterprise_id,event_key,event_version,aggregate_type,aggregate_internal_id,aggregate_public_id,payload,deduplication_key)
+	 SELECT x.enterprise_id,'COMPRAS_DOCUMENTO_FORNECEDOR_VENCIMENTO',1,'FORNECEDOR',x.doc_id::text,x.code::text,
+	        jsonb_build_object('descricao',CASE x.situacao WHEN 'VENCIDO' THEN 'Documento do fornecedor vencido: peça o novo ou bloqueie o fornecedor.'
+	                                                       ELSE 'Documento do fornecedor perto do vencimento: peça a renovação.' END,
+	                           'fornecedor',jsonb_build_object('codigo',x.code,'nome',x.name),
+	                           'documento',jsonb_build_object('tipo',x.doc_type,'validade',x.valid_until,'situacao',x.situacao)),
+	        'fornecedor:'||x.code::text||':'||x.doc_id::text||':'||x.valid_until::text||':'||x.situacao
+	   FROM (SELECT d.enterprise_id, d.id AS doc_id, d.doc_type, d.valid_until, sp.code, sp.name, ` + situacaoDocFornecedor + ` AS situacao` + docFornecedorDe + `) x
+	   JOIN enterprise_notification_subscriptions s ON s.enterprise_id=x.enterprise_id AND s.event_key='COMPRAS_DOCUMENTO_FORNECEDOR_VENCIMENTO' AND s.enabled
+	  WHERE x.situacao IS NOT NULL
+	 ON CONFLICT(enterprise_id,event_key,deduplication_key) DO NOTHING`,
+	`UPDATE notification_alerts a SET state='RESOLVIDO',resolved_at=NOW(),resolution_reason='Documento renovado, vencido, inativado ou fornecedor inativo'
+	  WHERE a.state='ABERTO' AND a.event_key='COMPRAS_DOCUMENTO_FORNECEDOR_VENCIMENTO'
+	    AND NOT EXISTS (SELECT 1 ` + docFornecedorDe + `
+	                       AND d.enterprise_id=a.enterprise_id AND d.id::text=a.aggregate_internal_id
+	                       AND a.deduplication_key LIKE '%:' || d.valid_until::text || ':' || (` + situacaoDocFornecedor + `))`,
 }

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"github.com/FelipePn10/panossoerp/internal/domain/financial/entity"
@@ -36,7 +38,34 @@ func (uc *ApproveContaPagarUseCase) Execute(ctx context.Context, id int64) error
 	if cp.Status != entity.ContaPagarStatusPendente && cp.Status != entity.ContaPagarStatusVencido {
 		return errorsuc.NewValidationError(fmt.Sprintf("só título pendente ou vencido pode ser aprovado; este está %s", cp.Status))
 	}
+	if err := uc.conferirAprovadorDiferente(ctx, id, cp.CriadoPor, userID); err != nil {
+		return err
+	}
 	return uc.Repo.ApproveContaPagar(ctx, id, userID)
+}
+
+// regraDoLancador é a regra opcional da empresa: quem digitou o título no
+// contas a pagar não o aprova (segregação de funções). Título gerado pela nota,
+// pelo pedido ou pelo frete já passou por outra aprovação e fica de fora.
+type regraDoLancador interface {
+	AprovadorDiferenteDoLancador(ctx context.Context) (bool, error)
+	TituloLancadoAMao(ctx context.Context, id int64) (bool, error)
+}
+
+func (uc *ApproveContaPagarUseCase) conferirAprovadorDiferente(ctx context.Context, id int64, lancador, aprovador uuid.UUID) error {
+	regra, ok := uc.Repo.(regraDoLancador)
+	if !ok || lancador == uuid.Nil || lancador != aprovador {
+		return nil
+	}
+	exige, err := regra.AprovadorDiferenteDoLancador(ctx)
+	if err != nil || !exige {
+		return err
+	}
+	manual, err := regra.TituloLancadoAMao(ctx, id)
+	if err != nil || !manual {
+		return err
+	}
+	return errorsuc.NewForbiddenError("quem lançou o título não o aprova nesta empresa: peça a aprovação a outra pessoa do financeiro")
 }
 
 // Reject recusa o título pendente com o motivo (QA-065: antes a tela chamava a

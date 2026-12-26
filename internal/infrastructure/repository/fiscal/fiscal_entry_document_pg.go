@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	itemrepository "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/item"
 	"strings"
+
+	itemrepository "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/item"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
@@ -186,10 +188,16 @@ func (r *FiscalRepositoryPG) CreateEntryDocument(ctx context.Context, e *entity.
 				SupplierCode: *e.SupplierCode, ItemCode: *it.ItemCode, SupplierItemCode: *it.SupplierItemCode,
 				SupplierDescription: descricao, CreatedBy: e.CreatedBy,
 			})
-			if errVinculo != nil {
+			var invalido *errorsuc.ValidationError
+			switch {
+			case errVinculo != nil && it.VinculoAprendido && errors.As(errVinculo, &invalido):
+				// Aprendido pelo sistema: a nota entra sem memorizar o código.
+				it.LembrarVinculo = false
+			case errVinculo != nil:
 				return nil, errVinculo
+			default:
+				it.ItemSupplierID = &link
 			}
-			it.ItemSupplierID = &link
 		}
 		err = tx.QueryRow(ctx,
 			`INSERT INTO fiscal_entry_items
@@ -555,8 +563,8 @@ func (r *FiscalRepositoryPG) SupplierByCode(ctx context.Context, code int64) (*r
 	}
 	var s repository.SupplierRef
 	err = r.db.QueryRow(ctx,
-		`SELECT s.code, s.name, s.is_active, s.blocked
-		   FROM suppliers s WHERE s.enterprise_id = $1 AND s.code = $2`, empresa, code).Scan(&s.Code, &s.Name, &s.IsActive, &s.Blocked)
+		`SELECT s.code, s.name, s.is_active, s.blocked AND s.block_scope IN ('TUDO', 'RECEBIMENTO'), COALESCE(s.tax_regime, '')
+		   FROM suppliers s WHERE s.enterprise_id = $1 AND s.code = $2`, empresa, code).Scan(&s.Code, &s.Name, &s.IsActive, &s.Blocked, &s.TaxRegime)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -571,13 +579,13 @@ func (r *FiscalRepositoryPG) LinkSupplierToPendingEntries(ctx context.Context, c
 	if err != nil {
 		return 0, err
 	}
-	digitos := soDigitosRepo(cnpj)
+	digitos := validation.LimparDocumento(cnpj)
 	if digitos == "" {
 		return 0, nil
 	}
 	tag, err := r.db.Exec(ctx,
 		`UPDATE fiscal_entries SET supplier_code = $3, updated_at = NOW()
-		  WHERE enterprise_id = $1 AND regexp_replace(cnpj_emitente, '\D', '', 'g') = $2
+		  WHERE enterprise_id = $1 AND regexp_replace(upper(cnpj_emitente), '[^0-9A-Z]', '', 'g') = $2
 		    AND supplier_code IS NULL AND status IN ('PENDING','CONFERRED') AND is_active`, empresa, digitos, code)
 	if err != nil {
 		return 0, fmt.Errorf("ligando o fornecedor às notas pendentes: %w", err)
@@ -590,19 +598,24 @@ func (r *FiscalRepositoryPG) FindSupplierByDocument(ctx context.Context, documen
 	if err != nil {
 		return nil, err
 	}
-	digitos := soDigitosRepo(document)
+	digitos := validation.LimparDocumento(document)
 	if digitos == "" {
 		return nil, nil
 	}
 	// O documento pode ter sido cadastrado com máscara: compara só os dígitos.
 	var s repository.SupplierRef
 	err = r.db.QueryRow(ctx,
-		`SELECT s.code, s.name, s.is_active, s.blocked,
-		        (SELECT se.financial_account FROM supplier_enterprises se
-		          WHERE se.supplier_id = s.id AND se.is_active
-		            AND se.enterprise_code = (SELECT code FROM enterprise WHERE id = $1) LIMIT 1)
+		`SELECT s.code, s.name, s.is_active, s.blocked AND s.block_scope IN ('TUDO', 'RECEBIMENTO'),
+		        -- Conta do vínculo com a empresa; sem ela, a padrão dos parâmetros
+		        -- de fornecedor da empresa (VSUP0500 › Configurações).
+		        COALESCE(
+		          (SELECT NULLIF(btrim(se.financial_account), '') FROM supplier_enterprises se
+		            WHERE se.supplier_id = s.id AND se.is_active
+		              AND se.enterprise_code = (SELECT code FROM enterprise WHERE id = $1) LIMIT 1),
+		          (SELECT NULLIF(btrim(sp.default_financial_account), '') FROM supplier_parameters sp
+		            WHERE sp.enterprise_code = (SELECT code FROM enterprise WHERE id = $1)))
 		   FROM suppliers s
-		  WHERE s.enterprise_id = $1 AND regexp_replace(s.document_number, '\D', '', 'g') = $2
+		  WHERE s.enterprise_id = $1 AND s.document_digits = $2
 		  ORDER BY s.is_active DESC, s.blocked, s.code
 		  LIMIT 1`, empresa, digitos).Scan(&s.Code, &s.Name, &s.IsActive, &s.Blocked, &s.FinancialAccount)
 	if errors.Is(err, pgx.ErrNoRows) {

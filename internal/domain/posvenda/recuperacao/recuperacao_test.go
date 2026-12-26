@@ -33,13 +33,17 @@ func TestMudancas(t *testing.T) {
 }
 
 func TestAbertura(t *testing.T) {
-	if (Reclamacao{SupplierCode: 1, Motivo: "x", ValorReclamado: decimal.NewFromInt(1)}).ConferirAbertura() != nil {
+	os := int64(7)
+	if (Reclamacao{SupplierCode: 1, OSID: &os, Motivo: "x", ValorReclamado: decimal.NewFromInt(1)}).ConferirAbertura() != nil {
 		t.Fatal("válida")
 	}
-	if (Reclamacao{SupplierCode: 1, Motivo: " ", ValorReclamado: decimal.NewFromInt(1)}).ConferirAbertura() == nil {
+	if (Reclamacao{SupplierCode: 1, Motivo: "x", ValorReclamado: decimal.NewFromInt(1)}).ConferirAbertura() == nil {
+		t.Fatal("garantia sem OS")
+	}
+	if (Reclamacao{SupplierCode: 1, OSID: &os, Motivo: " ", ValorReclamado: decimal.NewFromInt(1)}).ConferirAbertura() == nil {
 		t.Fatal("sem motivo")
 	}
-	if (Reclamacao{SupplierCode: 1, Motivo: "x"}).ConferirAbertura() == nil {
+	if (Reclamacao{SupplierCode: 1, OSID: &os, Motivo: "x"}).ConferirAbertura() == nil {
 		t.Fatal("sem valor")
 	}
 }

@@ -183,13 +183,13 @@ func (uc *DFeUseCase) sincronizar(ctx context.Context) (*SincronizacaoDFe, error
 }
 
 func documentoRecebido(n focusnfe.NFeRecebida) (repository.ReceivedDocument, bool) {
-	chave := soDigitos(n.ChaveNFe)
+	chave := soDocumento(n.ChaveNFe)
 	if len(chave) != 44 {
 		return repository.ReceivedDocument{}, false
 	}
 	d := repository.ReceivedDocument{
 		ChaveAcesso:  chave,
-		CNPJEmitente: soDigitos(n.DocumentoEmitente),
+		CNPJEmitente: soDocumento(n.DocumentoEmitente),
 		NomeEmitente: strings.TrimSpace(n.NomeEmitente),
 		Situacao:     strings.ToLower(strings.TrimSpace(n.Situacao)),
 		XMLCompleto:  n.NFeCompleta,
@@ -275,7 +275,7 @@ func (uc *DFeUseCase) Manifestar(ctx context.Context, chave, tipo, justificativa
 	if !uc.Auth.CanCreateFiscalEntry(ctx) {
 		return errorsuc.ErrUnauthorized
 	}
-	chave = soDigitos(chave)
+	chave = soDocumento(chave)
 	tipo = normalizarTipoManifestacao(tipo)
 	if len(chave) != 44 {
 		return errorsuc.NewValidationError("a chave de acesso deve ter 44 dígitos")
@@ -303,7 +303,7 @@ func (uc *DFeUseCase) Importar(ctx context.Context, chave string) (*response.Fis
 	if uc.ByKey == nil {
 		return nil, fmt.Errorf("importação por chave não configurada")
 	}
-	chave = soDigitos(chave)
+	chave = soDocumento(chave)
 	docs, err := uc.Recebida.ListReceivedDocuments(ctx, repository.ReceivedDocumentsFilter{Busca: chave, Limite: 1})
 	if err != nil {
 		return nil, err

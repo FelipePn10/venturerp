@@ -2337,9 +2337,9 @@ func (uc *CustomerUseCase) applyCustomerDTO(ctx context.Context, c *entity.Custo
 // rejectDuplicateDocument: o mesmo CNPJ/CPF não vira dois clientes na empresa
 // (filiais têm CNPJ próprio; o grupo é ligado pela raiz).
 func (uc *CustomerUseCase) rejectDuplicateDocument(ctx context.Context, c *entity.Customer) error {
-	if uc.life != nil && onlyDigits(c.DocumentNumber) != "" {
+	if uc.life != nil && validation.LimparDocumento(c.DocumentNumber) != "" {
 		// Compara só os dígitos: "11.222.333/0001-81" e "11222333000181" são o mesmo.
-		code, name, found, err := uc.life.FindCustomerByDocumentDigits(ctx, onlyDigits(c.DocumentNumber))
+		code, name, found, err := uc.life.FindCustomerByDocumentDigits(ctx, validation.LimparDocumento(c.DocumentNumber))
 		if err != nil {
 			return err
 		}

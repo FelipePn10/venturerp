@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/FelipePn10/panossoerp/internal/domain/supplier/entity"
+	"github.com/google/uuid"
 )
 
 type SupplierRepository interface {
@@ -25,10 +26,11 @@ type SupplierRepository interface {
 	CreateSupplier(ctx context.Context, s *entity.Supplier) (*entity.Supplier, error)
 	UpdateSupplier(ctx context.Context, s *entity.Supplier) (*entity.Supplier, error)
 	GetSupplierByCode(ctx context.Context, code int64) (*entity.Supplier, error)
+	// GetSupplierByDocument: nil, nil quando não há cadastro com o documento.
 	GetSupplierByDocument(ctx context.Context, document string) (*entity.Supplier, error)
 	ListSuppliers(ctx context.Context, onlyActive bool) ([]*entity.Supplier, error)
 	ListEstablishments(ctx context.Context, corporateCode int64) ([]*entity.Supplier, error)
-	BlockSupplier(ctx context.Context, code int64, reason string) error
+	BlockSupplier(ctx context.Context, code int64, reason string, scope entity.BlockScope) error
 	UnblockSupplier(ctx context.Context, code int64) error
 	NextSupplierCode(ctx context.Context) (int64, error)
 	// PropagateStateRegistration updates the IE of every other supplier sharing
@@ -75,6 +77,44 @@ type SupplierRepository interface {
 	UpdateEnterprise(ctx context.Context, e *entity.SupplierEnterprise) (*entity.SupplierEnterprise, error)
 	ListEnterprises(ctx context.Context, supplierID int64) ([]*entity.SupplierEnterprise, error)
 	DeleteEnterprise(ctx context.Context, id int64) error
+
+	// ── Bank accounts / PIX ───────────────────────────────────────────────────────
+	// As escritas conferem que a conta é de fornecedor da empresa do contexto;
+	// id de conta de outra empresa dá "não encontrada". Marcar padrão desmarca
+	// as outras do fornecedor na mesma transação.
+	AddBankAccount(ctx context.Context, supplierCode int64, c *entity.SupplierBankAccount) (*entity.SupplierBankAccount, error)
+	UpdateBankAccount(ctx context.Context, supplierCode int64, c *entity.SupplierBankAccount) (*entity.SupplierBankAccount, error)
+	ListBankAccounts(ctx context.Context, supplierCode int64) ([]*entity.SupplierBankAccount, error)
+	DeactivateBankAccount(ctx context.Context, id int64) error
+	// ConfirmBankAccount confirma a conta incluída ou alterada; quem a incluiu
+	// ou alterou não confirma.
+	ConfirmBankAccount(ctx context.Context, id int64) (*entity.SupplierBankAccount, error)
+	// GetDefaultBankAccount devolve a conta padrão ativa (nil se não houver).
+	GetDefaultBankAccount(ctx context.Context, supplierCode int64) (*entity.SupplierBankAccount, error)
+
+	// ── Documents (certidões, certificações, licenças) ───────────────────────────
+	// Mesma conferência de empresa das contas bancárias; anexo de outra empresa
+	// é recusado pelo banco.
+	AddDocument(ctx context.Context, supplierCode int64, d *entity.SupplierDocument) (*entity.SupplierDocument, error)
+	UpdateDocument(ctx context.Context, supplierCode int64, d *entity.SupplierDocument) (*entity.SupplierDocument, error)
+	ListDocuments(ctx context.Context, supplierCode int64) ([]*entity.SupplierDocument, error)
+	DeactivateDocument(ctx context.Context, id int64) error
+	// DocumentFile devolve o anexo do documento ativo da empresa (nil = sem anexo).
+	DocumentFile(ctx context.Context, id int64) (*uuid.UUID, error)
+	// DocumentAlertDays devolve a antecedência do aviso da empresa (30 sem parâmetros).
+	DocumentAlertDays(ctx context.Context) (int, error)
+
+	// GravarConsultaReceita grava a situação na Receita, a data da consulta e o
+	// regime (o MEI acompanha o regime).
+	GravarConsultaReceita(ctx context.Context, code int64, status string, regime entity.TaxRegime) error
+
+	// ListSaneamento: o que a pendência do cadastro confere, de cada fornecedor
+	// ativo (code > 0: só aquele).
+	ListSaneamento(ctx context.Context, code int64) ([]entity.SaneamentoFornecedor, error)
+
+	// ── History ────────────────────────────────────────────────────────────────
+	// ListHistory: o histórico do cadastro, do mais recente ao mais antigo.
+	ListHistory(ctx context.Context, supplierCode int64, limit int) ([]*entity.SupplierHistoryEntry, error)
 
 	// ── Parameters ────────────────────────────────────────────────────────────────
 	GetParameters(ctx context.Context, enterpriseCode int64) (*entity.SupplierParameters, error)

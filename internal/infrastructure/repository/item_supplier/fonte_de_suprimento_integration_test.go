@@ -118,6 +118,24 @@ func TestFonteDeSuprimentoDuasEmpresas(t *testing.T) {
 		t.Fatalf("B viu %d fonte(s) da A: %v", len(fb), err)
 	}
 
+	// O cadastro do fornecedor manda: inativo ou bloqueado para compras
+	// (PEDIDO/TUDO) não é fonte — a sugestão iria a quem não pode receber o
+	// pedido. Bloqueio só de recebimento ou pagamento não tira a fonte.
+	cadastro := func(fornecedor int64, ativo, bloqueado bool, escopo string) {
+		testutil.Exec(t, pool, `UPDATE suppliers SET is_active=$2, blocked=$3, block_scope=$4 WHERE code=$1`, fornecedor, ativo, bloqueado, escopo)
+	}
+	cadastro(f2, false, false, "TUDO")
+	cadastro(f3, true, true, "PEDIDO")
+	if fs, _ := mrp.FontesDeCompra(a.Ctx, item); len(fs) != 1 || fs[0].SupplierCode != f1 {
+		t.Fatalf("fornecedor inativo/bloqueado para compras continuou fonte: %+v", fs)
+	}
+	cadastro(f3, true, true, "RECEBIMENTO")
+	if fs, _ := mrp.FontesDeCompra(a.Ctx, item); len(fs) != 2 {
+		t.Fatalf("bloqueio só de recebimento tirou a fonte: %+v", fs)
+	}
+	cadastro(f2, true, false, "TUDO")
+	cadastro(f3, true, false, "TUDO")
+
 	// ── Trava: pedido só com fonte e o fornecedor do pedido tem de ser fonte.
 	// A requisição é livre (pedido interno; nasce sozinha ao firmar a OF).
 	regra := func(err error) bool {

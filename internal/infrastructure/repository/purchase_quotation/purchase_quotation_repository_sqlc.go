@@ -366,3 +366,68 @@ func priceToEntity(row sqlc.PurchaseQuotationPrice) *entity.PurchaseQuotationPri
 		CreatedAt:       pgutil.FromPgTimestamptz(row.CreatedAt),
 	}
 }
+
+// TomarParaGerar encerra a cotação aberta (ou cotada) numa instrução só e
+// devolve a situação que ela tinha: de duas gerações ao mesmo tempo, só a
+// primeira leva a cotação; a outra vê "encerrada" e não grava pedido.
+func (r *PurchaseQuotationRepositorySQLC) TomarParaGerar(ctx context.Context, code int64) (string, bool, error) {
+	empresa, err := tenant.Code(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	var anterior string
+	err = r.pool.QueryRow(ctx, `WITH antes AS (
+		    SELECT id, status FROM purchase_quotations
+		     WHERE code = $1 AND enterprise_code = $2 FOR UPDATE)
+		UPDATE purchase_quotations q SET status = 'CLOSED', updated_at = now()
+		  FROM antes
+		 WHERE q.id = antes.id AND q.status IN ('OPEN','QUOTED')
+		RETURNING antes.status`, code, empresa).Scan(&anterior)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("travando a cotação %d para gerar os pedidos: %w", code, err)
+	}
+	return anterior, true, nil
+}
+
+// DevolverSituacao reabre a cotação tomada que não gerou pedido nenhum.
+func (r *PurchaseQuotationRepositorySQLC) DevolverSituacao(ctx context.Context, code int64, situacao string) error {
+	empresa, err := tenant.Code(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := r.pool.Exec(ctx, `UPDATE purchase_quotations SET status = $3, updated_at = now()
+		 WHERE code = $1 AND enterprise_code = $2 AND status = 'CLOSED'`, code, empresa, situacao); err != nil {
+		return fmt.Errorf("reabrindo a cotação %d: %w", code, err)
+	}
+	return nil
+}
+
+// PedidosGeradosPorFornecedor: os pedidos ativos que já saíram desta cotação,
+// por fornecedor. A geração refeita depois de uma falha pula quem já tem.
+func (r *PurchaseQuotationRepositorySQLC) PedidosGeradosPorFornecedor(ctx context.Context, code int64) (map[int64]int64, error) {
+	empresa, err := tenant.Code(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(ctx, `SELECT po.supplier_code, MIN(po.code)
+		  FROM purchase_orders po
+		  JOIN purchase_order_items i ON i.purchase_order_code = po.code AND i.quotation_code = $1 AND i.status <> 'CANCELLED'
+		 WHERE po.enterprise_code = $2 AND po.is_active AND po.status <> 'CANCELLED' AND po.supplier_code IS NOT NULL
+		 GROUP BY po.supplier_code`, code, empresa)
+	if err != nil {
+		return nil, fmt.Errorf("lendo os pedidos já gerados da cotação %d: %w", code, err)
+	}
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var f, p int64
+		if err := rows.Scan(&f, &p); err != nil {
+			return nil, err
+		}
+		out[f] = p
+	}
+	return out, rows.Err()
+}

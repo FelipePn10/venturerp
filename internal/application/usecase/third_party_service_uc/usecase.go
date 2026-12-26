@@ -4,23 +4,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	"strconv"
 	"strings"
 	"time"
 
+	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
+
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
+	"github.com/FelipePn10/panossoerp/internal/application/ports"
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/itemresolution"
 	itemrepo "github.com/FelipePn10/panossoerp/internal/domain/items/repository"
 	domain "github.com/FelipePn10/panossoerp/internal/domain/third_party_service"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
 
 type UseCase struct {
 	repo     domain.Repository
 	itemRepo itemrepo.ItemRepository
+	// SupplierDefaults recusa liberar OS para fornecedor inativo ou bloqueado
+	// para pedido (VSUP0500). Opcional: nil não confere.
+	SupplierDefaults ports.SupplierPurchasingDefaultsProvider
 }
 
 func New(repo domain.Repository, itemRepos ...itemrepo.ItemRepository) *UseCase {
@@ -214,6 +220,22 @@ func (u *UseCase) GetOrder(ctx context.Context, id int64) (response.ThirdPartyOr
 	return orderResponse(v), e
 }
 func (u *UseCase) UpdateOrderStatus(ctx context.Context, id int64, d request.ThirdPartyOrderStatusDTO, by uuid.UUID) (response.ThirdPartyOrderResponse, error) {
+	// Liberar (com ou sem pedido) é encomendar o serviço ao terceiro.
+	if st := strings.ToUpper(strings.TrimSpace(d.Status)); u.SupplierDefaults != nil && (st == "RELEASED_WITH_PO" || st == "RELEASED_WITHOUT_PO") {
+		os, err := u.repo.GetOrder(ctx, id)
+		if err != nil {
+			return response.ThirdPartyOrderResponse{}, err
+		}
+		if os != nil && os.SupplierCode != nil {
+			def, err := u.SupplierDefaults.GetPurchasingDefaults(ctx, *os.SupplierCode, 0)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return response.ThirdPartyOrderResponse{}, err
+			}
+			if motivo := def.ImpedimentoParaCompra(); motivo != "" {
+				return response.ThirdPartyOrderResponse{}, errorsuc.NewValidationError(motivo)
+			}
+		}
+	}
 	v, e := u.repo.UpdateOrderStatus(ctx, id, d.Status, d.PurchaseRequisitionCode, d.PurchaseOrderCode, by)
 	return orderResponse(v), e
 }

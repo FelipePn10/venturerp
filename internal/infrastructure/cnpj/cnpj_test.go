@@ -29,6 +29,10 @@ func TestCnpjaProviderParsesCompany(t *testing.T) {
 	if company.Address.City != "Mandaguari" || company.Address.UF != "PR" {
 		t.Fatalf("unexpected address: %+v", company.Address)
 	}
+	// Sem o bloco "simples" na resposta, o regime não foi informado.
+	if company.SimplesInformado {
+		t.Fatal("cnpja sem o bloco simples não pode dizer que informou o Simples")
+	}
 	// CNPJá does not expose Inscrição Estadual — it must stay empty here.
 	if len(company.StateRegistrations) != 0 || company.PrimaryStateRegistration() != "" {
 		t.Fatalf("cnpja must not report state registrations: %+v", company.StateRegistrations)

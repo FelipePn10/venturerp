@@ -17,6 +17,7 @@ type ReceivingNoticeResponse struct {
 	PurchaseOrderCode *int64                        `json:"purchase_order_code,omitempty"`
 	CarrierCode       *int64                        `json:"carrier_code,omitempty"`
 	ShippingCarrierID *int64                        `json:"shipping_carrier_id,omitempty"`
+	Origem            string                        `json:"origem"`
 	Status            string                        `json:"status"`
 	Dock              *string                       `json:"dock,omitempty"`
 	ScheduledAt       *time.Time                    `json:"scheduled_at,omitempty"`
@@ -27,6 +28,9 @@ type ReceivingNoticeResponse struct {
 	CreatedBy         *uuid.UUID                    `json:"created_by,omitempty"`
 	CreatedAt         time.Time                     `json:"created_at"`
 	Items             []ReceivingNoticeItemResponse `json:"items"`
+	// Avisos da criação (ex.: chegada fora da janela de recebimento do
+	// fornecedor). Não impedem o aviso.
+	Avisos []string `json:"avisos,omitempty"`
 }
 
 type ReceivingNoticeItemResponse struct {
@@ -58,6 +62,9 @@ type ReceivingDivergenceResponse struct {
 	Notes                 *string    `json:"notes,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
 	ResolvedAt            *time.Time `json:"resolved_at,omitempty"`
+	// Reclamação ao fornecedor que levou a divergência: número e situação.
+	ComplaintNumber *int64 `json:"complaint_number,omitempty"`
+	ComplaintStatus string `json:"complaint_status,omitempty"`
 }
 
 // ---- Supplier EDI (FEDS) ----

@@ -115,7 +115,7 @@ func LerCTe(conteudo []byte) (*CTeLido, error) {
 	chaveProt := ""
 	var proc xmlCTeProc
 	if err := xml.Unmarshal([]byte(bruto), &proc); err == nil {
-		inf, chaveProt = proc.CTe.Inf, strings.TrimSpace(proc.Prot.Inf.ChCTe)
+		inf, chaveProt = proc.CTe.Inf, soDocumento(proc.Prot.Inf.ChCTe)
 	} else {
 		var direto xmlCTe
 		if err := xml.Unmarshal([]byte(bruto), &direto); err != nil {
@@ -124,12 +124,12 @@ func LerCTe(conteudo []byte) (*CTeLido, error) {
 		inf = direto.Inf
 	}
 	numero := strings.TrimSpace(inf.Ide.NCT)
-	cnpj := soDigitos(inf.Emit.CNPJ)
+	cnpj := soDocumento(inf.Emit.CNPJ)
 	if numero == "" || cnpj == "" {
 		return nil, errorsuc.NewValidationError("o XML foi lido mas não traz o número do CT-e e o CNPJ da transportadora")
 	}
 	c := &CTeLido{
-		Chave:          firstNonEmpty(soDigitos(strings.TrimPrefix(strings.TrimSpace(inf.ID), "CTe")), chaveProt),
+		Chave:          firstNonEmpty(soDocumento(strings.TrimPrefix(strings.TrimSpace(inf.ID), "CTe")), chaveProt),
 		Serie:          firstNonEmpty(strings.TrimSpace(inf.Ide.Serie), "1"),
 		CFOP:           soDigitos(inf.Ide.CFOP),
 		DataEmissao:    lerDataNFe(inf.Ide.DhEmi),
@@ -167,7 +167,7 @@ func LerCTe(conteudo []byte) (*CTeLido, error) {
 		}
 	}
 	for _, n := range inf.Norm.InfDoc.InfNFe {
-		if ch := soDigitos(n.Chave); len(ch) == 44 {
+		if ch := soDocumento(n.Chave); len(ch) == 44 {
 			c.ChavesNFe = append(c.ChavesNFe, ch)
 		}
 	}

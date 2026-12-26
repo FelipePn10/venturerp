@@ -392,3 +392,202 @@ func parseSupplierCode(r *http.Request) (int64, error) {
 func onlyActiveParam(r *http.Request) bool {
 	return r.URL.Query().Get("only_active") != "false"
 }
+
+// ── Contas bancárias / PIX ───────────────────────────────────────────────────
+
+func (h *SupplierHandler) AddBankAccount(w http.ResponseWriter, r *http.Request) {
+	var dto request.SupplierBankAccountDTO
+	if !security.DecodeBody(w, r, &dto) {
+		return
+	}
+	dto.ID = 0
+	res, err := h.uc.AddBankAccount(r.Context(), dto)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusCreated, res)
+}
+
+func (h *SupplierHandler) UpdateBankAccount(w http.ResponseWriter, r *http.Request) {
+	var dto request.SupplierBankAccountDTO
+	if !security.DecodeBody(w, r, &dto) {
+		return
+	}
+	res, err := h.uc.UpdateBankAccount(r.Context(), dto)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+func (h *SupplierHandler) ListBankAccounts(w http.ResponseWriter, r *http.Request) {
+	code, err := parseSupplierCode(r)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "código de fornecedor inválido")
+		return
+	}
+	res, err := h.uc.ListBankAccounts(r.Context(), code)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+func (h *SupplierHandler) DeactivateBankAccount(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		jsonError(w, http.StatusBadRequest, "conta bancária inválida")
+		return
+	}
+	if err := h.uc.DeactivateBankAccount(r.Context(), id); err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *SupplierHandler) ConfirmBankAccount(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		jsonError(w, http.StatusBadRequest, "conta bancária inválida")
+		return
+	}
+	res, err := h.uc.ConfirmBankAccount(r.Context(), id)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+// ── Documentos (certidões, certificações, licenças) ─────────────────────────
+
+func (h *SupplierHandler) AddDocument(w http.ResponseWriter, r *http.Request) {
+	var dto request.SupplierDocumentDTO
+	if !security.DecodeBody(w, r, &dto) {
+		return
+	}
+	dto.ID = 0
+	res, err := h.uc.AddDocument(r.Context(), dto)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusCreated, res)
+}
+
+func (h *SupplierHandler) UpdateDocument(w http.ResponseWriter, r *http.Request) {
+	var dto request.SupplierDocumentDTO
+	if !security.DecodeBody(w, r, &dto) {
+		return
+	}
+	res, err := h.uc.UpdateDocument(r.Context(), dto)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+func (h *SupplierHandler) ListDocuments(w http.ResponseWriter, r *http.Request) {
+	code, err := parseSupplierCode(r)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "código de fornecedor inválido")
+		return
+	}
+	res, err := h.uc.ListDocuments(r.Context(), code)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+func (h *SupplierHandler) DeactivateDocument(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		jsonError(w, http.StatusBadRequest, "documento inválido")
+		return
+	}
+	if err := h.uc.DeactivateDocument(r.Context(), id); err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// DocumentFile serve o anexo do documento do fornecedor.
+func (h *SupplierHandler) DocumentFile(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		jsonError(w, http.StatusBadRequest, "documento inválido")
+		return
+	}
+	a, c, err := h.uc.OpenDocumentFile(r.Context(), id)
+	servir(w, r, a, c, err)
+}
+
+// History lista o histórico do cadastro (?limit=, padrão 200).
+func (h *SupplierHandler) History(w http.ResponseWriter, r *http.Request) {
+	code, err := parseSupplierCode(r)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "código de fornecedor inválido")
+		return
+	}
+	limite := 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if limite, err = strconv.Atoi(v); err != nil {
+			jsonError(w, http.StatusBadRequest, "limite inválido")
+			return
+		}
+	}
+	res, err := h.uc.History(r.Context(), code, limite)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+// AtualizarDaReceita consulta o CNPJ e grava situação, regime e (se faltar) o endereço.
+func (h *SupplierHandler) AtualizarDaReceita(w http.ResponseWriter, r *http.Request) {
+	code, err := parseSupplierCode(r)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "código de fornecedor inválido")
+		return
+	}
+	res, err := h.uc.AtualizarDaReceita(r.Context(), code)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+// Saneamento lista os fornecedores ativos com pendência no cadastro (?todos=true: todos).
+func (h *SupplierHandler) Saneamento(w http.ResponseWriter, r *http.Request) {
+	res, err := h.uc.Saneamento(r.Context(), r.URL.Query().Get("todos") == "true")
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
+// Pendencias devolve as pendências do cadastro de um fornecedor.
+func (h *SupplierHandler) Pendencias(w http.ResponseWriter, r *http.Request) {
+	code, err := parseSupplierCode(r)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "código de fornecedor inválido")
+		return
+	}
+	res, err := h.uc.Pendencias(r.Context(), code)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}

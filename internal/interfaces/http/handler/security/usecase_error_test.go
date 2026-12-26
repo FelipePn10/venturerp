@@ -91,3 +91,26 @@ func TestRespondUseCaseErrorTraduzValorForaDeListaFechada(t *testing.T) {
 		}
 	}
 }
+
+// Falta de permissão com o motivo (qual permissão falta): 403, como o resto
+// do controle de acesso, e a tela mostra o motivo, não um "não autorizado" seco.
+func TestFaltaDePermissaoComMotivoE403(t *testing.T) {
+	rec := httptest.NewRecorder()
+	RespondUseCaseError(rec, errorsuc.NewForbiddenError("autorizar o pedido acima da alçada exige a permissão de autorizar em Suprimentos"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, esperado 403", rec.Code)
+	}
+	var corpo struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &corpo); err != nil {
+		t.Fatal(err)
+	}
+	if corpo.Code != "ACESSO_NEGADO" || !strings.Contains(corpo.Error, "autorizar em Suprimentos") {
+		t.Fatalf("corpo = %+v", corpo)
+	}
+	if !errors.Is(errorsuc.NewForbiddenError("x"), errorsuc.ErrUnauthorized) {
+		t.Fatal("a falta de permissão com motivo deixou de ser ErrUnauthorized")
+	}
+}

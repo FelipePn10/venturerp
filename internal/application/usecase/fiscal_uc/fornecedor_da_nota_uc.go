@@ -138,7 +138,7 @@ type CadastroDaNota struct {
 // DadosFornecedorDaNota monta o cadastro do emitente: do XML quando há, do
 // cabeçalho da nota (lançamento manual) quando não.
 func DadosFornecedorDaNota(doc *entity.FiscalEntry, n *NFeLida) CadastroDaNota {
-	documento := soDigitos(doc.CnpjEmitente)
+	documento := soDocumento(doc.CnpjEmitente)
 	nome := strings.TrimSpace(doc.RazaoSocialEmitente)
 	ie := strings.TrimSpace(deref(doc.IEEmitente))
 	uf := strings.ToUpper(strings.TrimSpace(deref(doc.UFEmitente)))

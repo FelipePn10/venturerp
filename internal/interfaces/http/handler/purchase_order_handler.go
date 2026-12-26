@@ -26,6 +26,10 @@ type PurchaseOrderHandler struct {
 	receiveUC        *purchase_order_uc.ReceivePurchaseOrderUseCase
 	approveUC        *purchase_order_uc.ApprovePurchaseOrderUseCase
 	consultUC        *purchase_order_uc.ConsultPurchaseOrdersUseCase
+	// conferirUC é a conferência da doca (VAVR0200), sobre o mesmo recebimento.
+	conferirUC *purchase_order_uc.ConferirRecebimentoUseCase
+	// paraConferirUC lista os pedidos que a doca pode conferir.
+	paraConferirUC *purchase_order_uc.PedidosParaConferirUseCase
 }
 
 func NewPurchaseOrderHandler(
@@ -40,7 +44,7 @@ func NewPurchaseOrderHandler(
 	approveUC *purchase_order_uc.ApprovePurchaseOrderUseCase,
 	consultUC *purchase_order_uc.ConsultPurchaseOrdersUseCase,
 ) *PurchaseOrderHandler {
-	return &PurchaseOrderHandler{
+	h := &PurchaseOrderHandler{
 		createUC:         createUC,
 		updateUC:         updateUC,
 		getUC:            getUC,
@@ -51,7 +55,12 @@ func NewPurchaseOrderHandler(
 		receiveUC:        receiveUC,
 		approveUC:        approveUC,
 		consultUC:        consultUC,
+		conferirUC:       &purchase_order_uc.ConferirRecebimentoUseCase{Receber: receiveUC},
 	}
+	if repo, ok := receiveUC.Repo.(purchase_order_uc.PedidosParaConferirRepo); ok {
+		h.paraConferirUC = &purchase_order_uc.PedidosParaConferirUseCase{Repo: repo, Auth: receiveUC.Auth}
+	}
+	return h
 }
 
 func (h *PurchaseOrderHandler) Consult(w http.ResponseWriter, r *http.Request) {
@@ -283,6 +292,71 @@ func (h *PurchaseOrderHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ParaConferir lista os pedidos que a doca pode conferir (VAVR0200): com
+// material a chegar ou com o que a nota lançou sem conferência.
+func (h *PurchaseOrderHandler) ParaConferir(w http.ResponseWriter, r *http.Request) {
+	if h.paraConferirUC == nil {
+		security.RespondError(w, http.StatusNotImplemented, "lista indisponível")
+		return
+	}
+	var fornecedor *int64
+	if v := r.URL.Query().Get("supplier_code"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			security.RespondError(w, http.StatusBadRequest, "fornecedor inválido")
+			return
+		}
+		fornecedor = &n
+	}
+	result, err := h.paraConferirUC.Execute(r.Context(), fornecedor)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, result)
+}
+
+// LinhasParaConferir: por linha do pedido, o saldo a chegar e o que a nota
+// lançou sem conferência da doca (a VAVR0200 mostra as duas colunas).
+func (h *PurchaseOrderHandler) LinhasParaConferir(w http.ResponseWriter, r *http.Request) {
+	if h.paraConferirUC == nil {
+		security.RespondError(w, http.StatusNotImplemented, "lista indisponível")
+		return
+	}
+	code, err := strconv.ParseInt(chi.URLParam(r, "code"), 10, 64)
+	if err != nil || code <= 0 {
+		security.RespondError(w, http.StatusBadRequest, "pedido inválido")
+		return
+	}
+	result, err := h.paraConferirUC.Linhas(r.Context(), code)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, result)
+}
+
+// Conferir é a conferência da doca: o que está bom entra no estoque e as
+// divergências vão para o IQF, numa transação.
+func (h *PurchaseOrderHandler) Conferir(w http.ResponseWriter, r *http.Request) {
+	code, err := strconv.ParseInt(chi.URLParam(r, "code"), 10, 64)
+	if err != nil {
+		security.RespondError(w, http.StatusBadRequest, "código inválido")
+		return
+	}
+	var dto request.ConferenciaDoRecebimentoDTO
+	if !security.DecodeBody(w, r, &dto) {
+		return
+	}
+	dto.PurchaseOrderCode = code
+	result, err := h.conferirUC.Execute(r.Context(), dto)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, result)
 }
 
 func (h *PurchaseOrderHandler) Receive(w http.ResponseWriter, r *http.Request) {

@@ -13,6 +13,7 @@ import (
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
 	financialentity "github.com/FelipePn10/panossoerp/internal/domain/financial/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/nfse/entity"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // vencimentoDaNFSe: vazio vale emissão + 30 dias (o mesmo padrão da NF-e sem
@@ -49,7 +50,7 @@ func (uc *CreateNFSeUseCase) conferirCliente(ctx context.Context, dto *request.C
 		return errorsuc.NewValidationError(fmt.Sprintf("cliente %d não encontrado nesta empresa", *dto.CustomerCode))
 	}
 	if dto.TomadorCnpjCpf == nil || strings.TrimSpace(*dto.TomadorCnpjCpf) == "" {
-		doc := soDigitos(c.DocumentNumber)
+		doc := validation.LimparDocumento(c.DocumentNumber)
 		dto.TomadorCnpjCpf = &doc
 	}
 	if dto.TomadorRazaoSocial == nil || strings.TrimSpace(*dto.TomadorRazaoSocial) == "" {

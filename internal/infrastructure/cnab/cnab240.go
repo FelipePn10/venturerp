@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 	"github.com/shopspring/decimal"
 	"golang.org/x/text/unicode/norm"
 )
@@ -104,6 +105,17 @@ type Titulo struct {
 func GenerateRemessa240(cfg RemessaConfig, titulos []Titulo) (string, error) {
 	if len(titulos) == 0 {
 		return "", fmt.Errorf("nenhum título para gerar remessa")
+	}
+	// CNPJ alfanumérico (IN RFB 2.229/2024): o leiaute dos bancos ainda é
+	// numérico (FEBRABAN v11.0 só preliminar). padNum apagaria as letras e o
+	// boleto sairia para outro documento — recusa com o motivo.
+	if validation.CNPJAlfanumerico(cfg.CompanyCNPJ) {
+		return "", fmt.Errorf("o CNPJ da empresa tem letras (CNPJ alfanumérico) e o arquivo CNAB do banco ainda não aceita: emita os boletos pelo internet banking até o banco publicar o leiaute novo")
+	}
+	for _, t := range titulos {
+		if validation.CNPJAlfanumerico(t.SacadoDoc) {
+			return "", fmt.Errorf("o título %s é de cliente com CNPJ com letras (CNPJ alfanumérico), que o arquivo CNAB do banco ainda não aceita: tire-o da remessa e emita o boleto pelo internet banking", t.NumeroDoc)
+		}
 	}
 	var b strings.Builder
 	now := time.Now()

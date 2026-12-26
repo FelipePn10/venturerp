@@ -460,16 +460,18 @@ func (h *ProcurementHandler) CreateReceivingDivergence(w http.ResponseWriter, r 
 }
 
 func (h *ProcurementHandler) ListReceivingDivergences(w http.ResponseWriter, r *http.Request) {
-	if !queryValida(w, r, filtrosDaQuery{Inteiros: []string{"supplier_code"}}) {
+	if !queryValida(w, r, filtrosDaQuery{Inteiros: []string{"supplier_code", "notice_id"}}) {
 		return
 	}
-	var supplierCode *int64
-	if v := r.URL.Query().Get("supplier_code"); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			supplierCode = &n
+	inteiro := func(nome string) *int64 {
+		if v := r.URL.Query().Get(nome); v != "" {
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				return &n
+			}
 		}
+		return nil
 	}
-	result, err := h.uc.ListReceivingDivergences(r.Context(), supplierCode, r.URL.Query().Get("resolution"))
+	result, err := h.uc.ListReceivingDivergences(r.Context(), inteiro("supplier_code"), inteiro("notice_id"), r.URL.Query().Get("resolution"))
 	if err != nil {
 		respondErr(w, err)
 		return

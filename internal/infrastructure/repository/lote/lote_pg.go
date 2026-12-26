@@ -494,6 +494,31 @@ func (r *PG) decidir(ctx context.Context, loteID int64, d *dom.Decisao, ator uui
 			return nil, fmt.Errorf("abrindo a não conformidade do lote: %w", err)
 		}
 	}
+	// O reprovado de um lote que veio de pedido fica para reclamar do
+	// fornecedor (VATC0320), na unidade do pedido. O IQF já conta a inspeção:
+	// a divergência não pesa outra vez.
+	if reprovada := d.Reprovada(); reprovada.IsPositive() && l.SupplierCode != nil && l.PurchaseOrderCode != nil {
+		obs := fmt.Sprintf("lote de inspeção %d: %s reprovada(s) de %s inspecionada(s)", l.Numero, reprovada.String(), l.Quantidade.String())
+		if d.Motivo != nil && strings.TrimSpace(*d.Motivo) != "" {
+			obs += " — " + strings.TrimSpace(*d.Motivo)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO receiving_divergences (enterprise_code, purchase_order_code, purchase_order_item_code, supplier_code, item_code, mask,
+				divergence_type, expected_qty, actual_qty, resolution, affects_supplier_score, notes, created_by, quality_lot_id)
+			SELECT e.code, po.code, poi.code, $4, $5, $6, 'QUALITY',
+			       $7::numeric / f.fator, $8::numeric / f.fator, 'PENDING', FALSE, $9, $10, $11
+			  FROM enterprise e
+			  JOIN purchase_orders po ON po.code = $2 AND po.enterprise_code = e.code
+			  LEFT JOIN purchase_order_items poi ON poi.code = $3 AND poi.purchase_order_code = po.code
+			  CROSS JOIN LATERAL (SELECT CASE WHEN COALESCE(poi.internal_qty, 0) > 0 AND poi.requested_qty > 0
+			                                  THEN poi.internal_qty / poi.requested_qty ELSE 1 END AS fator) f
+			 WHERE e.id = $1
+			ON CONFLICT (quality_lot_id) WHERE quality_lot_id IS NOT NULL DO NOTHING`,
+			empresa, *l.PurchaseOrderCode, l.PurchaseOrderItemCode, *l.SupplierCode, l.ItemCode, l.Mask,
+			l.Quantidade, reprovada, obs, por, l.ID); err != nil {
+			return nil, fmt.Errorf("registrando a divergência de qualidade do lote: %w", err)
+		}
+	}
 	if _, err := tx.Exec(ctx, `UPDATE quality_inspection_lots SET status = 'DECIDIDO', updated_at = NOW() WHERE id = $1 AND enterprise_id = $2`, l.ID, empresa); err != nil {
 		return nil, err
 	}
@@ -547,8 +572,7 @@ func (r *PG) VincularRelatorio(ctx context.Context, loteID, relatorioID int64, a
 		SELECT l.id, $1, q.id, $4
 		  FROM quality_inspection_lots l
 		  JOIN item_supplier_quality_reports q ON q.id = $3 AND q.enterprise_id = $1
-		  JOIN item_preferred_suppliers s ON s.id = q.item_supplier_id AND s.enterprise_id = $1 AND s.item_code = l.item_code
-		   AND (l.supplier_code IS NULL OR s.supplier_code = l.supplier_code)
+		   AND q.item_code = l.item_code AND (l.supplier_code IS NULL OR q.supplier_code = l.supplier_code)
 		 WHERE l.id = $2 AND l.enterprise_id = $1
 		ON CONFLICT (lot_id, quality_report_id) DO NOTHING`, empresa, loteID, relatorioID, ator)
 	if err != nil {
@@ -567,6 +591,58 @@ func (r *PG) VincularRelatorio(ctx context.Context, loteID, relatorioID int64, a
 		}
 	}
 	return nil
+}
+
+func (r *PG) NovoLaudo(ctx context.Context, loteID int64, arquivo uuid.UUID, obs *string, ator uuid.UUID) (int64, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	var situacao string
+	if err := tx.QueryRow(ctx, `SELECT status FROM quality_inspection_lots WHERE id = $1 AND enterprise_id = $2 FOR UPDATE`, loteID, empresa).Scan(&situacao); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, errorsuc.NewNotFoundError(fmt.Sprintf("lote de inspeção %d", loteID))
+		}
+		return 0, err
+	}
+	if situacao != string(dom.Aberto) {
+		return 0, errorsuc.NewValidationError("o laudo só é juntado com o lote aberto")
+	}
+	var id int64
+	err = tx.QueryRow(ctx, `
+		INSERT INTO item_supplier_quality_reports (enterprise_id, item_supplier_id, registered_on, status, notes, created_by,
+			supplier_code, item_code, mask, origem, arquivo_id, purchase_order_code, purchase_order_item_code, lot)
+		SELECT l.enterprise_id,
+		       (SELECT s.id FROM item_preferred_suppliers s WHERE s.enterprise_id = l.enterprise_id AND s.item_code = l.item_code
+		           AND s.supplier_code = l.supplier_code AND COALESCE(s.mask, '') = COALESCE(l.mask, '') ORDER BY s.id LIMIT 1),
+		       CURRENT_DATE, 'PENDENTE', $4, $5, l.supplier_code, l.item_code, COALESCE(l.mask, ''), 'INSPECAO', $3,
+		       l.purchase_order_code, l.purchase_order_item_code, l.lote
+		  FROM quality_inspection_lots l
+		 WHERE l.id = $2 AND l.enterprise_id = $1
+		RETURNING id`, empresa, loteID, arquivo, obs, ator).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, errorsuc.NewNotFoundError(fmt.Sprintf("lote de inspeção %d", loteID))
+	}
+	if err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "23502" {
+			return 0, errorsuc.NewValidationError("o lote não tem fornecedor: o laudo do fornecedor só vale para material comprado")
+		}
+		if errors.As(err, &pg) && pg.Code == "23503" {
+			return 0, errorsuc.NewValidationError("o arquivo do laudo não foi encontrado nesta empresa — envie de novo")
+		}
+		return 0, fmt.Errorf("gravando o laudo do lote: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO quality_lot_supplier_reports (lot_id, enterprise_id, quality_report_id, linked_by) VALUES ($1,$2,$3,$4)`,
+		loteID, empresa, id, ator); err != nil {
+		return 0, fmt.Errorf("ligando o laudo ao lote: %w", err)
+	}
+	return id, tx.Commit(ctx)
 }
 
 func (r *PG) DesvincularRelatorio(ctx context.Context, loteID, relatorioID int64) error {

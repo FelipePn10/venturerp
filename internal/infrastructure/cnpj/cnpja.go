@@ -7,6 +7,7 @@ import (
 
 	"github.com/FelipePn10/panossoerp/internal/domain/cnpj/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/cnpj/service"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // cnpjaProvider adapts the CNPJá Open API (open.cnpja.com/office/{cnpj}). It
@@ -30,7 +31,7 @@ type cnpjaResponse struct {
 		Size struct {
 			Acronym string `json:"acronym"`
 		} `json:"size"`
-		Simples struct {
+		Simples *struct {
 			Optant bool `json:"optant"`
 		} `json:"simples"`
 		Simei struct {
@@ -67,7 +68,7 @@ type cnpjaResponse struct {
 }
 
 func (p *cnpjaProvider) Lookup(ctx context.Context, cnpj string) (*entity.Company, error) {
-	digits := onlyDigits(cnpj)
+	digits := validation.LimparDocumento(cnpj)
 	var r cnpjaResponse
 	if err := doGET(ctx, p.http, p.base+"/office/"+digits, &r); err != nil {
 		return nil, err
@@ -84,7 +85,8 @@ func (p *cnpjaProvider) Lookup(ctx context.Context, cnpj string) (*entity.Compan
 		LegalNature:        strings.TrimSpace(r.Company.Nature.Text),
 		Size:               strings.TrimSpace(r.Company.Size.Acronym),
 		OpeningDate:        r.Founded,
-		SimplesOptant:      r.Company.Simples.Optant,
+		SimplesOptant:      r.Company.Simples != nil && r.Company.Simples.Optant,
+		SimplesInformado:   r.Company.Simples != nil,
 		MEI:                r.Company.Simei.Optant,
 		ShareCapital:       capitalSocial(string(r.Company.Equity)),
 		Source:             "cnpja",

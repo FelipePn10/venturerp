@@ -2,7 +2,9 @@ package purchase_order_uc
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	porepo "github.com/FelipePn10/panossoerp/internal/domain/purchase_order/repository"
 	stockentity "github.com/FelipePn10/panossoerp/internal/domain/stock/entity"
 	stockrepo "github.com/FelipePn10/panossoerp/internal/domain/stock/repository"
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
 
@@ -56,10 +59,15 @@ type ReceivePurchaseOrderUseCase struct {
 	Unidade *UnidadeInterna
 	// Regras traz o que o cadastro do item define para o recebimento. Opcional.
 	Regras RegrasDeRecebimento
+	// SupplierDefaults confere o fornecedor do pedido no recebimento: inativo
+	// ou bloqueado para recebimento (VSUP0500) não entrega. Opcional.
+	SupplierDefaults ports.SupplierPurchasingDefaultsProvider
 }
 
 // RegraDoItem é o que o cadastro do item define para o recebimento.
 type RegraDoItem struct {
+	// Codigo é o código do item como o usuário o vê (o de negócio).
+	Codigo               string
 	Roteiro              string
 	ToleranciaExcessoPct *decimal.Decimal
 	ToleranciaFaltaPct   *decimal.Decimal
@@ -92,18 +100,24 @@ type certificadoRecebido struct {
 }
 
 // conferirDocumentosDoRecebimento cobra o que o cadastro do item exige na doca.
-func conferirDocumentosDoRecebimento(regra RegraDoItem, item request.ReceivePurchaseOrderItemDTO) error {
+func conferirDocumentosDoRecebimento(regra RegraDoItem, item request.ReceivePurchaseOrderItemDTO, rotulo string) error {
 	if regra.ExigeChecklist && !item.ChecklistConfirmed {
-		return errorsuc.NewValidationError(fmt.Sprintf("confirme o check list de recebimento do item %d", item.PurchaseOrderItemCode))
+		return errorsuc.NewValidationError(fmt.Sprintf("confirme o check list de recebimento da %s", rotulo))
 	}
 	if !regra.ExigeCertificado {
 		return nil
 	}
 	vazio := func(s *string) bool { return s == nil || strings.TrimSpace(*s) == "" }
 	if vazio(item.Lot) || vazio(item.HeatNumber) || vazio(item.Certificate) {
-		return errorsuc.NewValidationError(fmt.Sprintf("o item %d exige lote, corrida e certificado do material no recebimento", item.PurchaseOrderItemCode))
+		return errorsuc.NewValidationError(fmt.Sprintf("a %s exige lote, corrida e certificado do material no recebimento", rotulo))
 	}
 	return nil
+}
+
+// LinhaDaEntrada guarda a linha do pedido que cada entrada recebeu: com duas
+// linhas do mesmo item, o IQF e a VAVF0300 julgam a linha certa.
+type LinhaDaEntrada interface {
+	RegistrarLinhaDaEntrada(ctx context.Context, movimento, linha int64) error
 }
 
 // RegrasDeRecebimento lê o cadastro do item na empresa da sessão.
@@ -112,6 +126,14 @@ type RegrasDeRecebimento interface {
 }
 
 func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.ReceivePurchaseOrderDTO) (*response.PurchaseOrderReceiptResponse, error) {
+	return uc.executar(ctx, dto, nil)
+}
+
+// NaMesmaTransacao grava junto com o recebimento: se falhar, as entradas são
+// desfeitas. É o que a conferência da doca usa para as divergências e o aviso.
+type NaMesmaTransacao func(ctx context.Context, r RecebimentoRepos) error
+
+func (uc *ReceivePurchaseOrderUseCase) executar(ctx context.Context, dto request.ReceivePurchaseOrderDTO, junto NaMesmaTransacao) (*response.PurchaseOrderReceiptResponse, error) {
 	if !uc.Auth.CanUpdatePurchaseOrder(ctx) || !uc.Auth.CanCreateStockMovement(ctx) {
 		return nil, errorsuc.ErrUnauthorized
 	}
@@ -136,6 +158,15 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 	if err := order.AceitaRecebimento(); err != nil {
 		return nil, errorsuc.NewValidationError(err.Error())
 	}
+	if uc.SupplierDefaults != nil && order.SupplierCode != nil {
+		def, err := uc.SupplierDefaults.GetPurchasingDefaults(ctx, *order.SupplierCode, order.EnterpriseCode)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if motivo := def.ImpedimentoParaReceber(); motivo != "" {
+			return nil, errorsuc.NewValidationError(motivo)
+		}
+	}
 	lines, err := uc.Repo.ListItems(ctx, dto.PurchaseOrderCode)
 	if err != nil {
 		return nil, err
@@ -154,12 +185,14 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 	regras := map[int64]RegraDoItem{}
 	warnings := make([]string, 0)
 	entradas := make([]*stockentity.StockMovement, 0, len(dto.Items))
+	linhasDasEntradas := make([]int64, 0, len(dto.Items))
 	type loteAbrir struct {
 		linha    *poentity.PurchaseOrderItem
 		item     request.ReceivePurchaseOrderItemDTO
 		qtd      decimal.Decimal
 		almox    int64
 		qtdFloat float64
+		rotulo   string
 	}
 	var lotesAbrir []loteAbrir
 	refType := stockentity.ReferenceTypePurchaseOrder
@@ -177,7 +210,7 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 			return nil, errorsuc.NewValidationError(fmt.Sprintf("o item %d não pertence ao pedido de compra %d", item.PurchaseOrderItemCode, dto.PurchaseOrderCode))
 		}
 		if line.Status == poentity.PurchaseOrderItemStatusCANCELLED {
-			return nil, errorsuc.NewValidationError(fmt.Sprintf("o item %d do pedido de compra está cancelado", item.PurchaseOrderItemCode))
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("a linha %d do pedido de compra está cancelada", line.Sequence))
 		}
 		folga := decimal.New(1, -4)
 		// A mesma linha pode vir em vários lotes: a tolerância olha o total recebido.
@@ -193,6 +226,7 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 				return nil, errRegra
 			}
 		}
+		rotulo := rotuloDaLinha(line, regra)
 		toleranceHandled := false
 		// A tolerância do próprio item é a mais específica: vence a da empresa,
 		// a do fornecedor e a da linha.
@@ -200,7 +234,7 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 			toleranceHandled = true
 			limite := pedidoLiquido.Add(regra.ToleranciaExcessoPct.Div(decimal.NewFromInt(100)).Mul(pedidoLiquido))
 			if recebidoAntes.Add(item.Quantity).GreaterThan(limite.Add(folga)) {
-				return nil, errorsuc.NewValidationError(fmt.Sprintf("o item %d passou da tolerância de excesso do cadastro (%s%%)", item.PurchaseOrderItemCode, regra.ToleranciaExcessoPct.String()))
+				return nil, errorsuc.NewValidationError(fmt.Sprintf("a %s passou da tolerância de excesso do cadastro (%s%%)", rotulo, regra.ToleranciaExcessoPct.String()))
 			}
 		}
 		if !toleranceHandled && uc.Tolerances != nil && recebidoAntes.Add(item.Quantity).GreaterThan(pedidoLiquido.Add(folga)) {
@@ -212,17 +246,18 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 				toleranceHandled = true
 			}
 			if exceeded && action == "BLOCK" {
-				return nil, errorsuc.NewValidationError(fmt.Sprintf("o item %d passou da tolerância de recebimento: %s", item.PurchaseOrderItemCode, message))
+				return nil, errorsuc.NewValidationError(fmt.Sprintf("a %s passou da tolerância de recebimento: %s", rotulo, message))
 			}
 			if exceeded && action == "WARN" {
-				warnings = append(warnings, fmt.Sprintf("item %d: %s", item.PurchaseOrderItemCode, message))
+				warnings = append(warnings, fmt.Sprintf("%s: %s", rotulo, message))
 			}
 		}
 		if !toleranceHandled {
 			// A parte da tolerância já cancelada na linha sai do que ainda se aceita.
 			toleranceRemaining := decimal.Max(line.TolerancePct.Div(decimal.NewFromInt(100)).Mul(pedidoLiquido).Sub(line.CancelledToleranceQty), decimal.Zero)
 			if item.Quantity.GreaterThan(remaining.Add(toleranceRemaining).Add(folga)) {
-				return nil, errorsuc.NewValidationError(fmt.Sprintf("a quantidade recebida %s passa do saldo de %s do item %d do pedido de compra", item.Quantity.StringFixed(4), remaining.StringFixed(4), item.PurchaseOrderItemCode))
+				return nil, errorsuc.NewValidationError(fmt.Sprintf("a quantidade recebida %s passa do saldo de %s da %s do pedido de compra %d",
+					quantidadeBR(item.Quantity), quantidadeBR(remaining), rotulo, order.Code))
 			}
 		}
 
@@ -252,10 +287,10 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 		if err != nil {
 			return nil, err
 		}
-		if err := conferirVidaUtil(regra, expirationDate, time.Now(), item.PurchaseOrderItemCode); err != nil {
+		if err := conferirVidaUtil(regra, expirationDate, time.Now(), rotulo); err != nil {
 			return nil, err
 		}
-		if err := conferirDocumentosDoRecebimento(regra, item); err != nil {
+		if err := conferirDocumentosDoRecebimento(regra, item, rotulo); err != nil {
 			return nil, err
 		}
 		if regra.ExigeCertificado {
@@ -275,7 +310,7 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 			}
 		}
 		if regra.Roteiro == itementity.RecebimentoInspecao && !underInspection {
-			return nil, errorsuc.NewValidationError(fmt.Sprintf("o item %d exige inspeção no recebimento e não há rota de inspeção ativa: cadastre a rota antes de receber", item.PurchaseOrderItemCode))
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("a %s exige inspeção no recebimento e não há rota de inspeção ativa: cadastre a rota antes de receber", rotulo))
 		}
 
 		mov := &stockentity.StockMovement{
@@ -297,8 +332,9 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 			CreatedBy:         actor,
 		}
 		entradas = append(entradas, mov)
+		linhasDasEntradas = append(linhasDasEntradas, line.Code)
 		if underInspection {
-			lotesAbrir = append(lotesAbrir, loteAbrir{linha: line, item: item, qtd: stockQtyExata, almox: targetWarehouse, qtdFloat: stockQty})
+			lotesAbrir = append(lotesAbrir, loteAbrir{linha: line, item: item, qtd: stockQtyExata, almox: targetWarehouse, qtdFloat: stockQty, rotulo: rotulo})
 		}
 
 		receivedByLine[line.Code] = receivedByLine[line.Code].Add(item.Quantity)
@@ -329,13 +365,7 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 	// Tudo valido antes de gravar: a falha na terceira linha não deixa as duas
 	// primeiras no estoque com o pedido ainda em aberto — o que, ao repetir o
 	// recebimento, entrava em dobro.
-	emTransacao := uc.Transacao
-	if emTransacao == nil {
-		emTransacao = func(ctx context.Context, fn func(RecebimentoRepos) error) error {
-			return fn(RecebimentoRepos{Pedidos: uc.Repo, Estoque: uc.StockRepo})
-		}
-	}
-	err = emTransacao(ctx, func(r RecebimentoRepos) error {
+	err = uc.emTransacao()(ctx, func(r RecebimentoRepos) error {
 		// Saldo e tolerância foram conferidos antes da transação: com o pedido
 		// travado, outro recebimento gravado nesse meio-tempo é recusado, em vez
 		// de as duas entradas irem para o estoque (QA-022).
@@ -351,10 +381,16 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 				}
 			}
 		}
-		for _, mov := range entradas {
+		guardaLinha, _ := r.Pedidos.(LinhaDaEntrada)
+		for i, mov := range entradas {
 			created, err := r.Estoque.CreateMovement(ctx, mov)
 			if err != nil {
 				return err
+			}
+			if guardaLinha != nil {
+				if err := guardaLinha.RegistrarLinhaDaEntrada(ctx, created.ID, linhasDasEntradas[i]); err != nil {
+					return err
+				}
 			}
 			movements = append(movements, stockMovementReceiptResponse(created))
 		}
@@ -387,6 +423,9 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 		if matched != len(receivedByLine) {
 			return errorsuc.NewValidationError(fmt.Sprintf("foram gravadas %d linhas de recebimento, mas eram esperadas %d", matched, len(receivedByLine)))
 		}
+		if junto != nil {
+			return junto(ctx, r)
+		}
 		return nil
 	})
 	if err != nil {
@@ -400,7 +439,7 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 			ctx, l.linha.ItemCode, l.linha.Mask, l.qtd, l.almox,
 			order.SupplierCode, &dto.PurchaseOrderCode, &l.linha.Code, l.item.Lot, nil)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("item %d: o material entrou no almoxarifado de inspeção, mas o lote de inspeção não foi aberto — abra-o na tela de inspeção", l.linha.ItemCode))
+			warnings = append(warnings, fmt.Sprintf("%s: o material entrou no almoxarifado de inspeção, mas o lote de inspeção não foi aberto — abra-o na tela de inspeção", l.rotulo))
 			continue
 		}
 		inspectionOrders = append(inspectionOrders, response.ReceiptInspectionOrder{
@@ -432,14 +471,14 @@ func (uc *ReceivePurchaseOrderUseCase) Execute(ctx context.Context, dto request.
 // conferirVidaUtil recusa o lote que já chega com menos vida útil que o cadastro
 // exige. Sem data informada não há o que conferir: a validade do cadastro será
 // contada a partir da entrada.
-func conferirVidaUtil(regra RegraDoItem, validade *time.Time, hoje time.Time, linha int64) error {
+func conferirVidaUtil(regra RegraDoItem, validade *time.Time, hoje time.Time, rotulo string) error {
 	if regra.VidaMinimaDias == nil || validade == nil {
 		return nil
 	}
 	dia := time.Date(hoje.Year(), hoje.Month(), hoje.Day(), 0, 0, 0, 0, validade.Location())
 	restante := int(validade.Sub(dia).Hours() / 24)
 	if restante < *regra.VidaMinimaDias {
-		return errorsuc.NewValidationError(fmt.Sprintf("o lote do item %d chega com %d dia(s) de vida útil e o cadastro exige ao menos %d", linha, restante, *regra.VidaMinimaDias))
+		return errorsuc.NewValidationError(fmt.Sprintf("o lote da %s chega com %d dia(s) de vida útil e o cadastro exige ao menos %d", rotulo, restante, *regra.VidaMinimaDias))
 	}
 	return nil
 }
@@ -489,4 +528,29 @@ func stockMovementReceiptResponse(m *stockentity.StockMovement) response.StockMo
 		CreatedAt:      m.CreatedAt,
 		CreatedBy:      m.CreatedBy,
 	}
+}
+
+// emTransacao é a transação do recebimento; sem ela montada, cada gravação vale sozinha.
+func (uc *ReceivePurchaseOrderUseCase) emTransacao() EmTransacaoRecebimento {
+	if uc.Transacao != nil {
+		return uc.Transacao
+	}
+	return func(ctx context.Context, fn func(RecebimentoRepos) error) error {
+		return fn(RecebimentoRepos{Pedidos: uc.Repo, Estoque: uc.StockRepo})
+	}
+}
+
+// quantidadeBR escreve a quantidade como a tela: vírgula decimal, sem zeros à direita.
+func quantidadeBR(v decimal.Decimal) string {
+	return strings.Replace(v.Round(4).String(), ".", ",", 1)
+}
+
+// rotuloDaLinha cita a linha como a tela mostra: a sequência e o código do
+// item que o usuário conhece (sem ele no cadastro, o código interno).
+func rotuloDaLinha(line *poentity.PurchaseOrderItem, regra RegraDoItem) string {
+	codigo := strings.TrimSpace(regra.Codigo)
+	if codigo == "" {
+		codigo = strconv.FormatInt(line.ItemCode, 10)
+	}
+	return fmt.Sprintf("linha %d (item %s)", line.Sequence, codigo)
 }

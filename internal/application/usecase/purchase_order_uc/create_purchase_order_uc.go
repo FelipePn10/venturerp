@@ -24,6 +24,8 @@ type CreatePurchaseOrderUseCase struct {
 	Almoxarifados AlmoxarifadoPadrao
 	// Unidade completa quantidade e preço na unidade de estoque do item.
 	Unidade *UnidadeInterna
+	// Contratos dá o preço da linha de contrato sem preço. Opcional.
+	Contratos PrecoDeContrato
 }
 
 // AlmoxarifadoPadrao devolve o almoxarifado de suprimentos do cadastro do item
@@ -175,6 +177,13 @@ func (uc *CreatePurchaseOrderUseCase) Execute(
 			return nil, werr
 		}
 		dto.Items[i].WarehouseID = wh
+	}
+	for i := range dto.Items {
+		preco, perr := precoDoContrato(ctx, uc.Contratos, dto.Items[i].ContractCode, dto.Items[i].ItemCode, dto.Items[i].Mask, dto.Items[i].UnitPrice)
+		if perr != nil {
+			return nil, perr
+		}
+		dto.Items[i].UnitPrice = preco
 	}
 	items, err := canonicalPurchaseOrderItems(dto.Items)
 	if err != nil {

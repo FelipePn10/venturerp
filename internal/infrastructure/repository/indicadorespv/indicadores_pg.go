@@ -70,8 +70,10 @@ func (r *PG) Resumo(ctx context.Context, p dom.Periodo) (dom.Resumo, error) {
 	if err != nil {
 		return s, fmt.Errorf("chamados do período: %w", err)
 	}
+	// A reclamação da transportadora cobra o mesmo prejuízo da recusada pelo
+	// fornecedor: não soma no reclamado; o que ela paga entra no recuperado.
 	err = r.pool.QueryRow(ctx, `SELECT
-		  COALESCE(SUM(valor_reclamado) FILTER (WHERE created_at >= $2 AND created_at < $3), 0),
+		  COALESCE(SUM(valor_reclamado) FILTER (WHERE created_at >= $2 AND created_at < $3 AND origem <> 'TRANSPORTE'), 0),
 		  COALESCE(SUM(valor_recuperado) FILTER (WHERE situacao = 'RECUPERADA' AND recuperado_em >= $4::date AND recuperado_em < $5::date), 0)
 		  FROM recuperacoes_fornecedor WHERE enterprise_id = $1`, empresa, p.De, p.Ate, dia(p.De), dia(p.Ate)).Scan(&s.Reclamado, &s.Recuperado)
 	if err != nil {

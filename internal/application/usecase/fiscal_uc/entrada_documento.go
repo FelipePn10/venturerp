@@ -206,6 +206,23 @@ func conciliacaoAutomatica(ctx context.Context, docs repository.FiscalEntryDocum
 			porBarras[b] = append(porBarras[b], v)
 		}
 	}
+	// O pedido e a linha que o fornecedor citou (xPed/nItemPed): sem vínculo
+	// pelo código, a linha do pedido dele diz qual é o item.
+	var linhasCitadas []repository.PurchaseOrderLine
+	if supplierCode != nil {
+		refs := []string{}
+		for _, it := range itens {
+			if it.ItemCode == nil && it.PedidoCompraXML != nil && it.ItemPedidoXML != nil {
+				refs = append(refs, *it.PedidoCompraXML)
+			}
+		}
+		if len(refs) > 0 {
+			var err error
+			if linhasCitadas, err = docs.PurchaseOrderLines(ctx, *supplierCode, refs, nil); err != nil {
+				return err
+			}
+		}
+	}
 	agora := time.Now()
 	for _, it := range itens {
 		if it.ItemCode != nil {
@@ -241,6 +258,20 @@ func conciliacaoAutomatica(ctx context.Context, docs repository.FiscalEntryDocum
 			}
 		}
 		if achado == nil {
+			if l := linhaCitada(it, linhasCitadas); l != nil {
+				code := l.ItemCode
+				it.ItemCode = &code
+				s := "PEDIDO"
+				it.ResolutionStrategy = &s
+				it.ResolvedAt = &agora
+				aplicarConversao(it, nil, nil)
+				// O fornecedor confirmou o item ao citar a linha do pedido: o código
+				// dele (ainda sem vínculo, senão teria resolvido acima) é memorizado.
+				if it.SupplierItemCode != nil && strings.TrimSpace(*it.SupplierItemCode) != "" {
+					it.LembrarVinculo, it.VinculoAprendido = true, true
+				}
+				continue
+			}
 			s := "NAO_RESOLVIDO"
 			it.ResolutionStrategy = &s
 			continue
@@ -251,6 +282,22 @@ func conciliacaoAutomatica(ctx context.Context, docs repository.FiscalEntryDocum
 		it.ResolutionStrategy = &estrategia
 		it.ResolvedAt = &agora
 		aplicarConversao(it, achado.ConversionFactor, achado.XMLUOM)
+	}
+	return nil
+}
+
+// linhaCitada: a linha do pedido que o item da nota cita (número do pedido e
+// sequência), não cancelada.
+func linhaCitada(it *entity.FiscalEntryItem, linhas []repository.PurchaseOrderLine) *repository.PurchaseOrderLine {
+	if it.PedidoCompraXML == nil || it.ItemPedidoXML == nil {
+		return nil
+	}
+	seq := strings.TrimLeft(strings.TrimSpace(*it.ItemPedidoXML), "0")
+	for i := range linhas {
+		l := &linhas[i]
+		if l.Status != "CANCELLED" && seq != "" && fmt.Sprint(l.Sequence) == seq && refCasa(*it.PedidoCompraXML, *l) {
+			return l
+		}
 	}
 	return nil
 }

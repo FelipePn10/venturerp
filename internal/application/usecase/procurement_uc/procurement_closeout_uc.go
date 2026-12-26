@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/shopspring/decimal"
+	"strings"
 	"time"
+
+	"github.com/shopspring/decimal"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
@@ -62,7 +64,35 @@ func (uc *UseCase) CreateReceivingNotice(ctx context.Context, dto request.Create
 	if err != nil {
 		return nil, err
 	}
-	return toReceivingNoticeResponse(created), nil
+	out := toReceivingNoticeResponse(created)
+	aviso, err := uc.avisoDaJanela(ctx, created)
+	if err != nil {
+		return nil, err
+	}
+	if aviso != "" {
+		out.Avisos = append(out.Avisos, aviso)
+	}
+	return out, nil
+}
+
+// janelaDoFornecedor é a leitura da janela de recebimento do fornecedor
+// (VSUP0500 › Compras › Vencimentos) com a hora de parede no fuso da empresa.
+type janelaDoFornecedor interface {
+	JanelaDeRecebimento(ctx context.Context, fornecedor int64, em time.Time) (entity.JanelaDeRecebimento, string, bool, error)
+}
+
+// avisoDaJanela confere a chegada agendada contra a janela de recebimento do
+// fornecedor do aviso (o informado ou o herdado do pedido).
+func (uc *UseCase) avisoDaJanela(ctx context.Context, n *entity.ReceivingNotice) (string, error) {
+	jr, ok := uc.Repo.(janelaDoFornecedor)
+	if !ok || n.ScheduledAt == nil || n.SupplierCode == nil {
+		return "", nil
+	}
+	j, hora, achou, err := jr.JanelaDeRecebimento(ctx, *n.SupplierCode, *n.ScheduledAt)
+	if err != nil || !achou {
+		return "", err
+	}
+	return j.Aviso(hora), nil
 }
 
 func (uc *UseCase) GetReceivingNotice(ctx context.Context, id int64) (*response.ReceivingNoticeResponse, error) {
@@ -92,7 +122,19 @@ func (uc *UseCase) UpdateReceivingNoticeStatus(ctx context.Context, id int64, dt
 	if !validNoticeStatus(dto.Status) {
 		return nil, errorsuc.NewValidationError(fmt.Sprintf("situação %q inválida", dto.Status))
 	}
-	notice, err := uc.Repo.UpdateReceivingNoticeStatus(ctx, id, dto.Status, dto.Blocked)
+	atual, err := uc.Repo.GetReceivingNotice(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if dto.Status == "RELEASED" && atual.Status != "RELEASED" {
+		return nil, errorsuc.NewValidationError("o aviso é liberado pela conferência do recebimento (aba Conferir chegada), que confere o material e dá a entrada")
+	}
+	if !entity.TransicaoDoAvisoPermitida(atual.Status, dto.Status) {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("o aviso está %s e não pode passar para %s",
+			entity.SituacaoDoAviso(atual.Status), entity.SituacaoDoAviso(dto.Status)))
+	}
+	// Bloqueado é a situação BLOCKED: a marca acompanha a situação.
+	notice, err := uc.Repo.UpdateReceivingNoticeStatus(ctx, id, dto.Status, dto.Status == "BLOCKED")
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +176,8 @@ func (uc *UseCase) CreateReceivingDivergence(ctx context.Context, dto request.Cr
 	return toDivergenceResponse(created), nil
 }
 
-func (uc *UseCase) ListReceivingDivergences(ctx context.Context, supplierCode *int64, resolution string) ([]*response.ReceivingDivergenceResponse, error) {
-	rows, err := uc.Repo.ListReceivingDivergences(ctx, supplierCode, resolution)
+func (uc *UseCase) ListReceivingDivergences(ctx context.Context, supplierCode, noticeID *int64, resolution string) ([]*response.ReceivingDivergenceResponse, error) {
+	rows, err := uc.Repo.ListReceivingDivergences(ctx, supplierCode, noticeID, resolution)
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +450,7 @@ func (uc *UseCase) UpsertParameter(ctx context.Context, dto request.UpsertProcur
 	}
 	dto.EnterpriseCode = enterpriseCode
 	if !validParameterDomain(dto.Domain) {
-		return nil, errorsuc.NewValidationError("domínio deve ser PURCHASE_TABLE, PURCHASE_ORDER, QUOTATION, REQUISITION, RECEIVING_NOTICE, INSPECTION, SUPPLIER_EVALUATION, CONTRACT, SUPPLIER ou NF_ENTRY")
+		return nil, errorsuc.NewValidationError("domínio deve ser PURCHASE_TABLE, PURCHASE_ORDER, QUOTATION, REQUISITION, RECEIVING_NOTICE, INSPECTION, SUPPLIER_EVALUATION, CONTRACT, SUPPLIER, NF_ENTRY ou PAYABLE")
 	}
 	if dto.Key == "" {
 		return nil, errorsuc.NewValidationError("chave do parâmetro é obrigatória")
@@ -439,9 +481,13 @@ func (uc *UseCase) UpsertParameter(ctx context.Context, dto request.UpsertProcur
 	return toParameterResponse(saved), nil
 }
 
-func (uc *UseCase) ListParameters(ctx context.Context, enterpriseCode int64, domain string) ([]*response.ProcurementParameterResponse, error) {
-	if enterpriseCode == 0 {
-		enterpriseCode = 1
+// ListParameters lista os parâmetros da empresa de quem pergunta. O código
+// da empresa que a consulta traga é ignorado: antes ele vinha do cliente e,
+// sem ele, a lista era a da empresa 1.
+func (uc *UseCase) ListParameters(ctx context.Context, _ int64, domain string) ([]*response.ProcurementParameterResponse, error) {
+	enterpriseCode, err := uc.Auth.EnterpriseCode(ctx)
+	if err != nil {
+		return nil, err
 	}
 	params, err := uc.Repo.ListParameters(ctx, enterpriseCode, domain)
 	if err != nil {
@@ -483,6 +529,11 @@ func (uc *UseCase) CreateSupplierHomologation(ctx context.Context, dto request.C
 		if !validHomologationStatus(dto.Status) {
 			return nil, errorsuc.NewValidationError(fmt.Sprintf("situação %q inválida", dto.Status))
 		}
+		// Situação informada à mão é decisão do avaliador sobre o IQF (e o que
+		// libera a compra de fornecedor classe D): exige a justificativa.
+		if dto.Notes == nil || strings.TrimSpace(*dto.Notes) == "" {
+			return nil, errorsuc.NewValidationError("informe a justificativa (observação) da situação escolhida à mão")
+		}
 		h.Status = dto.Status
 	} else {
 		start, err := time.Parse("2006-01-02", dto.PeriodStart)
@@ -493,21 +544,36 @@ func (uc *UseCase) CreateSupplierHomologation(ctx context.Context, dto request.C
 		if err != nil {
 			return nil, fmt.Errorf("fim do período inválido: %w", err)
 		}
-		agg, err := uc.Repo.AggregateSupplierPerformance(ctx, dto.SupplierCode, start, end)
+		if end.Before(start) {
+			return nil, errorsuc.NewValidationError("o fim do período deve ser igual ou posterior ao início")
+		}
+		sc, resumo, err := uc.scorecardDoPeriodo(ctx, dto.SupplierCode, start, end, nil, nil)
 		if err != nil {
 			return nil, err
 		}
-		quality := ratioScore(agg.InspectedQty.Sub(agg.RejectedQty).InexactFloat64(), agg.InspectedQty.InexactFloat64())
-		delivery := ratioScore(float64(agg.TotalReceipts-agg.LateReceipts), float64(agg.TotalReceipts))
-		iqf := overallIQF(quality, delivery, 100, 100)
+		if resumo.IQF == nil {
+			return nil, errorsuc.NewValidationError("o fornecedor não tem recebimento aprovado no período para calcular o IQF; informe a situação")
+		}
+		if resumo.Classe == "" {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("%s: o IQF ainda não classifica o fornecedor; informe a situação", resumo.Situacao))
+		}
+		// Faixas: as informadas na tela ou as dos critérios da empresa.
+		criterios, err := uc.IQF.Repo.Criterios(ctx)
+		if err != nil {
+			return nil, err
+		}
 		homologatedMin := dto.HomologatedMin
 		if homologatedMin <= 0 {
-			homologatedMin = 80
+			homologatedMin = criterios.FaixaA.InexactFloat64() // classe A homologa
 		}
 		conditionalMin := dto.ConditionalMin
 		if conditionalMin <= 0 {
-			conditionalMin = 60
+			conditionalMin = criterios.FaixaC.InexactFloat64() // B e C: condicional; D reprova
 		}
+		if conditionalMin > homologatedMin {
+			return nil, errorsuc.NewValidationError("o mínimo para condicional não pode passar do mínimo para homologar")
+		}
+		iqf := sc.OverallScore
 		h.IQFScore = &iqf
 		h.Status = entity.HomologationStatusForIQF(iqf, homologatedMin, conditionalMin)
 	}
@@ -599,7 +665,7 @@ func validImportStatus(s string) bool {
 func validParameterDomain(s string) bool {
 	switch s {
 	case "PURCHASE_TABLE", "PURCHASE_ORDER", "QUOTATION", "REQUISITION", "RECEIVING_NOTICE",
-		"INSPECTION", "SUPPLIER_EVALUATION", "CONTRACT", "SUPPLIER", "NF_ENTRY":
+		"INSPECTION", "SUPPLIER_EVALUATION", "CONTRACT", "SUPPLIER", "NF_ENTRY", "PAYABLE":
 		return true
 	}
 	return false
@@ -646,6 +712,7 @@ func toReceivingNoticeResponse(n *entity.ReceivingNotice) *response.ReceivingNot
 		PurchaseOrderCode: n.PurchaseOrderCode,
 		CarrierCode:       n.CarrierCode,
 		ShippingCarrierID: n.ShippingCarrierID,
+		Origem:            n.Origem,
 		Status:            n.Status,
 		Dock:              n.Dock,
 		ScheduledAt:       n.ScheduledAt,
@@ -690,6 +757,8 @@ func toDivergenceResponse(d *entity.ReceivingDivergence) *response.ReceivingDive
 		Notes:                 d.Notes,
 		CreatedAt:             d.CreatedAt,
 		ResolvedAt:            d.ResolvedAt,
+		ComplaintNumber:       d.ComplaintNumber,
+		ComplaintStatus:       d.ComplaintStatus,
 	}
 }
 

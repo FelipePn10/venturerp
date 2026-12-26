@@ -13,6 +13,8 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/domain/supplier/repository"
 	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 	"github.com/FelipePn10/panossoerp/internal/shared/ptrutil"
+
+	cnpjservice "github.com/FelipePn10/panossoerp/internal/domain/cnpj/service"
 )
 
 // SupplierUseCase consolidates all supplier-related operations.
@@ -22,9 +24,20 @@ type SupplierUseCase struct {
 	// TransportadoraAtiva diz se o fornecedor tem perfil de transportadora
 	// ativo (VSUP0140). Opcional: sem ele, a conferência não é feita.
 	TransportadoraAtiva func(ctx context.Context, supplierCode int64) (bool, error)
+	// PendenciasParaInativar diz o que impede inativar o fornecedor (contrato
+	// ativo, pedido em aberto) e o que só vira aviso (título, reclamação).
+	// Opcional: sem ele, a conferência não é feita.
+	PendenciasParaInativar func(ctx context.Context, supplierCode int64) (bloqueios, avisos []string, err error)
 	// TabelasDeCompra traduz o id da tabela de preço do vínculo no código.
 	// Opcional: sem ele, as defaults não trazem tabela de preço.
 	TabelasDeCompra ports.TabelaDeCompraPorID
+	// ClasseIQF traz a classe do IQF e o efeito dela nas compras. Opcional:
+	// sem ela, as defaults não trazem IQF.
+	ClasseIQF ports.ClasseIQFProvider
+	// receita consulta o CNPJ na Receita (situação, regime, endereço). Opcional.
+	receita cnpjservice.Provider
+	// Arquivos abre o anexo dos documentos. Opcional: sem ele, o download responde que o armazenamento não está configurado.
+	Arquivos LeitorDeArquivos
 }
 
 func NewSupplierUseCase(repo repository.SupplierRepository, auth ...ports.AuthService) *SupplierUseCase {
@@ -125,7 +138,11 @@ func (uc *SupplierUseCase) CreateSupplier(ctx context.Context, dto request.Creat
 		dto.CreatedBy = actor
 	}
 	// Reject duplicate document (spec: existing register for the same CPF/CNPJ).
-	if existing, err := uc.repo.GetSupplierByDocument(ctx, dto.DocumentNumber); err == nil && existing != nil {
+	existing, err := uc.repo.GetSupplierByDocument(ctx, dto.DocumentNumber)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
 		return nil, errorsuc.NewValidationError(fmt.Sprintf("já existe um fornecedor (código %d) cadastrado para o documento %s", existing.Code, dto.DocumentNumber))
 	}
 
@@ -172,6 +189,9 @@ func (uc *SupplierUseCase) CreateSupplier(ctx context.Context, dto request.Creat
 	s.CarrierID = dto.CarrierID
 	s.RegionID = dto.RegionID
 	s.Homologated = dto.Homologated
+	if err := aplicarRegimeEForma(s, dto.TaxRegime, dto.DefaultPaymentMethod); err != nil {
+		return nil, err
+	}
 	if dto.FreightType != "" {
 		s.FreightType = entity.FreightType(dto.FreightType)
 	}
@@ -244,6 +264,7 @@ func (uc *SupplierUseCase) UpdateSupplier(ctx context.Context, dto request.Updat
 	}
 
 	s.CorporateCode = dto.CorporateCode
+	var avisosInativar []string
 	if dto.IsActive != nil {
 		// Fornecedor inativo com transportadora ativa faria a NF-e e a carga
 		// usarem um cadastro que ninguém mais mantém.
@@ -256,6 +277,16 @@ func (uc *SupplierUseCase) UpdateSupplier(ctx context.Context, dto request.Updat
 				return nil, errorsuc.NewConflictError("este fornecedor é uma transportadora ativa: inative-a primeiro na VSUP0140 (Cadastro de Transportadora)")
 			}
 		}
+		if s.IsActive && !*dto.IsActive && uc.PendenciasParaInativar != nil {
+			bloqueios, av, err := uc.PendenciasParaInativar(ctx, s.Code)
+			if err != nil {
+				return nil, err
+			}
+			if len(bloqueios) > 0 {
+				return nil, errorsuc.NewConflictError("o fornecedor ainda gera compra e não pode ser inativado: " + strings.Join(bloqueios, "; "))
+			}
+			avisosInativar = av
+		}
 		s.IsActive = *dto.IsActive
 	}
 	s.IsRepresentative = dto.IsRepresentative
@@ -264,7 +295,16 @@ func (uc *SupplierUseCase) UpdateSupplier(ctx context.Context, dto request.Updat
 	s.TradeName = dto.TradeName
 	s.PersonType = entity.PersonType(dto.PersonType)
 	s.DocumentType = entity.DocumentType(dto.DocumentType)
-	s.DocumentNumber = dto.DocumentNumber
+	s.DocumentNumber = entity.NormalizarDocumento(s.DocumentType, dto.DocumentNumber)
+	// Outro cadastro ativo da empresa com o mesmo CNPJ/CPF: a mensagem diz qual,
+	// em vez do erro cru do índice único.
+	outro, err := uc.repo.GetSupplierByDocument(ctx, s.DocumentNumber)
+	if err != nil {
+		return nil, err
+	}
+	if outro != nil && outro.Code != s.Code && outro.IsActive {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("já existe um fornecedor (código %d) cadastrado para o documento %s", outro.Code, s.DocumentNumber))
+	}
 	s.StateRegistration = dto.StateRegistration
 	s.MunicipalRegistration = dto.MunicipalRegistration
 	s.PaymentConditionID = dto.PaymentConditionID
@@ -274,6 +314,9 @@ func (uc *SupplierUseCase) UpdateSupplier(ctx context.Context, dto request.Updat
 	s.AgricultureMinistryRegistration = dto.AgricultureMinistryRegistration
 	s.IsMEI = dto.IsMEI
 	s.Homologated = dto.Homologated
+	if err := aplicarRegimeEForma(s, dto.TaxRegime, dto.DefaultPaymentMethod); err != nil {
+		return nil, err
+	}
 	if dto.FreightType != "" {
 		s.FreightType = entity.FreightType(dto.FreightType)
 	}
@@ -295,7 +338,9 @@ func (uc *SupplierUseCase) UpdateSupplier(ctx context.Context, dto request.Updat
 			return nil, fmt.Errorf("propagating state registration: %w", perr)
 		}
 	}
-	return toSupplierResponse(updated), nil
+	resp := toSupplierResponse(updated)
+	resp.Avisos = append(resp.Avisos, avisosInativar...)
+	return resp, nil
 }
 
 // DeleteSupplier hard-deletes a supplier. Blocked (friendly error) when purchase
@@ -369,7 +414,15 @@ func (uc *SupplierUseCase) BlockSupplier(ctx context.Context, dto request.BlockS
 	if current.Blocked {
 		return errorsuc.NewConflictError(fmt.Sprintf("o fornecedor %d já está bloqueado", dto.Code))
 	}
-	if err := uc.repo.BlockSupplier(ctx, dto.Code, reason); err != nil {
+	escopo := entity.BlockScope(strings.ToUpper(strings.TrimSpace(dto.Scope)))
+	if escopo == "" {
+		escopo = entity.BloqueiaTudo
+	}
+	if !escopo.IsValid() {
+		return errorsuc.NewValidationError(fmt.Sprintf(
+			"abrangência do bloqueio %q não existe — use PEDIDO, RECEBIMENTO, PAGAMENTO ou TUDO", dto.Scope))
+	}
+	if err := uc.repo.BlockSupplier(ctx, dto.Code, reason, escopo); err != nil {
 		return err
 	}
 	return uc.confirmBlockState(ctx, dto.Code, true)
@@ -660,6 +713,9 @@ func (uc *SupplierUseCase) UpsertParameters(ctx context.Context, dto request.Ups
 		return nil, err
 	}
 	dto.EnterpriseCode = enterpriseCode
+	if dto.DocumentAlertDays != nil && (*dto.DocumentAlertDays < 0 || *dto.DocumentAlertDays > 365) {
+		return nil, errorsuc.NewValidationError("a antecedência do aviso de documento vai de 0 a 365 dias")
+	}
 	saved, err := uc.repo.UpsertParameters(ctx, &entity.SupplierParameters{
 		EnterpriseCode:            dto.EnterpriseCode,
 		DefaultFinancialAccount:   dto.DefaultFinancialAccount,
@@ -672,6 +728,7 @@ func (uc *SupplierUseCase) UpsertParameters(ctx context.Context, dto request.Ups
 		UseStockUOM:               dto.UseStockUOM,
 		GenericSupplierCode:       dto.GenericSupplierCode,
 		DefaultDueBaseDate:        entity.BaseDate(orDefault(dto.DefaultDueBaseDate, string(entity.BaseDateEmissao))),
+		DocumentAlertDays:         diasDeAviso(dto.DocumentAlertDays),
 	})
 	if err != nil {
 		return nil, err
@@ -684,4 +741,43 @@ func orDefault(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// aplicarRegimeEForma confere e aplica o regime tributário e a forma de
+// pagamento padrão. Vazio mantém o que está gravado (como a condição de ICMS).
+// O MEI marcado e o regime MEI andam juntos.
+func aplicarRegimeEForma(s *entity.Supplier, regime, forma string) error {
+	r := entity.TaxRegime(strings.ToUpper(strings.TrimSpace(regime)))
+	if !r.IsValid() {
+		return errorsuc.NewValidationError(fmt.Sprintf(
+			"regime tributário %q não existe — use SIMPLES, MEI ou NORMAL", regime))
+	}
+	if r != "" {
+		s.TaxRegime = r
+	}
+	switch {
+	case s.TaxRegime == entity.RegimeMEI:
+		s.IsMEI = true
+	case s.IsMEI && s.TaxRegime == "":
+		s.TaxRegime = entity.RegimeMEI
+	case s.IsMEI:
+		return errorsuc.NewValidationError("fornecedor marcado como MEI tem regime MEI")
+	}
+	f := entity.PaymentMethod(strings.ToUpper(strings.TrimSpace(forma)))
+	if !f.IsValid() {
+		return errorsuc.NewValidationError(fmt.Sprintf(
+			"forma de pagamento %q não existe — use boleto, PIX, transferência, dinheiro, cartão ou débito automático", forma))
+	}
+	if f != "" {
+		s.DefaultPaymentMethod = f
+	}
+	return nil
+}
+
+// diasDeAviso: -1 diz ao repositório que mantenha o valor gravado.
+func diasDeAviso(d *int) int {
+	if d == nil {
+		return -1
+	}
+	return *d
 }

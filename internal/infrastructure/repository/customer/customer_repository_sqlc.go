@@ -1746,11 +1746,20 @@ func (r *CustomerRepositorySQLC) GetCustomerByDocument(ctx context.Context, docu
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.q.GetCustomerByDocument(ctx, sqlc.GetCustomerByDocumentParams{DocumentNumber: document, EnterpriseID: enterpriseID})
+	// Compara sem a máscara e guardando as letras do CNPJ alfanumérico (IN RFB
+	// 2.229/2024) — a query do sqlc apagava as letras e confundia "12ABC…" com
+	// "12XYZ…". (pgx direto: o sqlc generate não roda desde a migração 507.)
+	var code int64
+	err = r.pool.QueryRow(ctx, `
+		SELECT code FROM customers
+		 WHERE enterprise_id = $2
+		   AND regexp_replace(upper(document_number), '[^0-9A-Z]', '', 'g') = regexp_replace(upper($1::text), '[^0-9A-Z]', '', 'g')
+		   AND regexp_replace(upper($1::text), '[^0-9A-Z]', '', 'g') <> ''
+		 ORDER BY code LIMIT 1`, document, enterpriseID).Scan(&code)
 	if err != nil {
 		return nil, naoAchou(err, "cliente não encontrado para o documento informado")
 	}
-	return customerToEntity(row), nil
+	return r.GetCustomerByCode(ctx, code)
 }
 
 func (r *CustomerRepositorySQLC) ListCustomers(ctx context.Context, onlyActive bool) ([]*entity.Customer, error) {

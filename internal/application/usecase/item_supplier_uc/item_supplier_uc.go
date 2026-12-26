@@ -16,6 +16,8 @@ import (
 type ItemSupplierUseCase struct {
 	repo repository.ItemSupplierRepository
 	auth ports.AuthService
+	// arquivos lê o laudo guardado no módulo de arquivos (UsarArquivos).
+	arquivos LeitorDeArquivos
 }
 
 func NewItemSupplierUseCase(repo repository.ItemSupplierRepository, auth ports.AuthService) *ItemSupplierUseCase {

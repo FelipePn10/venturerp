@@ -5,9 +5,11 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	fiscalrepository "github.com/FelipePn10/panossoerp/internal/domain/fiscal/repository"
 	"strings"
 	"time"
+
+	fiscalrepository "github.com/FelipePn10/panossoerp/internal/domain/fiscal/repository"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
@@ -197,7 +199,7 @@ func (r *FiscalRepositoryPG) empresaEFD(ctx context.Context, empresa int64, e *s
 	if err != nil {
 		return fmt.Errorf("configuração fiscal da empresa: %w", err)
 	}
-	e.CNPJ, e.IE, e.CEP, e.Fone = soDigitosRepo(e.CNPJ), soDigitosRepo(e.IE), soDigitosRepo(e.CEP), soDigitosRepo(e.Fone)
+	e.CNPJ, e.IE, e.CEP, e.Fone = validation.LimparDocumento(e.CNPJ), soDigitosRepo(e.IE), soDigitosRepo(e.CEP), soDigitosRepo(e.Fone)
 	return nil
 }
 
@@ -408,8 +410,8 @@ func (r *FiscalRepositoryPG) parteDoFornecedor(ctx context.Context, empresa, for
 	}
 	var xmlNota string
 	err = r.db.QueryRow(ctx,
-		`SELECT COALESCE(xml_content,'') FROM fiscal_entries WHERE enterprise_id=$1 AND regexp_replace(cnpj_emitente,'\D','','g')=$2 ORDER BY data_entrada DESC, id DESC LIMIT 1`,
-		empresa, soDigitosRepo(doc)).Scan(&xmlNota)
+		`SELECT COALESCE(xml_content,'') FROM fiscal_entries WHERE enterprise_id=$1 AND regexp_replace(upper(cnpj_emitente),'[^0-9A-Z]','','g')=$2 ORDER BY data_entrada DESC, id DESC LIMIT 1`,
+		empresa, validation.LimparDocumento(doc)).Scan(&xmlNota)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return sped.Participante{}, fmt.Errorf("lendo a nota do fornecedor %d: %w", fornecedor, err)
 	}
@@ -433,7 +435,7 @@ func (r *FiscalRepositoryPG) itemDoInventario(ctx context.Context, empresa, code
 }
 
 func participanteEFD(cnpj, nome, ie string, end enderecoXML) sped.Participante {
-	doc := soDigitosRepo(cnpj)
+	doc := validation.LimparDocumento(cnpj)
 	p := sped.Participante{Cod: doc, Nome: strings.TrimSpace(nome), IE: soDigitosRepo(firstNonEmptyStr(ie, end.IE)), CodMun: soDigitosRepo(end.CMun),
 		End: strings.TrimSpace(end.Lgr), Num: strings.TrimSpace(end.Nro), Compl: strings.TrimSpace(end.Cpl), Bairro: strings.TrimSpace(end.Bairro)}
 	if len(doc) == 11 {
@@ -840,20 +842,21 @@ func (r *FiscalRepositoryPG) InventarioEFD(ctx context.Context, data time.Time) 
 	return out, conta, nil
 }
 
-// FornecedorAtivoPorCNPJ diz se o CNPJ é de fornecedor ativo e desbloqueado da
+// FornecedorAtivoPorCNPJ diz se o CNPJ é de fornecedor ativo e liberado para recebimento da
 // empresa (pré-lançamento das NF-e recebidas).
 func (r *FiscalRepositoryPG) FornecedorAtivoPorCNPJ(ctx context.Context, cnpj string) (bool, error) {
 	empresa, err := tenant.ID(ctx)
 	if err != nil {
 		return false, err
 	}
-	d := soDigitosRepo(cnpj)
+	d := validation.LimparDocumento(cnpj)
 	if d == "" {
 		return false, nil
 	}
 	var ok bool
-	err = r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM suppliers WHERE enterprise_id = $1 AND is_active AND NOT COALESCE(blocked, FALSE)
-		AND regexp_replace(COALESCE(document_number,''), '\D', '', 'g') = $2)`, empresa, d).Scan(&ok)
+	err = r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM suppliers WHERE enterprise_id = $1 AND is_active
+		AND NOT (COALESCE(blocked, FALSE) AND block_scope IN ('TUDO', 'RECEBIMENTO'))
+		AND document_digits = $2)`, empresa, d).Scan(&ok)
 	if err != nil {
 		return false, fmt.Errorf("conferindo o fornecedor da nota recebida: %w", err)
 	}

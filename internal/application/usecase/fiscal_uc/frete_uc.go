@@ -17,6 +17,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/frete"
 	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/repository"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // FreteUseCase é o frete sobre compras (conhecimento de frete): o CT-e da
@@ -65,7 +66,7 @@ func (uc *FreteUseCase) validar(f *repository.FreightDocument) error {
 	if f.Numero <= 0 {
 		return errorsuc.NewValidationError("informe o número do CT-e")
 	}
-	if len(soDigitos(f.CNPJTransportadora)) != 14 {
+	if !validation.ValidateCNPJ(f.CNPJTransportadora) {
 		return errorsuc.NewValidationError("informe o CNPJ da transportadora")
 	}
 	if !f.ValorFrete.IsPositive() {
@@ -79,7 +80,7 @@ func (uc *FreteUseCase) validar(f *repository.FreightDocument) error {
 	default:
 		return errorsuc.NewValidationError("tipo de rateio: VALOR, QUANTIDADE ou PESO")
 	}
-	if f.ChaveCTe != nil && *f.ChaveCTe != "" && len(soDigitos(*f.ChaveCTe)) != 44 {
+	if f.ChaveCTe != nil && *f.ChaveCTe != "" && len(soDocumento(*f.ChaveCTe)) != 44 {
 		return errorsuc.NewValidationError("a chave do CT-e tem 44 dígitos")
 	}
 	return nil
@@ -94,13 +95,13 @@ func (uc *FreteUseCase) doDTO(ctx context.Context, f *repository.FreightDocument
 	if f.DataVencimento, err = dataISO(dto.DataVencimento, "data de vencimento"); err != nil {
 		return err
 	}
-	f.CNPJTransportadora, f.NomeTransportadora, f.UFTransportadora, f.CFOP = soDigitos(dto.CNPJ), strings.TrimSpace(dto.Nome), dto.UF, dto.CFOP
+	f.CNPJTransportadora, f.NomeTransportadora, f.UFTransportadora, f.CFOP = soDocumento(dto.CNPJ), strings.TrimSpace(dto.Nome), dto.UF, dto.CFOP
 	f.ValorFrete, f.BaseICMS, f.AliqICMS, f.ValorICMS = dto.ValorFrete.Round(2), dto.BaseICMS.Round(2), dto.AliqICMS, dto.ValorICMS.Round(2)
 	f.CreditaICMS = dto.CreditaICMS == nil || *dto.CreditaICMS
 	f.TipoRateio = strings.ToUpper(firstNonEmpty(strings.TrimSpace(dto.TipoRateio), frete.RateioValor))
 	f.Observacao = dto.Observacao
 	if dto.ChaveCTe != nil {
-		ch := soDigitos(*dto.ChaveCTe)
+		ch := soDocumento(*dto.ChaveCTe)
 		f.ChaveCTe = &ch
 	}
 	f.SupplierCode = dto.SupplierCode
@@ -149,7 +150,7 @@ func (uc *FreteUseCase) ImportarXML(ctx context.Context, conteudo []byte, vencim
 		return nil, err
 	}
 	if cfg, err := uc.Fiscal.GetFiscalConfig(ctx); err == nil && cfg != nil && c.TomadorCNPJ != "" {
-		if empresa := soDigitos(cfg.CnpjEmpresa); empresa != "" && empresa != c.TomadorCNPJ {
+		if empresa := soDocumento(cfg.CnpjEmpresa); empresa != "" && empresa != c.TomadorCNPJ {
 			return nil, errorsuc.NewValidationError(fmt.Sprintf("o tomador do CT-e (quem paga o frete) é o CNPJ %s, não a empresa (%s): este frete não é da empresa", c.TomadorCNPJ, empresa))
 		}
 	}

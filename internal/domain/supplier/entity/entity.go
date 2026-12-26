@@ -258,6 +258,11 @@ type Supplier struct {
 	SefazUpdateUser                 *string
 	Blocked                         bool
 	BlockReason                     *string
+	BlockScope                      BlockScope
+	TaxRegime                       TaxRegime
+	RegistrationStatus              *string
+	RegistrationCheckedAt           *time.Time
+	DefaultPaymentMethod            PaymentMethod
 	CreatedAt                       time.Time
 	CreatedBy                       uuid.UUID
 	UpdatedAt                       time.Time
@@ -305,6 +310,7 @@ func NewSupplier(code int64, in SupplierInput, createdBy uuid.UUID) (*Supplier, 
 			in.DocumentType = DocumentCNPJ
 		}
 	}
+	in.DocumentNumber = NormalizarDocumento(in.DocumentType, in.DocumentNumber)
 	if in.DocumentNumber == "" {
 		return nil, domainerr.NewValidation("informe o CNPJ ou o CPF")
 	}
@@ -361,6 +367,7 @@ func NewSupplier(code int64, in SupplierInput, createdBy uuid.UUID) (*Supplier, 
 		IsMEI:                           in.IsMEI,
 		TrackingPlatform:                TrackingNenhum,
 		Blocked:                         false,
+		BlockScope:                      BloqueiaTudo,
 		CreatedAt:                       now,
 		CreatedBy:                       createdBy,
 		UpdatedAt:                       now,
@@ -486,6 +493,8 @@ type SupplierParameters struct {
 	UseStockUOM               bool
 	GenericSupplierCode       *int64
 	DefaultDueBaseDate        BaseDate
-	CreatedAt                 time.Time
-	UpdatedAt                 time.Time
+	// DocumentAlertDays: antecedência, em dias, do aviso de documento a vencer.
+	DocumentAlertDays int
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }

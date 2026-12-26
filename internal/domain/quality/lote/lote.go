@@ -397,6 +397,11 @@ type Perna struct {
 }
 
 // Pernas devolve as movimentações da decisão, a partir do almoxarifado do lote.
+// Reprovada: o que não serve e é cobrável do fornecedor (rejeitado e sucata).
+func (d Decisao) Reprovada() decimal.Decimal {
+	return d.Rejeitada.Add(d.Sucata)
+}
+
 func (d Decisao) Pernas() []Perna {
 	var out []Perna
 	add := func(q decimal.Decimal, dest *int64, parte string) {
