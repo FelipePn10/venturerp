@@ -157,11 +157,37 @@ func (r *PG) RegistrarCalibracao(ctx context.Context, id int64, c *dom.Calibraca
 	if err := c.Avaliar(i, hoje); err != nil {
 		return nil, err
 	}
+	if c.SupplierCode != nil {
+		// O laboratório tem de ser fornecedor desta empresa, ativo e liberado
+		// (bloqueio de pagamento ou recebimento não impede o registro).
+		var nome string
+		var ativo, bloqueado bool
+		var abrangencia string
+		err := tx.QueryRow(ctx, `SELECT name, COALESCE(is_active, TRUE), COALESCE(blocked, FALSE), COALESCE(block_scope, 'TUDO')
+			  FROM suppliers WHERE code=$1 AND enterprise_id=$2`, *c.SupplierCode, empresa).Scan(&nome, &ativo, &bloqueado, &abrangencia)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("laboratório: fornecedor %d não encontrado nesta empresa", *c.SupplierCode))
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !ativo {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("laboratório: o fornecedor %d (%s) está inativo", *c.SupplierCode, nome))
+		}
+		if bloqueado && (abrangencia == "TUDO" || abrangencia == "PEDIDO") {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("laboratório: o fornecedor %d (%s) está bloqueado para compras", *c.SupplierCode, nome))
+		}
+		c.SupplierName = &nome
+		if c.Laboratorio == nil {
+			lab := nome
+			c.Laboratorio = &lab
+		}
+	}
 	if err := tx.QueryRow(ctx, `INSERT INTO quality_calibrations (enterprise_id, instrument_id, data, executor, laboratorio, certificado, erro_encontrado,
-			incerteza, ema, resultado, ajustado, proxima, observacoes, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id, created_at`,
+			incerteza, ema, resultado, ajustado, proxima, observacoes, created_by, supplier_code)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id, created_at`,
 		empresa, id, c.Data, c.Executor, c.Laboratorio, c.Certificado, c.ErroEncontrado, c.Incerteza, c.EMA, c.Resultado, c.Ajustado,
-		c.Proxima, c.Observacoes, c.CreatedBy).Scan(&c.ID, &c.CreatedAt); err != nil {
+		c.Proxima, c.Observacoes, c.CreatedBy, c.SupplierCode).Scan(&c.ID, &c.CreatedAt); err != nil {
 		return nil, fmt.Errorf("gravando a calibração: %w", err)
 	}
 	c.InstrumentoID = id
@@ -181,9 +207,11 @@ func (r *PG) Calibracoes(ctx context.Context, id int64) ([]dom.Calibracao, error
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.pool.Query(ctx, `SELECT id, instrument_id, data, executor, laboratorio, certificado, erro_encontrado, incerteza, ema, resultado, ajustado,
-			proxima, observacoes, created_at, created_by
-		  FROM quality_calibrations WHERE enterprise_id=$1 AND instrument_id=$2 ORDER BY data DESC, id DESC`, empresa, id)
+	rows, err := r.pool.Query(ctx, `SELECT c.id, c.instrument_id, c.data, c.executor, c.laboratorio, c.certificado, c.erro_encontrado, c.incerteza, c.ema,
+			c.resultado, c.ajustado, c.proxima, c.observacoes, c.created_at, c.created_by, c.supplier_code, s.name
+		  FROM quality_calibrations c
+		  LEFT JOIN suppliers s ON s.code = c.supplier_code AND s.enterprise_id = c.enterprise_id
+		 WHERE c.enterprise_id=$1 AND c.instrument_id=$2 ORDER BY c.data DESC, c.id DESC`, empresa, id)
 	if err != nil {
 		return nil, fmt.Errorf("listando as calibrações: %w", err)
 	}
@@ -192,7 +220,7 @@ func (r *PG) Calibracoes(ctx context.Context, id int64) ([]dom.Calibracao, error
 	for rows.Next() {
 		var c dom.Calibracao
 		if err := rows.Scan(&c.ID, &c.InstrumentoID, &c.Data, &c.Executor, &c.Laboratorio, &c.Certificado, &c.ErroEncontrado, &c.Incerteza, &c.EMA,
-			&c.Resultado, &c.Ajustado, &c.Proxima, &c.Observacoes, &c.CreatedAt, &c.CreatedBy); err != nil {
+			&c.Resultado, &c.Ajustado, &c.Proxima, &c.Observacoes, &c.CreatedAt, &c.CreatedBy, &c.SupplierCode, &c.SupplierName); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

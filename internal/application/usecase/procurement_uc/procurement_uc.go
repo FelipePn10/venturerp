@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/FelipePn10/panossoerp/internal/domain/acesso"
+	"time"
+
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/lote_uc"
 	"github.com/shopspring/decimal"
-	"time"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
@@ -29,6 +31,17 @@ type UseCase struct {
 	// Lotes é o lote de inspeção da qualidade: as rotas antigas de inspeção de
 	// recebimento são adaptadores sobre ele (lote_compat.go).
 	Lotes *lote_uc.UseCase
+	// IQF: avaliação de cada recebimento e IQF do fornecedor (scorecard e
+	// homologação calculados).
+	IQF *IQFUseCase
+	// Areas: a permissão do usuário no módulo, para a decisão que depende do
+	// conteúdo (criar o contrato já ativo exige aprovar em Suprimentos).
+	Areas PermissaoDeArea
+}
+
+// PermissaoDeArea: o usuário da sessão pode a ação no módulo (perfis de acesso).
+type PermissaoDeArea interface {
+	PodeNoModulo(ctx context.Context, m acesso.Modulo, a acesso.Acao) (bool, error)
 }
 
 // Transferidor é a transferência transacional do estoque.
@@ -108,6 +121,15 @@ func (uc *UseCase) UpdateStatus(ctx context.Context, id int64, dto request.Updat
 	if !validStatus(status) {
 		return nil, errorsuc.NewValidationError(fmt.Sprintf("situação %q inválida", dto.Status))
 	}
+	// A inspeção de recebimento muda pela decisão de uso do lote (VINS0300, de
+	// quem aprova em Qualidade), nunca pela troca genérica de situação.
+	atual, err := uc.Repo.GetRecord(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if atual.RecordType == entity.RecordReceivingInspection {
+		return nil, errorsuc.NewValidationError("a situação da inspeção de recebimento vem da decisão de uso do lote (VINS0300), não muda à mão")
+	}
 	rec, err := uc.Repo.UpdateRecordStatus(ctx, id, status)
 	if err != nil {
 		return nil, err
@@ -135,16 +157,20 @@ func (uc *UseCase) CreateSupplierScorecard(ctx context.Context, dto request.Crea
 		SupplierCode:     dto.SupplierCode,
 		PeriodStart:      start,
 		PeriodEnd:        end,
-		QualityScore:     defaultScore(dto.QualityScore),
-		DeliveryScore:    defaultScore(dto.DeliveryScore),
-		CommercialScore:  defaultScore(dto.CommercialScore),
-		ServiceScore:     defaultScore(dto.ServiceScore),
 		TotalReceipts:    dto.TotalReceipts,
 		RejectedReceipts: dto.RejectedReceipts,
 		LateReceipts:     dto.LateReceipts,
 		Notes:            dto.Notes,
 		CreatedBy:        &actor,
 	}
+	// IQF manual: pesos antigos (qualidade 40, entrega 30, comercial 20,
+	// atendimento 10), nota em branco vale 100 como sempre valeu. Os critérios
+	// do IQF por recebimento (quantidade, documentação, preço) não são
+	// avaliados aqui e ficam vazios. O calculado (ComputeSupplierScorecard)
+	// usa os critérios da empresa e a avaliação de cada recebimento.
+	q, d, c, a := defaultScore(dto.QualityScore), defaultScore(dto.DeliveryScore), defaultScore(dto.CommercialScore), defaultScore(dto.ServiceScore)
+	score.QualityScore, score.DeliveryScore, score.CommercialScore, score.ServiceScore = &q, &d, &c, &a
+	score.OverallScore = overallIQF(q, d, c, a)
 	created, err := uc.Repo.CreateSupplierScorecard(ctx, score)
 	if err != nil {
 		return nil, err
@@ -454,21 +480,27 @@ func toRecordResponse(rec *entity.Record) *response.ProcurementRecordResponse {
 
 func toScorecardResponse(s *entity.SupplierScorecard) *response.SupplierScorecardResponse {
 	return &response.SupplierScorecardResponse{
-		ID:               s.ID,
-		SupplierCode:     s.SupplierCode,
-		PeriodStart:      s.PeriodStart,
-		PeriodEnd:        s.PeriodEnd,
-		QualityScore:     s.QualityScore,
-		DeliveryScore:    s.DeliveryScore,
-		CommercialScore:  s.CommercialScore,
-		ServiceScore:     s.ServiceScore,
-		OverallScore:     s.OverallScore,
-		TotalReceipts:    s.TotalReceipts,
-		RejectedReceipts: s.RejectedReceipts,
-		LateReceipts:     s.LateReceipts,
-		Notes:            s.Notes,
-		CreatedAt:        s.CreatedAt,
-		CreatedBy:        s.CreatedBy,
+		ID:                 s.ID,
+		SupplierCode:       s.SupplierCode,
+		PeriodStart:        s.PeriodStart,
+		PeriodEnd:          s.PeriodEnd,
+		QualityScore:       s.QualityScore,
+		DeliveryScore:      s.DeliveryScore,
+		CommercialScore:    s.CommercialScore,
+		ServiceScore:       s.ServiceScore,
+		OverallScore:       s.OverallScore,
+		TotalReceipts:      s.TotalReceipts,
+		RejectedReceipts:   s.RejectedReceipts,
+		LateReceipts:       s.LateReceipts,
+		QuantityScore:      s.QuantityScore,
+		DocumentationScore: s.DocumentationScore,
+		PriceScore:         s.PriceScore,
+		Automatico:         s.Automatico,
+		RNCCount:           s.RNCCount,
+		Classe:             s.Classe,
+		Notes:              s.Notes,
+		CreatedAt:          s.CreatedAt,
+		CreatedBy:          s.CreatedBy,
 	}
 }
 

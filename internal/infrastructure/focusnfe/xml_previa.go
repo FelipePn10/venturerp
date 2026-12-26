@@ -59,7 +59,7 @@ func XMLDaPrevia(p NFEPayload, d DadosDaPrevia) []byte {
 	if !refPorItem(p) {
 		for _, r := range p.NotasReferenciadas {
 			b.open("NFref")
-			b.leaf("refNFe", soDigitos(r.ChaveNFe))
+			b.leaf("refNFe", soDocumento(r.ChaveNFe))
 			b.close("NFref")
 		}
 	}
@@ -73,7 +73,7 @@ func XMLDaPrevia(p NFEPayload, d DadosDaPrevia) []byte {
 	b.close("ide")
 
 	b.open("emit")
-	b.leaf("CNPJ", soDigitos(emit.CNPJ))
+	b.leaf("CNPJ", soDocumento(emit.CNPJ))
 	b.leaf("xNome", emit.Nome)
 	b.leaf("xFant", d.NomeFantasia)
 	b.open("enderEmit")
@@ -98,7 +98,7 @@ func XMLDaPrevia(p NFEPayload, d DadosDaPrevia) []byte {
 
 	dest := p.Destinatario
 	b.open("dest")
-	if doc := soDigitos(dest.CNPJCPF); len(doc) == 11 {
+	if doc := soDocumento(dest.CNPJCPF); len(doc) == 11 {
 		b.leaf("CPF", doc)
 	} else {
 		b.leaf("CNPJ", doc)
@@ -125,7 +125,7 @@ func XMLDaPrevia(p NFEPayload, d DadosDaPrevia) []byte {
 
 	if e := p.Entrega; e != nil {
 		b.open("entrega")
-		if doc := soDigitos(e.CNPJCPF); len(doc) == 11 {
+		if doc := soDocumento(e.CNPJCPF); len(doc) == 11 {
 			b.leaf("CPF", doc)
 		} else {
 			b.leaf("CNPJ", doc)
@@ -217,7 +217,7 @@ func XMLDaPrevia(p NFEPayload, d DadosDaPrevia) []byte {
 	b.leaf("modFrete", strconv.Itoa(modFrete))
 	if tr := p.Transportador; tr != nil {
 		b.open("transporta")
-		if doc := soDigitos(tr.CNPJCPF); len(doc) == 11 {
+		if doc := soDocumento(tr.CNPJCPF); len(doc) == 11 {
 			b.leaf("CPF", doc)
 		} else {
 			b.leaf("CNPJ", doc)
@@ -296,7 +296,7 @@ func (b *xmlb) detPrevia(it NFEItem, t *totaisPrevia) {
 	if it.EscalaRelevante != nil {
 		b.leaf("indEscala", map[bool]string{true: "S", false: "N"}[*it.EscalaRelevante])
 	}
-	b.leaf("CNPJFab", soDigitos(it.CNPJFabricante))
+	b.leaf("CNPJFab", soDocumento(it.CNPJFabricante))
 	b.leaf("cBenef", strings.TrimSpace(it.CodigoBeneficioFiscal))
 	b.leaf("EXTIPI", it.CodigoExTIPI)
 	b.leaf("CFOP", it.CFOP)
@@ -440,7 +440,7 @@ func (b *xmlb) detPrevia(it NFEItem, t *totaisPrevia) {
 	}
 	if it.DFeRefChave != "" && it.DFeRefItem > 0 {
 		b.open("DFeReferenciado")
-		b.leaf("chaveAcesso", soDigitos(it.DFeRefChave))
+		b.leaf("chaveAcesso", soDocumento(it.DFeRefChave))
 		b.leaf("nItem", strconv.Itoa(it.DFeRefItem))
 		b.close("DFeReferenciado")
 	}

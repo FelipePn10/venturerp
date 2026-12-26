@@ -30,6 +30,28 @@ type AddPurchaseOrderItemUseCase struct {
 	// Classificacoes completa a classificação fiscal da linha com a do cadastro
 	// do item, de onde sai o IPI sugerido. Opcional.
 	Classificacoes ClassificacaoFiscalDoItem
+	// Contratos dá o preço da linha que aponta para um contrato de fornecedor
+	// (VCON0200) e vem sem preço. Opcional.
+	Contratos PrecoDeContrato
+}
+
+// PrecoDeContrato lê o preço do item no contrato de fornecedor da empresa.
+// A conferência do contrato (empresa, fornecedor, situação, vigência, item,
+// unidade e saldo na aprovação) é do banco: vale para toda gravação da linha.
+type PrecoDeContrato interface {
+	PrecoDoContrato(ctx context.Context, contrato, itemCode int64, mask string) (decimal.Decimal, bool, error)
+}
+
+// precoDoContrato: o preço contratado para a linha sem preço; o informado vale.
+func precoDoContrato(ctx context.Context, c PrecoDeContrato, contrato *int64, itemCode int64, mask string, informado decimal.Decimal) (decimal.Decimal, error) {
+	if c == nil || contrato == nil || !informado.IsZero() {
+		return informado, nil
+	}
+	preco, achou, err := c.PrecoDoContrato(ctx, *contrato, itemCode, mask)
+	if err != nil || !achou {
+		return informado, err
+	}
+	return preco, nil
 }
 
 // ClassificacaoFiscalDoItem lê a classificação fiscal de compra do item.
@@ -66,8 +88,12 @@ func (uc *AddPurchaseOrderItemUseCase) Execute(ctx context.Context, dto request.
 		return nil, err
 	}
 
-	// 1) Unit price — from the price table when not informed.
-	unitPrice := dto.UnitPrice
+	// 1) Preço: o do contrato, quando a linha aponta para um; senão o da
+	// tabela de preço.
+	unitPrice, err := precoDoContrato(ctx, uc.Contratos, dto.ContractCode, dto.ItemCode, dto.Mask, dto.UnitPrice)
+	if err != nil {
+		return nil, err
+	}
 	purchaseUOM := dto.PurchaseUOM
 	if unitPrice.IsZero() && po.PriceTableCode != nil && uc.PriceProvider != nil {
 		price, uom, found, perr := uc.PriceProvider.GetItemPrice(ctx, *po.PriceTableCode, dto.ItemCode, po.SupplierCode)

@@ -33,6 +33,11 @@ func TestProcurementIsIsolatedByTenant(t *testing.T) {
 	})
 	repo := procurement.New(pool)
 	supplier := int64(1_690_000_000 + testutil.UniqueCode()%10_000_000)
+	// O aviso de recebimento exige o fornecedor no cadastro da empresa.
+	fornAviso := testutil.UniqueCode()
+	testutil.Exec(t, pool, `INSERT INTO suppliers(code,name,document_number,created_by,enterprise_id) VALUES($1,'F ISOLAMENTO','12345678000195',$2,$3)`,
+		fornAviso, testutil.Actor(t, pool), a.ID)
+	t.Cleanup(func() { testutil.Exec(t, pool, `DELETE FROM suppliers WHERE code=$1`, fornAviso) })
 
 	// A lista de roteiros de inspeção (VINS0200) mostra só os da empresa.
 	// O depósito de inspeção é da própria empresa (migração 550 recusa o de outra).
@@ -96,7 +101,7 @@ func TestProcurementIsIsolatedByTenant(t *testing.T) {
 		t.Fatalf("processo da A mudou: %+v %v", got, err)
 	}
 
-	aviso, err := repo.CreateReceivingNotice(a.Ctx, &entity.ReceivingNotice{SupplierCode: &supplier, Status: "SCHEDULED"})
+	aviso, err := repo.CreateReceivingNotice(a.Ctx, &entity.ReceivingNotice{SupplierCode: &fornAviso, Status: "SCHEDULED"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,38 +117,44 @@ func TestProcurementIsIsolatedByTenant(t *testing.T) {
 	if _, err := repo.CreateReceivingDivergence(b.Ctx, &entity.ReceivingDivergence{NoticeID: &aviso.ID, DivergenceType: "SHORTAGE", Resolution: "PENDING"}); err == nil {
 		t.Fatal("empresa B registrou divergência no aviso da A")
 	}
-	div, err := repo.CreateReceivingDivergence(a.Ctx, &entity.ReceivingDivergence{NoticeID: &aviso.ID, SupplierCode: &supplier, DivergenceType: "SHORTAGE", Resolution: "PENDING"})
+	div, err := repo.CreateReceivingDivergence(a.Ctx, &entity.ReceivingDivergence{NoticeID: &aviso.ID, DivergenceType: "SHORTAGE", Resolution: "PENDING"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l, err := repo.ListReceivingDivergences(b.Ctx, &supplier, ""); err != nil || len(l) != 0 {
+	if l, err := repo.ListReceivingDivergences(b.Ctx, &fornAviso, nil, ""); err != nil || len(l) != 0 {
 		t.Fatalf("empresa B listou %d divergência(s) da A (%v)", len(l), err)
 	}
 	if _, err := repo.ResolveReceivingDivergence(b.Ctx, div.ID, "WAIVED"); err == nil {
 		t.Fatal("empresa B resolveu a divergência da A")
 	}
-	if l, err := repo.ListReceivingDivergences(a.Ctx, &supplier, ""); err != nil || len(l) != 1 {
+	if l, err := repo.ListReceivingDivergences(a.Ctx, &fornAviso, nil, ""); err != nil || len(l) != 1 {
 		t.Fatalf("empresa A deveria ver a própria divergência: %d (%v)", len(l), err)
 	}
 
 	// O isolamento da inspeção de recebimento é do lote de inspeção (qualidade).
 
 	hoje := time.Now().UTC().Truncate(24 * time.Hour)
-	contrato, err := repo.CreateSupplierContract(a.Ctx, &entity.SupplierContract{SupplierCode: supplier, ContractNumber: "CT-A", Status: "ACTIVE", Currency: "BRL", ValidFrom: hoje,
-		Items: []*entity.SupplierContractItem{{ItemCode: supplier, ContractedQty: decimal.NewFromFloat(10), UnitPrice: decimal.NewFromFloat(1)}}})
+	// O contrato exige fornecedor e item do cadastro da empresa (VCON0200).
+	itemContrato := testutil.UniqueCode()
+	testutil.SeedItem(t, pool, a.Ctx, itemContrato, testutil.Actor(t, pool))
+	contrato, err := repo.CreateSupplierContract(a.Ctx, &entity.SupplierContract{SupplierCode: fornAviso, ContractNumber: "CT-A", Status: "ACTIVE", Currency: "BRL", ValidFrom: hoje,
+		Items: []*entity.SupplierContractItem{{ItemCode: itemContrato, ContractedQty: decimal.NewFromFloat(10), UnitPrice: decimal.NewFromFloat(1)}}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := repo.CreateSupplierContract(b.Ctx, &entity.SupplierContract{SupplierCode: fornAviso, ContractNumber: "CT-B", Status: "DRAFT", Currency: "BRL", ValidFrom: hoje}); err == nil {
+		t.Fatal("empresa B fez contrato com o fornecedor da A")
 	}
 	if _, err := repo.GetSupplierContract(b.Ctx, contrato.ID); err == nil {
 		t.Fatal("empresa B leu o contrato da A")
 	}
-	if l, err := repo.ListSupplierContracts(b.Ctx, supplier, ""); err != nil || len(l) != 0 {
+	if l, err := repo.ListSupplierContracts(b.Ctx, fornAviso, ""); err != nil || len(l) != 0 {
 		t.Fatalf("empresa B listou %d contrato(s) da A (%v)", len(l), err)
 	}
 	if _, err := repo.UpdateSupplierContractStatus(b.Ctx, contrato.ID, "CANCELLED"); err == nil {
 		t.Fatal("empresa B cancelou o contrato da A")
 	}
-	if _, err := repo.FindContractItem(b.Ctx, contrato.ID, supplier, ""); err == nil {
+	if _, err := repo.FindContractItem(b.Ctx, contrato.ID, itemContrato, ""); err == nil {
 		t.Fatal("empresa B achou item do contrato da A")
 	}
 	if _, err := repo.ConsumeContractItem(b.Ctx, contrato.Items[0].ID, decimal.NewFromFloat(1)); err == nil {

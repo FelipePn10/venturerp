@@ -239,3 +239,64 @@ func itemToEntity(row sqlc.PurchaseRequisitionItem) *entity.PurchaseRequisitionI
 		CreatedAt:         pgutil.FromPgTimestamptz(row.CreatedAt),
 	}
 }
+
+// ReservarAtendimento leva qty do saldo do item numa só instrução: só passa se
+// o saldo ainda cobre qty (não cancelado, empresa da sessão). Duas gerações ao
+// mesmo tempo disputam a linha no banco — a segunda já vê o saldo consumido.
+// false = o saldo não cobre mais (outro pedido atendeu antes).
+func (r *PurchaseRequisitionRepositorySQLC) ReservarAtendimento(ctx context.Context, itemID int64, qty decimal.Decimal) (bool, error) {
+	empresa, err := tenant.Code(ctx)
+	if err != nil {
+		return false, err
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE purchase_requisition_items i
+		SET attended_qty = i.attended_qty + $2::numeric,
+		    status = CASE WHEN i.attended_qty + $2::numeric + i.cancelled_qty >= i.quantity THEN 'ATTENDED' ELSE 'PARTIAL' END
+		WHERE i.id = $1 AND $2::numeric > 0
+		  AND i.status <> 'CANCELLED'
+		  AND i.attended_qty + i.cancelled_qty + $2::numeric <= i.quantity
+		  AND EXISTS (SELECT 1 FROM purchase_requisitions r
+		               WHERE r.code = i.requisition_code AND r.enterprise_code = $3)`,
+		itemID, pgutil.ToPgNumericFromDecimal(qty), empresa)
+	if err != nil {
+		return false, fmt.Errorf("reservando o saldo do item %d da requisição: %w", itemID, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// DevolverAtendimento desfaz uma reserva (o pedido não chegou a ser gravado)
+// ou devolve o saldo de um pedido cancelado: a requisição volta a pedir.
+func (r *PurchaseRequisitionRepositorySQLC) DevolverAtendimento(ctx context.Context, itemID int64, qty decimal.Decimal) error {
+	empresa, err := tenant.Code(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = r.pool.Exec(ctx, `UPDATE purchase_requisition_items i
+		SET attended_qty = GREATEST(i.attended_qty - $2::numeric, 0),
+		    status = CASE
+		        WHEN i.status = 'CANCELLED' THEN i.status
+		        WHEN GREATEST(i.attended_qty - $2::numeric, 0) + i.cancelled_qty >= i.quantity THEN 'ATTENDED'
+		        WHEN GREATEST(i.attended_qty - $2::numeric, 0) > 0 THEN 'PARTIAL'
+		        ELSE 'OPEN' END
+		WHERE i.id = $1 AND $2::numeric > 0
+		  AND EXISTS (SELECT 1 FROM purchase_requisitions r
+		               WHERE r.code = i.requisition_code AND r.enterprise_code = $3)`,
+		itemID, pgutil.ToPgNumericFromDecimal(qty), empresa)
+	if err != nil {
+		return fmt.Errorf("devolvendo o saldo do item %d da requisição: %w", itemID, err)
+	}
+	return nil
+}
+
+// CodigoDoItem traz o código do item como a tela mostra (o de negócio, ou o
+// interno quando não há), só de item desta empresa.
+func (r *PurchaseRequisitionRepositorySQLC) CodigoDoItem(ctx context.Context, item int64) (string, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return "", err
+	}
+	var codigo string
+	err = r.pool.QueryRow(ctx, `SELECT COALESCE(NULLIF(TRIM(business_code), ''), code::text)
+		  FROM items WHERE code = $1 AND enterprise_id = $2`, item, empresa).Scan(&codigo)
+	return codigo, err
+}

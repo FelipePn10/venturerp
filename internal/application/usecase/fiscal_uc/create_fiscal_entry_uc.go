@@ -51,7 +51,7 @@ func (uc *CreateFiscalEntryUseCase) Execute(ctx context.Context, dto request.Cre
 	if err != nil {
 		dataEntrada = dataEmissao
 	}
-	dto.CnpjEmitente = soDigitos(dto.CnpjEmitente)
+	dto.CnpjEmitente = soDocumento(dto.CnpjEmitente)
 
 	entry := &entity.FiscalEntry{
 		EnterpriseID:        enterpriseID,
@@ -247,7 +247,7 @@ func (uc *CreateFiscalEntryUseCase) criarDocumento(ctx context.Context, dto requ
 		contaFornecedor = f.FinancialAccount
 	}
 	if entry.ChaveAcesso != nil {
-		chave := soDigitos(*entry.ChaveAcesso)
+		chave := soDocumento(*entry.ChaveAcesso)
 		entry.ChaveAcesso = strPtr(chave)
 		if chave != "" {
 			existente, err := uc.Docs.FindEntryByChave(ctx, chave)

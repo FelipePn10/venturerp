@@ -41,7 +41,7 @@ SELECT cp.id, COALESCE(cp.numero_documento, ''), cp.data_vencimento,
        UPPER(COALESCE(cp.status_aprovacao, '')) = 'APROVADO',
        CASE WHEN pl.id IS NOT NULL THEN 'FOLHA' ELSE 'CONTAS_PAGAR' END,
        COALESCE(NULLIF(e.social_name, ''), e.name, NULLIF(sb.holder_name, ''), s.name, cp.numero_documento, ''),
-       COALESCE(pd.cpf, NULLIF(regexp_replace(COALESCE(sb.holder_document, ''), '\D', '', 'g'), ''), NULLIF(s.document_digits, ''), cp.fornecedor_cnpj, ''),
+       COALESCE(pd.cpf, NULLIF(regexp_replace(upper(COALESCE(sb.holder_document, '')), '[^0-9A-Z]', '', 'g'), ''), NULLIF(s.document_digits, ''), cp.fornecedor_cnpj, ''),
        COALESCE(pd.bank_code, sb.bank_code, ''), COALESCE(pd.bank_agency, sb.agency, ''),
        COALESCE(pd.bank_account, sb.account, ''), COALESCE(pd.pix_key, sb.pix_key, ''),
        COALESCE(cp.codigo_barras, ''),
@@ -49,7 +49,8 @@ SELECT cp.id, COALESCE(cp.numero_documento, ''), cp.data_vencimento,
        COALESCE(cp.forma_pagamento, ''),
        COALESCE(s.default_payment_method, ''),
        EXISTS (SELECT 1 FROM supplier_bank_accounts b2
-                WHERE b2.supplier_id = s.id AND b2.enterprise_id = s.enterprise_id AND b2.is_active)
+                WHERE b2.supplier_id = s.id AND b2.enterprise_id = s.enterprise_id AND b2.is_active),
+       COALESCE(sb.aguardando, FALSE)
   FROM contas_pagar cp
   LEFT JOIN payroll_lines pl ON pl.conta_pagar_id = cp.id AND pl.enterprise_id = cp.enterprise_id AND pl.kind = 'LIQUIDO'
   LEFT JOIN employees e ON e.id = pl.employee_id AND e.enterprise_id = cp.enterprise_id
@@ -58,7 +59,7 @@ SELECT cp.id, COALESCE(cp.numero_documento, ''), cp.data_vencimento,
   LEFT JOIN LATERAL (
         SELECT b.bank_code, b.agency || COALESCE('-' || b.agency_digit, '') AS agency,
                b.account || COALESCE('-' || b.account_digit, '') AS account, b.pix_key,
-               b.holder_name, b.holder_document
+               b.holder_name, b.holder_document, b.confirmada_em IS NULL AS aguardando
           FROM supplier_bank_accounts b
          WHERE b.supplier_id = s.id AND b.enterprise_id = s.enterprise_id AND b.is_active AND b.is_default) sb ON TRUE
  WHERE cp.enterprise_id = $1 AND cp.is_active AND UPPER(cp.status) IN ('PENDENTE', 'APROVADO', 'VENCIDO')
@@ -75,7 +76,8 @@ func lerTitulos(ctx context.Context, q consulta, sql string, args ...any) ([]pag
 	for rows.Next() {
 		var t pagamento.Titulo
 		if err := rows.Scan(&t.ContaPagarID, &t.Documento, &t.Vencimento, &t.Saldo, &t.Aprovado, &t.Origem, &t.Favorecido,
-			&t.CPFCNPJ, &t.Banco, &t.Agencia, &t.Conta, &t.ChavePix, &t.CodigoBarras, &t.FornecedorBloqueado, &t.FormaPagamento, &t.FormaPadraoFornecedor, &t.FornecedorTemConta); err != nil {
+			&t.CPFCNPJ, &t.Banco, &t.Agencia, &t.Conta, &t.ChavePix, &t.CodigoBarras, &t.FornecedorBloqueado, &t.FormaPagamento, &t.FormaPadraoFornecedor, &t.FornecedorTemConta,
+			&t.ContaAguardandoConfirmacao); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -137,7 +139,14 @@ func (r *PagamentosBanco) SalvarCodigoBarras(ctx context.Context, id int64, cb s
 	if enviado {
 		return errorsuc.NewConflictError("o título está numa remessa enviada ao banco: cancele a remessa antes de trocar o código de barras")
 	}
-	tag, err := r.pool.Exec(ctx, `UPDATE contas_pagar SET codigo_barras = $3, updated_at = NOW()
+	// O código de barras diz para quem o banco paga: trocado no título já
+	// aprovado, ele volta para a aprovação (o aprovador não viu este boleto).
+	tag, err := r.pool.Exec(ctx, `UPDATE contas_pagar SET codigo_barras = $3::varchar, updated_at = NOW(),
+		       status = CASE WHEN UPPER(status_aprovacao) = 'APROVADO' AND codigo_barras IS DISTINCT FROM $3::varchar AND UPPER(status) = 'APROVADO'
+		                     THEN 'PENDENTE' ELSE status END,
+		       aprovado_por = CASE WHEN UPPER(status_aprovacao) = 'APROVADO' AND codigo_barras IS DISTINCT FROM $3::varchar THEN NULL ELSE aprovado_por END,
+		       data_aprovacao = CASE WHEN UPPER(status_aprovacao) = 'APROVADO' AND codigo_barras IS DISTINCT FROM $3::varchar THEN NULL ELSE data_aprovacao END,
+		       status_aprovacao = CASE WHEN UPPER(status_aprovacao) = 'APROVADO' AND codigo_barras IS DISTINCT FROM $3::varchar THEN 'PENDENTE' ELSE status_aprovacao END
 		 WHERE enterprise_id = $1 AND id = $2 AND is_active AND UPPER(status) IN ('PENDENTE', 'APROVADO', 'VENCIDO')
 		   AND NOT EXISTS (SELECT 1 FROM payment_remittance_items i WHERE i.conta_pagar_id = contas_pagar.id AND i.status IN ('ENVIADO', 'AGENDADO'))`, empresa, id, v)
 	if err != nil {

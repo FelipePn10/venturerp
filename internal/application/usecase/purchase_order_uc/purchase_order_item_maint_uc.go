@@ -191,6 +191,8 @@ func (uc *CancelPurchaseOrderItemUseCase) Execute(ctx context.Context, dto reque
 		if _, err := uc.Repo.UpdateItem(ctx, it); err != nil {
 			return nil, err
 		}
+		// A linha saiu do pedido antes da aprovação: o repositório devolve à
+		// requisição o que ela reservou, na mesma transação.
 		return regravarComTotais(ctx, uc.Repo, po)
 	}
 

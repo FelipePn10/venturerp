@@ -39,9 +39,16 @@ type MaterialAvailabilityLine struct {
 	// ReservedForOrder: a peça que a OF filha entregou reservada para esta OF.
 	ReservedForOrder decimal.Decimal `json:"reserved_for_order"`
 	// Available é o que sobra do saldo livre para esta OF, mais o reservado para ela.
-	Available decimal.Decimal `json:"available"`
-	Shortage  decimal.Decimal `json:"shortage"`
-	Status    string          `json:"status"`
+	// IncomingPurchase: saldo dos pedidos de compra aprovados (a caminho), na
+	// unidade de estoque; NextArrival é a primeira entrega prevista.
+	IncomingPurchase decimal.Decimal `json:"incoming_purchase"`
+	NextArrival      *string         `json:"next_arrival,omitempty"`
+	NextArrivalOrder *int64          `json:"next_arrival_order,omitempty"`
+	// InInspection: já chegou, mas está no lote de inspeção aberto.
+	InInspection decimal.Decimal `json:"in_inspection"`
+	Available    decimal.Decimal `json:"available"`
+	Shortage     decimal.Decimal `json:"shortage"`
+	Status       string          `json:"status"`
 }
 
 // MaterialAvailabilitySummary é o resumo de faltas de uma OF (selo da lista).
@@ -168,11 +175,18 @@ func availabilityLine(l entity.MaterialAvailabilityLine) MaterialAvailabilityLin
 	case falta.IsPositive():
 		status = AvailabilityMissing
 	}
-	return MaterialAvailabilityLine{
+	out := MaterialAvailabilityLine{
 		MaterialID: l.MaterialID, ItemCode: l.ItemCode, BusinessCode: l.BusinessCode, Description: l.Description,
 		Mask: l.Mask, UOM: l.UOM, WarehouseID: l.WarehouseID,
 		Required: l.Required, Issued: l.Issued, Remaining: restante,
 		FreeStock: l.FreeStock, CommittedEarlier: l.CommittedEarlier, ReservedForOrder: l.ReservedForOrder,
 		Available: livre, Shortage: falta, Status: status,
+		IncomingPurchase: l.IncomingPurchase, InInspection: l.InInspection,
 	}
+	out.NextArrivalOrder = l.NextArrivalOrder
+	if l.NextArrival != nil {
+		d := l.NextArrival.Format("2006-01-02")
+		out.NextArrival = &d
+	}
+	return out
 }

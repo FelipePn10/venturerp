@@ -28,7 +28,9 @@ type ReceivingNotice struct {
 	CreatedBy         *uuid.UUID
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
-	Items             []*ReceivingNoticeItem
+	// Origem: MANUAL (digitado) ou NFE (aberto pela NF-e do fornecedor).
+	Origem string
+	Items  []*ReceivingNoticeItem
 }
 
 type ReceivingNoticeItem struct {
@@ -62,6 +64,9 @@ type ReceivingDivergence struct {
 	CreatedBy             *uuid.UUID
 	CreatedAt             time.Time
 	ResolvedAt            *time.Time
+	// Reclamação ao fornecedor que levou a divergência (só na listagem).
+	ComplaintNumber *int64
+	ComplaintStatus string
 }
 
 // ---- Supplier EDI (structured) (FEDS) ----
@@ -269,4 +274,47 @@ func sameDay(a, b time.Time) bool {
 	ay, am, ad := a.Date()
 	by, bm, bd := b.Date()
 	return ay == by && am == bm && ad == bd
+}
+
+// TransicaoDoAvisoPermitida: o aviso de recebimento anda em ordem.
+//
+//	agendado      → chegou, bloqueado, cancelado
+//	chegou        → agendado (desfaz a chegada), em conferência, bloqueado, cancelado
+//	em conferência→ chegou, bloqueado
+//	bloqueado     → agendado, chegou, em conferência, cancelado
+//
+// Liberado só pela conferência do recebimento (que confere o material e dá a
+// entrada); liberado e cancelado são finais.
+func TransicaoDoAvisoPermitida(de, para string) bool {
+	permitido := map[string][]string{
+		"SCHEDULED":     {"ARRIVED", "BLOCKED", "CANCELLED"},
+		"ARRIVED":       {"SCHEDULED", "IN_CONFERENCE", "BLOCKED", "CANCELLED"},
+		"IN_CONFERENCE": {"ARRIVED", "BLOCKED"},
+		"BLOCKED":       {"SCHEDULED", "ARRIVED", "IN_CONFERENCE", "CANCELLED"},
+	}
+	for _, p := range permitido[de] {
+		if p == para {
+			return true
+		}
+	}
+	return false
+}
+
+// SituacaoDoAviso é o nome da situação do aviso para a mensagem ao usuário.
+func SituacaoDoAviso(s string) string {
+	switch s {
+	case "SCHEDULED":
+		return "agendado"
+	case "ARRIVED":
+		return "chegou"
+	case "IN_CONFERENCE":
+		return "em conferência"
+	case "RELEASED":
+		return "liberado"
+	case "BLOCKED":
+		return "bloqueado"
+	case "CANCELLED":
+		return "cancelado"
+	}
+	return s
 }

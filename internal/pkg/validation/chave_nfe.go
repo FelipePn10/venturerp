@@ -33,10 +33,14 @@ func UFValida(uf string) bool {
 	return ok
 }
 
-// LerChaveNFe devolve a chave desmontada; false quando ela não tem 44 dígitos ou
-// o dígito verificador (módulo 11) não confere.
+// LerChaveNFe devolve a chave desmontada; false quando ela não tem 44 posições ou
+// o dígito verificador (módulo 11) não confere. Com emitente de CNPJ
+// alfanumérico (NT 2025.001) as posições 7–18 da chave podem ter letras.
 func LerChaveNFe(chave string) (ChaveNFe, bool) {
-	c := stripNonDigits(chave)
+	c := LimparDocumento(chave)
+	if c[:min(6, len(c))] != stripNonDigits(c[:min(6, len(c))]) || (len(c) == 44 && c[20:] != stripNonDigits(c[20:])) {
+		return ChaveNFe{}, false
+	}
 	if len(c) != 44 || digitoDaChave(c[:43]) != c[43] {
 		return ChaveNFe{}, false
 	}
@@ -52,7 +56,7 @@ func digitoDaChave(base string) byte {
 	pesos := []int{2, 3, 4, 5, 6, 7, 8, 9}
 	soma := 0
 	for i := len(base) - 1; i >= 0; i-- {
-		soma += int(base[i]-'0') * pesos[(len(base)-1-i)%len(pesos)]
+		soma += valorDV(base[i]) * pesos[(len(base)-1-i)%len(pesos)]
 	}
 	d := 11 - soma%11
 	if d >= 10 {

@@ -64,21 +64,31 @@ type InspectionDisposition struct {
 }
 
 type SupplierScorecard struct {
-	ID               int64
-	SupplierCode     int64
-	PeriodStart      time.Time
-	PeriodEnd        time.Time
-	QualityScore     float64
-	DeliveryScore    float64
-	CommercialScore  float64
-	ServiceScore     float64
+	ID           int64
+	SupplierCode int64
+	PeriodStart  time.Time
+	PeriodEnd    time.Time
+	// Nota de cada critério; nil = critério sem avaliação no período.
+	QualityScore     *float64
+	DeliveryScore    *float64
+	CommercialScore  *float64
+	ServiceScore     *float64
 	OverallScore     float64
 	TotalReceipts    int
 	RejectedReceipts int
 	LateReceipts     int
-	Notes            *string
-	CreatedAt        time.Time
-	CreatedBy        *uuid.UUID
+	// Critérios do IQF por recebimento (000567): snapshots antigos ficam sem
+	// eles (nil) e sem classe.
+	QuantityScore      *float64
+	DocumentationScore *float64
+	PriceScore         *float64
+	RNCCount           int
+	Classe             *string
+	// Automatico: a foto mensal gravada sozinha no começo do mês seguinte.
+	Automatico bool
+	Notes      *string
+	CreatedAt  time.Time
+	CreatedBy  *uuid.UUID
 }
 
 type ReceivingInspectionRoute struct {
@@ -274,11 +284,15 @@ type SupplierContractItem struct {
 	UnitPrice     decimal.Decimal
 	MinOrderQty   decimal.Decimal
 	Notes         *string
+	// CommittedQty: o que está em pedidos de compra aprovados ligados ao
+	// contrato (calculado; não é coluna).
+	CommittedQty decimal.Decimal
 }
 
-// RemainingQty is the still-available contracted balance for the item line.
+// RemainingQty é o saldo do item de contrato: contratado menos o consumo
+// manual e o comprometido em pedidos, nunca negativo.
 func (i *SupplierContractItem) RemainingQty() decimal.Decimal {
-	remaining := i.ContractedQty.Sub(i.ConsumedQty)
+	remaining := i.ContractedQty.Sub(i.ConsumedQty).Sub(i.CommittedQty)
 	if remaining.IsNegative() {
 		return decimal.Zero
 	}

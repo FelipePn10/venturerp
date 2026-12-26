@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
 	"github.com/shopspring/decimal"
+	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/purchase_order_uc"
 	poentity "github.com/FelipePn10/panossoerp/internal/domain/purchase_order/entity"
 	porepo "github.com/FelipePn10/panossoerp/internal/domain/purchase_order/repository"
+	reqentity "github.com/FelipePn10/panossoerp/internal/domain/purchase_requisition/entity"
 	reqrepo "github.com/FelipePn10/panossoerp/internal/domain/purchase_requisition/repository"
 )
 
@@ -44,6 +47,7 @@ type GeneratePurchaseOrdersResult struct {
 }
 
 type genLine struct {
+	rotulo    string
 	reqItemID int64
 	reqCode   int64
 	itemCode  int64
@@ -85,16 +89,17 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 		}
 		reqItem, err := uc.Reqs.GetItem(ctx, sel.RequisitionItemID)
 		if err != nil {
-			result.Skipped = append(result.Skipped, fmt.Sprintf("item %d: não encontrado", sel.RequisitionItemID))
+			result.Skipped = append(result.Skipped, "uma linha escolhida não está mais na solicitação — atualize a tela")
 			continue
 		}
+		rotulo := uc.rotuloDaLinha(ctx, reqItem)
 		if uc.Aprovacoes != nil {
 			bloq, err := uc.Aprovacoes.RequisicoesBloqueadas(ctx, []int64{reqItem.RequisitionCode})
 			if err != nil {
 				return nil, err
 			}
 			if motivo := bloq[reqItem.RequisitionCode]; motivo != "" {
-				result.Skipped = append(result.Skipped, fmt.Sprintf("item %d: a requisição %d está %s", sel.RequisitionItemID, reqItem.RequisitionCode, motivo))
+				result.Skipped = append(result.Skipped, fmt.Sprintf("%s: a solicitação está %s", rotulo, motivo))
 				continue
 			}
 		}
@@ -102,8 +107,8 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 		// O pedido não compra além do saldo da requisição: antes o pedido saía com a
 		// quantidade pedida e só o atendimento era limitado — compra sem requisição (QA-032).
 		if saldo := reqItem.Balance(); sel.QtyToAttend.GreaterThan(saldo) {
-			result.Skipped = append(result.Skipped, fmt.Sprintf("item %d (%d): a quantidade %s passa do saldo de %s da requisição",
-				reqItem.ItemCode, sel.RequisitionItemID, sel.QtyToAttend.String(), saldo.String()))
+			result.Skipped = append(result.Skipped, fmt.Sprintf("%s: a quantidade %s passa do saldo de %s da solicitação",
+				rotulo, qtdBR(sel.QtyToAttend), qtdBR(saldo)))
 			continue
 		}
 
@@ -122,7 +127,7 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 				if sel.SupplierCode != nil {
 					motivo = fmt.Sprintf("o fornecedor %d não é fonte vigente do item em VSUP0130", *sel.SupplierCode)
 				}
-				result.Skipped = append(result.Skipped, fmt.Sprintf("item %d (%d): %s", reqItem.ItemCode, sel.RequisitionItemID, motivo))
+				result.Skipped = append(result.Skipped, fmt.Sprintf("%s: %s", rotulo, motivo))
 				continue
 			}
 			supplierCode = code
@@ -138,7 +143,7 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 			}
 		}
 		if supplierCode == 0 {
-			result.Skipped = append(result.Skipped, fmt.Sprintf("item %d (%d): sem fornecedor (informe ou cadastre preferencial)", reqItem.ItemCode, sel.RequisitionItemID))
+			result.Skipped = append(result.Skipped, fmt.Sprintf("%s: sem fornecedor (informe ou cadastre preferencial)", rotulo))
 			continue
 		}
 
@@ -146,6 +151,7 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 			supplierOrder = append(supplierOrder, supplierCode)
 		}
 		grouped[supplierCode] = append(grouped[supplierCode], genLine{
+			rotulo:    rotulo,
 			reqItemID: reqItem.ID,
 			reqCode:   reqItem.RequisitionCode,
 			itemCode:  reqItem.ItemCode,
@@ -170,16 +176,17 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 		var financialAccount *string
 		freightType := ""
 		if uc.SupplierDefaults != nil {
-			// Também é aqui que se confere que o fornecedor é desta empresa e
-			// está ativo. Um fornecedor imprestável não derruba a geração
+			// Também é aqui que se confere que o fornecedor é desta empresa,
+			// está ativo e não está bloqueado para pedido. Um fornecedor imprestável não derruba a geração
 			// inteira: só as linhas dele ficam de fora, com o motivo.
 			def, derr := uc.SupplierDefaults.GetPurchasingDefaults(ctx, supplierCode, dto.EnterpriseCode)
 			if derr != nil || def == nil {
 				result.Skipped = append(result.Skipped, fmt.Sprintf("fornecedor %d: não encontrado no cadastro desta empresa", supplierCode))
 				continue
 			}
-			if !def.IsActive {
-				result.Skipped = append(result.Skipped, fmt.Sprintf("fornecedor %d (%s): cadastro inativo", supplierCode, def.SupplierName))
+			// Inativo ou bloqueado para pedido (VSUP0500): fica de fora, com o motivo.
+			if motivo := def.ImpedimentoParaCompra(); motivo != "" {
+				result.Skipped = append(result.Skipped, motivo)
 				continue
 			}
 			priceTable = def.PurchasePriceTableCode
@@ -190,6 +197,39 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 		}
 		if freightType == "" {
 			freightType = "SEM_FRETE"
+		}
+
+		// O saldo é reservado no banco antes do pedido: duas gerações juntas
+		// (duplo clique, dois compradores) conferiam o mesmo saldo e as duas
+		// compravam. A reserva é uma instrução só; quem chega depois fica de fora.
+		reserva, comReserva := uc.Reqs.(reservaDeSaldo)
+		soltar := func() {}
+		if comReserva {
+			reservadas := make([]genLine, 0, len(lines))
+			soltar = func() {
+				for _, ln := range reservadas {
+					// Contexto da requisição: sem ele, a reserva ficaria presa.
+					devolverComPrazo(ctx, func(c context.Context) error { return reserva.DevolverAtendimento(c, ln.reqItemID, ln.qty) },
+						"saldo da linha da requisição ficou reservado sem pedido", "linha_requisicao", ln.reqItemID)
+				}
+			}
+			for _, ln := range lines {
+				ok, rerr := reserva.ReservarAtendimento(ctx, ln.reqItemID, ln.qty)
+				if rerr != nil {
+					soltar()
+					return nil, rerr
+				}
+				if !ok {
+					result.Skipped = append(result.Skipped, fmt.Sprintf("%s: o saldo da solicitação já foi atendido por outro pedido — atualize a tela",
+						ln.rotulo))
+					continue
+				}
+				reservadas = append(reservadas, ln)
+			}
+			lines = reservadas
+			if len(lines) == 0 {
+				continue
+			}
 		}
 
 		po := &poentity.PurchaseOrder{
@@ -214,6 +254,7 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 			if unitPrice.IsZero() && priceTable != nil && uc.PriceProvider != nil {
 				p, _, found, errPreco := uc.PriceProvider.GetItemPrice(ctx, *priceTable, ln.itemCode, &sc)
 				if errPreco != nil {
+					soltar()
 					return nil, fmt.Errorf("lendo o preço do item na tabela: %w", errPreco)
 				}
 				if found {
@@ -228,15 +269,17 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 				ItemCode:                  ln.itemCode,
 				Mask:                      ln.mask,
 				RequestedQty:              ln.qty,
-				UnitPrice:                 unitPrice,
-				Status:                    poentity.PurchaseOrderItemStatusOPEN,
-				PurchaseUOM:               ln.uom,
-				DeliveryDate:              ln.delivery,
-				WarehouseID:               ln.warehouse,
-				AccountingAccount:         ln.acct,
-				CostCenterCode:            ln.costCtr,
-				UtilizationType:           ln.utiliz,
-				IsActive:                  true,
+				// A geração já levou o saldo (reserva ou atendimento logo abaixo).
+				ReservadoDaRequisicao: ln.qty,
+				UnitPrice:             unitPrice,
+				Status:                poentity.PurchaseOrderItemStatusOPEN,
+				PurchaseUOM:           ln.uom,
+				DeliveryDate:          ln.delivery,
+				WarehouseID:           ln.warehouse,
+				AccountingAccount:     ln.acct,
+				CostCenterCode:        ln.costCtr,
+				UtilizationType:       ln.utiliz,
+				IsActive:              true,
 			})
 		}
 
@@ -252,11 +295,13 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 
 		avisos, err := uc.Geracao.CompletarLinhas(ctx, items)
 		if err != nil {
+			soltar()
 			return nil, err
 		}
 		result.Skipped = append(result.Skipped, avisos...)
 		created, err := uc.POs.CreateWithItems(ctx, po, items)
 		if err != nil {
+			soltar()
 			return nil, fmt.Errorf("creating purchase order for supplier %d: %w", supplierCode, err)
 		}
 		created, aviso, err := uc.Geracao.Aprovar(ctx, created)
@@ -276,14 +321,18 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 		}
 
 		// Register attendance back on the requisition items (capped at balance).
+		// Com a reserva, o atendimento já foi gravado antes do pedido.
 		for _, ln := range lines {
+			if comReserva {
+				break
+			}
 			attend := ln.qty
 			if attend.GreaterThan(ln.balance) {
 				attend = ln.balance
 			}
 			if attend.IsPositive() {
 				if _, aerr := uc.Reqs.RegisterAttendance(ctx, ln.reqItemID, attend); aerr != nil {
-					result.Skipped = append(result.Skipped, fmt.Sprintf("pedido %d gerado, mas o atendimento do item %d da requisição não foi registrado: %v", created.Code, ln.reqItemID, aerr))
+					result.Skipped = append(result.Skipped, fmt.Sprintf("pedido %d gerado, mas o atendimento da %s não foi registrado: %v", created.Code, ln.rotulo, aerr))
 				}
 			}
 		}
@@ -301,8 +350,47 @@ func (uc *GeneratePurchaseOrdersUseCase) Execute(ctx context.Context, dto reques
 	return result, nil
 }
 
+// reservaDeSaldo: o repositório da requisição leva o saldo numa instrução só
+// e o devolve se o pedido não chegar a ser gravado. Opcional em Reqs.
+type reservaDeSaldo interface {
+	ReservarAtendimento(ctx context.Context, itemID int64, qty decimal.Decimal) (bool, error)
+	DevolverAtendimento(ctx context.Context, itemID int64, qty decimal.Decimal) error
+}
+
 // fonteDoItem: o fornecedor de quem comprar o item na máscara (VSUP0130).
 // Opcional em Preferred.
 type fonteDoItem interface {
 	FonteDoItem(ctx context.Context, item int64, mask string, informado *int64) (int64, bool, error)
+}
+
+// devolverComPrazo desfaz uma reserva mesmo com a requisição HTTP já
+// encerrada, com prazo para não prender a conexão; a falha fica no log.
+func devolverComPrazo(ctx context.Context, devolver func(context.Context) error, msg, chave string, id int64) {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := devolver(c); err != nil {
+		slog.ErrorContext(c, msg, chave, id, "erro", err)
+	}
+}
+
+// codigoDoItem traz o código do item como a tela mostra (o de negócio).
+type codigoDoItem interface {
+	CodigoDoItem(ctx context.Context, item int64) (string, error)
+}
+
+// rotuloDaLinha nomeia a linha como o usuário a vê: "solicitação 53, linha 1
+// (item TP-0120)". Sem o código de negócio, cai no código do item.
+func (uc *GeneratePurchaseOrdersUseCase) rotuloDaLinha(ctx context.Context, it *reqentity.PurchaseRequisitionItem) string {
+	codigo := strconv.FormatInt(it.ItemCode, 10)
+	if c, ok := uc.Reqs.(codigoDoItem); ok {
+		if v, err := c.CodigoDoItem(ctx, it.ItemCode); err == nil && v != "" {
+			codigo = v
+		}
+	}
+	return fmt.Sprintf("solicitação %d, linha %d (item %s)", it.RequisitionCode, it.Sequence, codigo)
+}
+
+// qtdBR escreve a quantidade como a tela: vírgula decimal.
+func qtdBR(v decimal.Decimal) string {
+	return strings.Replace(v.String(), ".", ",", 1)
 }

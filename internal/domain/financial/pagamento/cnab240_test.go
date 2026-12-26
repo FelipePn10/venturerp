@@ -187,11 +187,12 @@ func TestRemessaRecusa(t *testing.T) {
 	dia := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
 	cfg := Config{Banco: "341", CNPJ: "12345678000195", Agencia: "1", Conta: "2", NSA: 1, Geracao: dia}
 	casos := map[string]Pagamento{
-		"sem CPF":             {SeuNumero: "1", Meio: TED, Data: dia, Valor: decimal.NewFromInt(1), Nome: "X", Banco: "1", Agencia: "1", Conta: "1"},
-		"sem conta":           {SeuNumero: "1", Meio: TED, Data: dia, Valor: decimal.NewFromInt(1), Nome: "X", Documento: "11144477735"},
-		"sem chave":           {SeuNumero: "1", Meio: PIX, Data: dia, Valor: decimal.NewFromInt(1), Nome: "X", Documento: "11144477735"},
-		"boleto como tributo": {SeuNumero: "1", Meio: Tributo, Data: dia, Valor: decimal.NewFromInt(1), CodigoBarras: strings.Repeat("3", 44)},
-		"valor zero":          {SeuNumero: "1", Meio: Tributo, Data: dia, CodigoBarras: "8" + strings.Repeat("3", 43)},
+		"sem CPF":                          {SeuNumero: "1", Meio: TED, Data: dia, Valor: decimal.NewFromInt(1), Nome: "X", Banco: "1", Agencia: "1", Conta: "1"},
+		"sem conta":                        {SeuNumero: "1", Meio: TED, Data: dia, Valor: decimal.NewFromInt(1), Nome: "X", Documento: "11144477735"},
+		"sem chave":                        {SeuNumero: "1", Meio: PIX, Data: dia, Valor: decimal.NewFromInt(1), Nome: "X", Documento: "11144477735"},
+		"boleto como tributo":              {SeuNumero: "1", Meio: Tributo, Data: dia, Valor: decimal.NewFromInt(1), CodigoBarras: strings.Repeat("3", 44)},
+		"valor zero":                       {SeuNumero: "1", Meio: Tributo, Data: dia, CodigoBarras: "8" + strings.Repeat("3", 43)},
+		"favorecido com CNPJ alfanumérico": {SeuNumero: "1", Meio: PIX, Data: dia, Valor: decimal.NewFromInt(1), Nome: "X", Documento: "12ABC34501DE35", ChavePix: "a@b.com"},
 	}
 	for nome, p := range casos {
 		if _, err := Gerar(cfg, []Pagamento{p}); err == nil {
@@ -231,5 +232,16 @@ func TestPixEVPMinusculaERetornoAcentuado(t *testing.T) {
 	}
 	if len(oc) != 1 || oc[0].SeuNumero != "21" || oc[0].Situacao != Pago || !oc[0].Valor.Equal(decimal.NewFromInt(10)) {
 		t.Fatalf("retorno com acento: %+v", oc)
+	}
+}
+
+// A empresa com CNPJ alfanumérico não gera o arquivo: o leiaute do banco ainda
+// é numérico. O erro diz o porquê (antes saía "a empresa precisa de CNPJ").
+func TestRemessaEmpresaComCNPJAlfanumerico(t *testing.T) {
+	dia := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
+	cfg := Config{Banco: "341", CNPJ: "12.ABC.345/01DE-35", Agencia: "1", Conta: "2", NSA: 1, Geracao: dia}
+	_, err := Gerar(cfg, []Pagamento{{SeuNumero: "1", Meio: Tributo, Data: dia, Valor: decimal.NewFromInt(1), CodigoBarras: "8" + strings.Repeat("3", 43)}})
+	if err == nil || !strings.Contains(err.Error(), "letras") {
+		t.Fatalf("erro = %v", err)
 	}
 }

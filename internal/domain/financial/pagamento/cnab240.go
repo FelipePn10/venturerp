@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 	"github.com/shopspring/decimal"
 )
 
@@ -100,6 +101,9 @@ func (p Pagamento) Validar() error {
 	}
 	switch p.Meio {
 	case CreditoEmConta, TED, PIX:
+		if validation.CNPJAlfanumerico(p.Documento) {
+			return fmt.Errorf("%s", MsgCNPJAlfanumerico)
+		}
 		if d := digitos(p.Documento); len(d) != 11 && len(d) != 14 {
 			return fmt.Errorf("favorecido sem CPF/CNPJ")
 		}
@@ -130,6 +134,9 @@ func (p Pagamento) Validar() error {
 func Gerar(cfg Config, pags []Pagamento) (string, error) {
 	if len(pags) == 0 {
 		return "", fmt.Errorf("nenhum pagamento na remessa")
+	}
+	if validation.CNPJAlfanumerico(cfg.CNPJ) {
+		return "", fmt.Errorf("o CNPJ da empresa tem letras (CNPJ alfanumérico) e o arquivo CNAB do banco ainda não aceita: pague pelo internet banking até o banco publicar o leiaute novo")
 	}
 	if len(digitos(cfg.CNPJ)) != 14 {
 		return "", fmt.Errorf("a empresa precisa de CNPJ")

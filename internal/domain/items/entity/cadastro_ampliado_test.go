@@ -135,3 +135,20 @@ func TestForaDoMRP(t *testing.T) {
 		}
 	}
 }
+
+// CNPJ do fabricante alfanumérico (IN RFB 2.229/2024) vai para o CNPJFab da
+// NF-e: aceito, em maiúscula e sem máscara.
+func TestCNPJDoFabricanteAlfanumerico(t *testing.T) {
+	i := itemBase()
+	i.Accounting.ManufacturerCNPJ = texto("12.abc.345/01de-35")
+	if err := i.validarCadastroAmpliado(); err != nil {
+		t.Fatalf("CNPJ alfanumérico recusado: %v", err)
+	}
+	if *i.Accounting.ManufacturerCNPJ != "12ABC34501DE35" {
+		t.Fatalf("gravado como %q", *i.Accounting.ManufacturerCNPJ)
+	}
+	i.Accounting.ManufacturerCNPJ = texto("12ABC34501DEXX")
+	if err := i.validarCadastroAmpliado(); err == nil {
+		t.Fatal("dígito verificador com letra aceito")
+	}
+}

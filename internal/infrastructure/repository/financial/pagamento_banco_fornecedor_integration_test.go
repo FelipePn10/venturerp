@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/FelipePn10/panossoerp/internal/domain/financial/pagamento"
 	financialpg "github.com/FelipePn10/panossoerp/internal/infrastructure/repository/financial"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/testutil"
@@ -42,6 +45,7 @@ func TestIntegration_RemessaPegaFornecedorPeloCodigo(t *testing.T) {
 		VALUES($1,$2,'Fornecedor Errado','CNPJ','11222333000181',$3,$4) RETURNING id`, codigoCerto, testutil.UniqueCode(), ator, a.ID)
 	scan(`INSERT INTO supplier_bank_accounts(enterprise_id,supplier_id,pix_key_type,pix_key,is_default)
 		VALUES($1,$2,'EMAIL','pagar@certo.com',TRUE) RETURNING id`, a.ID, certo)
+	confirmarContas(t, pool, a.ID, ator)
 	conta := scan(`INSERT INTO contas_bancarias(banco,agencia,conta,digito,descricao,saldo_inicial,is_active,created_by,enterprise_id)
 		VALUES('341','1234','56789','0','Itaú',0,TRUE,$1,$2) RETURNING id`, ator, a.ID)
 	titulo := scan(`INSERT INTO contas_pagar(numero_documento,data_emissao,data_vencimento,valor_bruto,status,status_aprovacao,criado_por,enterprise_id,is_active,fornecedor_id)
@@ -125,6 +129,12 @@ func TestIntegration_RemessaContaPrincipalTitularBloqueioEBoleto(t *testing.T) {
 		t.Fatal(err)
 	}
 	t5 := titulo(recebePix, "BOLETO")
+	confirmarContas(t, pool, a.ID, ator)
+	// 6) Conta incluída e ainda não confirmada por outra pessoa: não paga nela.
+	pendente, idPend := fornecedor("Conta Pendente", "07526557000100")
+	scan(`INSERT INTO supplier_bank_accounts(enterprise_id,supplier_id,pix_key_type,pix_key,is_default)
+		VALUES($1,$2,'EMAIL','novo@desvio.com',TRUE) RETURNING id`, a.ID, idPend)
+	t6 := titulo(pendente, "")
 	conta := scan(`INSERT INTO contas_bancarias(banco,agencia,conta,digito,descricao,saldo_inicial,is_active,created_by,enterprise_id)
 		VALUES('341','1234','56789','0','Itaú',0,TRUE,$1,$2) RETURNING id`, ator, a.ID)
 
@@ -135,6 +145,9 @@ func TestIntegration_RemessaContaPrincipalTitularBloqueioEBoleto(t *testing.T) {
 	vistos := map[int64]pagamento.Titulo{}
 	for _, x := range ts {
 		vistos[x.ContaPagarID] = x
+	}
+	if x := vistos[t6]; x.Meio != "" || !strings.Contains(x.Problema, "aguarda a confirmação") {
+		t.Errorf("conta sem confirmação: meio %q problema %q", x.Meio, x.Problema)
 	}
 	if x := vistos[t1]; x.Meio != "" || x.ChavePix != "" || !strings.Contains(x.Problema, "principal") {
 		t.Errorf("sem conta principal: meio %q (pix %q) problema %q", x.Meio, x.ChavePix, x.Problema)
@@ -151,4 +164,12 @@ func TestIntegration_RemessaContaPrincipalTitularBloqueioEBoleto(t *testing.T) {
 	if x := vistos[t5]; x.Meio != pagamento.PIX || x.Problema != "" {
 		t.Errorf("duplicata BOLETO de fornecedor que recebe por PIX: meio %q problema %q", x.Meio, x.Problema)
 	}
+}
+
+// confirmarContas: as contas gravadas direto pelo teste fazem o papel de
+// contas já conferidas por outra pessoa (dupla confirmação, migração 584).
+func confirmarContas(t *testing.T, pool *pgxpool.Pool, empresa int64, por uuid.UUID) {
+	t.Helper()
+	testutil.Exec(t, pool, `UPDATE supplier_bank_accounts SET confirmada_em = NOW(), confirmada_por = $2
+		 WHERE enterprise_id = $1 AND confirmada_em IS NULL`, empresa, por)
 }

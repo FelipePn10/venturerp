@@ -19,6 +19,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 type Config struct {
@@ -85,9 +86,9 @@ func (c *Client) Cotar(ctx context.Context, p ports.PedidoDeCotacao) ([]ports.Of
 			"length": num(v.Comp), "unitary_price": num(v.ValorUnitario), "unitary_weight": num(v.PesoKg)})
 	}
 	corpo := map[string]any{
-		"shipper":         map[string]string{"registered_number": soDigitos(p.CNPJEmbarcador), "token": c.cfg.Token, "platform_code": c.cfg.PlatformCode},
-		"recipient":       map[string]any{"type": tipo, "registered_number": soDigitos(p.DocDestinatario), "country": "BRA", "zipcode": destino},
-		"dispatchers":     []any{map[string]any{"registered_number": soDigitos(p.CNPJEmbarcador), "zipcode": origem, "total_price": num(p.ValorNota), "volumes": vols}},
+		"shipper":         map[string]string{"registered_number": validation.LimparDocumento(p.CNPJEmbarcador), "token": c.cfg.Token, "platform_code": c.cfg.PlatformCode},
+		"recipient":       map[string]any{"type": tipo, "registered_number": validation.LimparDocumento(p.DocDestinatario), "country": "BRA", "zipcode": destino},
+		"dispatchers":     []any{map[string]any{"registered_number": validation.LimparDocumento(p.CNPJEmbarcador), "zipcode": origem, "total_price": num(p.ValorNota), "volumes": vols}},
 		"simulation_type": []int{0},
 	}
 	b, _ := json.Marshal(corpo)
@@ -129,7 +130,7 @@ func (c *Client) Cotar(ctx context.Context, p ports.PedidoDeCotacao) ([]ports.Of
 
 // Rastrear: ocorrências pela chave da NF-e (documento), token na query.
 func (c *Client) Rastrear(ctx context.Context, _ string, chave string) ([]ports.EventoDeRastreio, error) {
-	chave = soDigitos(chave)
+	chave = validation.LimparDocumento(chave)
 	if len(chave) != 44 {
 		return nil, fmt.Errorf("o rastreio usa a chave da NF-e (44 dígitos)")
 	}

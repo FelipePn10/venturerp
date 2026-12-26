@@ -23,6 +23,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/FelipePn10/panossoerp/internal/application/ports"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 const (
@@ -218,7 +219,7 @@ func corta(s string, n int) string {
 // segundos; se o Inter ainda processa, devolve Pendente — os códigos chegam pela
 // consulta seguinte.
 func (c *Client) GerarPix(ctx context.Context, t ports.CobrancaPix) (*ports.PixGerado, error) {
-	doc := soDigitos(t.Pagador.Documento)
+	doc := validation.LimparDocumento(t.Pagador.Documento) // CNPJ alfanumérico vai com as letras
 	tipo := "JURIDICA"
 	if len(doc) == 11 {
 		tipo = "FISICA"

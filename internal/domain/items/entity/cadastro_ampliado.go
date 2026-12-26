@@ -8,6 +8,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/domain/domainerr"
 	"github.com/FelipePn10/panossoerp/internal/domain/enums/types"
 	"github.com/FelipePn10/panossoerp/internal/domain/items/valueobject"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 	"github.com/shopspring/decimal"
 )
 
@@ -272,8 +273,13 @@ func (i *Item) validarCadastroAmpliado() error {
 	if v := i.Accounting.ExTIPI; v != nil && !soDigitos(*v, 2, 3) {
 		return domainerr.NewValidation("o EX TIPI tem 2 ou 3 dígitos")
 	}
-	if v := i.Accounting.ManufacturerCNPJ; v != nil && !soDigitos(*v, 14, 14) {
-		return domainerr.NewValidation("o CNPJ do fabricante tem 14 dígitos")
+	if v := i.Accounting.ManufacturerCNPJ; v != nil {
+		// CNPJFab da NF-e: 12 posições com letras ou números + 2 dígitos (IN RFB 2.229/2024).
+		c := validation.LimparDocumento(*v)
+		if len(c) != 14 || !soDigitos(c[12:], 2, 2) {
+			return domainerr.NewValidation("o CNPJ do fabricante tem 14 posições (as 2 últimas são dígitos)")
+		}
+		i.Accounting.ManufacturerCNPJ = &c
 	}
 	// Rejeição 879 da SEFAZ: escala não relevante exige o CNPJ do fabricante.
 	if v := i.Accounting.RelevantScale; v != nil && !*v && i.Accounting.ManufacturerCNPJ == nil {

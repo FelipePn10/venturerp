@@ -133,6 +133,15 @@ type MaterialAvailabilityLine struct {
 	// ReservedForOrder é o que está reservado para esta OF no depósito (a
 	// peça que a OF filha entregou para ela): fora do saldo livre, mas dela.
 	ReservedForOrder decimal.Decimal
+	// IncomingPurchase é o saldo dos pedidos de compra aprovados do item, na
+	// unidade de estoque: o que está a caminho. Não entra no disponível.
+	IncomingPurchase decimal.Decimal
+	// NextArrival é a primeira entrega prevista desses pedidos.
+	NextArrival *time.Time
+	// NextArrivalOrder: número do pedido de compra da próxima chegada.
+	NextArrivalOrder *int64
+	// InInspection é o que já chegou e está parado no lote de inspeção aberto.
+	InInspection decimal.Decimal
 }
 
 // Restante é o que falta baixar da linha.

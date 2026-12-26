@@ -175,6 +175,48 @@ func TestMetrologiaBloqueiaMedicaoEApontaImpacto(t *testing.T) {
 	if todos, _ := muc.Listar(ctx, metrologia.Filtro{}); len(todos) != 2 {
 		t.Fatalf("o baixado sai da lista padrão: %d", len(todos))
 	}
+
+	// 7. Laboratório externo é fornecedor da empresa: ativo, desbloqueado, da A;
+	// sem laboratório escrito, vale o nome do fornecedor.
+	lab, labB, labInativo := testutil.UniqueCode(), testutil.UniqueCode(), testutil.UniqueCode()
+	for _, f := range []struct {
+		code  int64
+		emp   int64
+		ativo bool
+		nome  string
+	}{{lab, a.ID, true, "LAB METROLOGIA RBC"}, {labB, b.ID, true, "LAB DA B"}, {labInativo, a.ID, false, "LAB INATIVO"}} {
+		testutil.Exec(t, pool, `INSERT INTO suppliers(code,name,document_number,created_by,enterprise_id,is_active) VALUES($1,$2,$3,$4,$5,$6)`,
+			f.code, f.nome, fmt.Sprintf("LAB%d", f.code), actor, f.emp, f.ativo)
+	}
+	t.Cleanup(func() { pool.Exec(bg, `DELETE FROM suppliers WHERE code = ANY($1)`, []int64{lab, labB, labInativo}) })
+	pl, err := muc.Salvar(ctx, 0, metrologia_uc.InstrumentoDTO{Codigo: "PQ-03", Descricao: "Paquímetro 200", Grupo: "PAQUIMETRO", FrequenciaDias: 365})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext := func(fornecedor int64) metrologia_uc.CalibracaoDTO {
+		return metrologia_uc.CalibracaoDTO{Data: d10, Executor: "EXTERNO", Certificado: ip2s("RBC-88"), Resultado: "APROVADO", SupplierCode: &fornecedor}
+	}
+	if _, err := muc.RegistrarCalibracao(ctx, pl.ID, ext(labB)); err == nil {
+		t.Fatal("laboratório de outra empresa aceito")
+	}
+	if _, err := muc.RegistrarCalibracao(ctx, pl.ID, ext(labInativo)); err == nil || !strings.Contains(err.Error(), "inativo") {
+		t.Fatalf("laboratório inativo: %v", err)
+	}
+	interno := ext(lab)
+	interno.Executor, interno.Certificado = "INTERNO", nil
+	if _, err := muc.RegistrarCalibracao(ctx, pl.ID, interno); err == nil {
+		t.Fatal("calibração interna com laboratório fornecedor aceita")
+	}
+	rc, err := muc.RegistrarCalibracao(ctx, pl.ID, ext(lab))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc.Calibracao.SupplierCode == nil || *rc.Calibracao.SupplierCode != lab || rc.Calibracao.Laboratorio == nil || *rc.Calibracao.Laboratorio != "LAB METROLOGIA RBC" {
+		t.Fatalf("calibração com laboratório: %+v", rc.Calibracao)
+	}
+	if o, _ := muc.Obter(ctx, pl.ID); len(o.Calibracoes) != 1 || o.Calibracoes[0].SupplierName == nil || *o.Calibracoes[0].SupplierName != "LAB METROLOGIA RBC" {
+		t.Fatalf("calibração lida: %+v", o.Calibracoes)
+	}
 	_ = ip
 }
 

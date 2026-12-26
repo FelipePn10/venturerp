@@ -166,6 +166,15 @@ type QualityReport struct {
 	Notes          *string
 	CreatedAt      time.Time
 	CreatedBy      uuid.UUID
+	// De onde o laudo veio: CADASTRO (anexado no vínculo, legado),
+	// RECEBIMENTO (conferência da doca) ou INSPECAO (inspeção de recebimento).
+	Origem            string
+	ItemCode          int64
+	SupplierCode      int64
+	PurchaseOrderCode *int64
+	Lot               *string
+	// ArquivoID: o laudo novo fica no módulo de arquivos (o legado, em Content).
+	ArquivoID *uuid.UUID
 }
 
 func NewQualityReport(e, link int64, on time.Time, status string, by uuid.UUID) (*QualityReport, error) {

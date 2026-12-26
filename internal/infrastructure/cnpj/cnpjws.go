@@ -7,6 +7,7 @@ import (
 
 	"github.com/FelipePn10/panossoerp/internal/domain/cnpj/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/cnpj/service"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // cnpjwsProvider adapts the CNPJ.ws public API (publica.cnpj.ws/cnpj/{cnpj}).
@@ -70,7 +71,7 @@ type cnpjwsResponse struct {
 }
 
 func (p *cnpjwsProvider) Lookup(ctx context.Context, cnpj string) (*entity.Company, error) {
-	digits := onlyDigits(cnpj)
+	digits := validation.LimparDocumento(cnpj)
 	var r cnpjwsResponse
 	if err := doGET(ctx, p.http, p.base+"/cnpj/"+digits, &r); err != nil {
 		return nil, err

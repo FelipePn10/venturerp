@@ -3,6 +3,7 @@ package purchase_order_uc
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -329,5 +330,67 @@ func TestTrocaDePrecoRecalculaOPrecoDaUnidadeDeEstoque(t *testing.T) {
 	}
 	if repo.gravada == nil || !repo.gravada.InternalPrice.Equal(decimal.NewFromInt(20)) {
 		t.Fatalf("preço por UN = %v, quer 20", repo.gravada)
+	}
+}
+
+type fornecedorDoRecebimento struct {
+	ports.SupplierPurchasingDefaultsProvider
+	def *ports.SupplierPurchasingDefaults
+}
+
+func (f fornecedorDoRecebimento) GetPurchasingDefaults(context.Context, int64, int64) (*ports.SupplierPurchasingDefaults, error) {
+	return f.def, nil
+}
+
+// O recebimento pelo pedido segue a mesma regra da nota de entrada: fornecedor
+// bloqueado para recebimento (TUDO/RECEBIMENTO) ou inativo não entrega; o
+// bloqueado só para novas compras (PEDIDO) entrega o que já foi comprado.
+func TestRecebimentoConfereOBloqueioDeRecebimentoDoFornecedor(t *testing.T) {
+	fornecedor := int64(77)
+	casos := []struct {
+		nome   string
+		def    ports.SupplierPurchasingDefaults
+		recusa string
+	}{
+		{"bloqueado para recebimento", ports.SupplierPurchasingDefaults{SupplierCode: 77, SupplierName: "AÇOS", IsActive: true, BloqueadoParaRecebimento: true, MotivoDoBloqueio: "auditoria"}, "bloqueado para recebimento"},
+		{"inativo", ports.SupplierPurchasingDefaults{SupplierCode: 77, SupplierName: "AÇOS", IsActive: false}, "inativo"},
+		{"bloqueado só para pedido", ports.SupplierPurchasingDefaults{SupplierCode: 77, SupplierName: "AÇOS", IsActive: true, BloqueadoParaPedido: true}, ""},
+	}
+	for _, c := range casos {
+		t.Run(c.nome, func(t *testing.T) {
+			repo := receiveRepo()
+			repo.order.SupplierCode = &fornecedor
+			stock := &receiveStockRepo{}
+			def := c.def
+			uc := ReceivePurchaseOrderUseCase{Repo: repo, StockRepo: stock, Auth: receiveAuth{canPO: true, canStock: true, uid: uuid.New()},
+				SupplierDefaults: fornecedorDoRecebimento{def: &def}}
+			_, err := uc.Execute(context.Background(), receiveDTO())
+			if c.recusa == "" {
+				if err != nil || len(stock.movements) != 1 {
+					t.Fatalf("deveria receber: err=%v movimentos=%d", err, len(stock.movements))
+				}
+				return
+			}
+			var ve *errorsuc.ValidationError
+			if !errors.As(err, &ve) || !strings.Contains(err.Error(), c.recusa) || len(stock.movements) != 0 {
+				t.Fatalf("deveria recusar (%s): err=%v movimentos=%d", c.recusa, err, len(stock.movements))
+			}
+		})
+	}
+}
+
+// A recusa fala a língua de quem recebe: a linha pela sequência que a tela
+// mostra, o item pelo código e o número com vírgula — antes vinha "item 55"
+// (o número interno da linha) e "99.0000 passa do saldo de 8.0000".
+func TestRecusaDoRecebimentoFalaComoATela(t *testing.T) {
+	repo := receiveRepo()
+	repo.items[0].Sequence = 3
+	dto := receiveDTO()
+	dto.Items[0].Quantity = decimal.RequireFromString("99.5")
+	uc := ReceivePurchaseOrderUseCase{Repo: repo, StockRepo: &receiveStockRepo{}, Auth: receiveAuth{canPO: true, canStock: true, uid: uuid.New()}}
+	_, err := uc.Execute(context.Background(), dto)
+	want := "a quantidade recebida 99,5 passa do saldo de 8 da linha 3 (item 1001) do pedido de compra 10"
+	if err == nil || err.Error() != want {
+		t.Fatalf("mensagem:\n got %v\nwant %s", err, want)
 	}
 }

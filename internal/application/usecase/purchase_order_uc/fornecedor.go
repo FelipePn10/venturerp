@@ -12,7 +12,7 @@ import (
 )
 
 // resolverFornecedorDoTenant confirma que o fornecedor do pedido é da empresa
-// autenticada e está ativo, e devolve os padrões do cadastro dele.
+// autenticada, está ativo e não está bloqueado para pedido, e devolve os padrões do cadastro dele.
 //
 // O cadastro de fornecedor é por empresa (suppliers.enterprise_id), mas
 // suppliers.code é único no banco inteiro e a chave estrangeira do pedido não
@@ -25,6 +25,13 @@ import (
 // sobe como é: calar a diferença transformaria indisponibilidade em "cadastre
 // o fornecedor".
 func resolverFornecedorDoTenant(ctx context.Context, fonte ports.SupplierPurchasingDefaultsProvider, supplierCode, enterpriseCode int64) (*ports.SupplierPurchasingDefaults, error) {
+	return conferirFornecedor(ctx, fonte, supplierCode, enterpriseCode, true)
+}
+
+// conferirFornecedor: valeIQF=false é o pedido que já existe com o mesmo
+// fornecedor — a classe D do IQF bloqueia NOVOS pedidos, não a edição do
+// pedido já digitado (a aprovação dele continua conferindo a classe).
+func conferirFornecedor(ctx context.Context, fonte ports.SupplierPurchasingDefaultsProvider, supplierCode, enterpriseCode int64, valeIQF bool) (*ports.SupplierPurchasingDefaults, error) {
 	def, err := fonte.GetPurchasingDefaults(ctx, supplierCode, enterpriseCode)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -35,8 +42,13 @@ func resolverFornecedorDoTenant(ctx context.Context, fonte ports.SupplierPurchas
 	if def == nil {
 		return nil, errorsuc.NewValidationError(fmt.Sprintf("fornecedor %d não encontrado no cadastro desta empresa", supplierCode))
 	}
-	if !def.IsActive {
-		return nil, errorsuc.NewValidationError(fmt.Sprintf("o fornecedor %d (%s) está inativo; reative o cadastro ou escolha outro", supplierCode, def.SupplierName))
+	// Inativo ou bloqueado para pedido (abrangência PEDIDO/TUDO na VSUP0500).
+	conferido := *def
+	if !valeIQF {
+		conferido.BloqueadoPeloIQF = false
+	}
+	if motivo := conferido.ImpedimentoParaCompra(); motivo != "" {
+		return nil, errorsuc.NewValidationError(motivo)
 	}
 	return def, nil
 }

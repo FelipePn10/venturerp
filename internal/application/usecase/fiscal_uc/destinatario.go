@@ -66,7 +66,7 @@ func resolverDestinatario(
 	// Nota avulsa com o CNPJ/CPF de um cliente cadastrado fica ligada a ele:
 	// sem o vínculo, o faturamento dele (Visão 360, crédito) não vê a nota.
 	if customerCode == nil && dto.CnpjDestinatario != nil {
-		if doc := somenteDigitos(*dto.CnpjDestinatario); len(doc) == 11 || len(doc) == 14 {
+		if doc := soDocumento(*dto.CnpjDestinatario); len(doc) == 11 || len(doc) == 14 {
 			c, err := customers.GetCustomerByDocument(ctx, doc)
 			if err != nil && !errorsuc.EhNaoEncontrado(err) {
 				return fmt.Errorf("procurando o cliente pelo documento da nota: %w", err)
@@ -228,7 +228,7 @@ func localDeEntrega(ctx context.Context, dto *request.CreateFiscalExitDTO, custo
 		return nil, nil
 	}
 	return &fiscalentity.LocalEntrega{
-		CNPJCPF: somenteDigitos(cliente.DocumentNumber), Nome: cliente.Name,
+		CNPJCPF: soDocumento(cliente.DocumentNumber), Nome: cliente.Name,
 		Logradouro: valorOuVazio(entrega.Street), Numero: valorOuVazio(entrega.Number), Complemento: valorOuVazio(entrega.Complement),
 		Bairro: valorOuVazio(entrega.Neighborhood), Municipio: valorOuVazio(entrega.City), UF: valorOuVazio(entrega.UF),
 		CEP: somenteDigitos(valorOuVazio(entrega.ZipCode)),

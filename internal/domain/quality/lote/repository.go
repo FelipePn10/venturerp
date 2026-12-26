@@ -59,6 +59,9 @@ type Repository interface {
 	Almoxarifados(ctx context.Context, ids []int64) (map[int64]Almoxarifado, error)
 	VincularRelatorio(ctx context.Context, loteID, relatorioID int64, ator uuid.UUID) error
 	DesvincularRelatorio(ctx context.Context, loteID, relatorioID int64) error
+	// NovoLaudo grava o laudo do fornecedor que veio na inspeção (arquivo já
+	// enviado), com o item, o fornecedor e o pedido do lote, e o liga ao lote.
+	NovoLaudo(ctx context.Context, loteID int64, arquivo uuid.UUID, obs *string, ator uuid.UUID) (int64, error)
 	Relatorios(ctx context.Context, loteID int64) ([]int64, error)
 }
 

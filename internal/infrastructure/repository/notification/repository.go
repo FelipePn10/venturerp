@@ -655,6 +655,7 @@ func (r *Repository) ScheduleOperationalAlerts(ctx context.Context) error {
 	statements = append(statements, cadastroItemStatements...)
 	statements = append(statements, contratoVendaStatements...)
 	statements = append(statements, documentoFornecedorStatements...)
+	statements = append(statements, recebimentoStatements...)
 	statements = append(statements, centroDeCustoStatements...)
 	statements = append(statements, epiStatements...)
 	statements = append(statements, exigenciaSetorStatements...)

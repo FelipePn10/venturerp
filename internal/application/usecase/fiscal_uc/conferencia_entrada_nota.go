@@ -56,7 +56,7 @@ func conferirXMLDaEntrada(n *NFeLida, cfg *entity.FiscalConfig) ([]string, error
 	}
 
 	if cfg != nil && cfg.CnpjEmpresa != "" && n.DestinatarioCNPJ != "" {
-		empresa := soDigitos(cfg.CnpjEmpresa)
+		empresa := soDocumento(cfg.CnpjEmpresa)
 		switch {
 		case empresa == n.DestinatarioCNPJ:
 		case len(empresa) == 14 && len(n.DestinatarioCNPJ) == 14 && empresa[:8] == n.DestinatarioCNPJ[:8]:
@@ -74,8 +74,8 @@ func divergenciaDaChave(chave, documento, serie, numero, modelo, uf string, emis
 	if !ok {
 		return "ela não tem 44 dígitos ou o dígito verificador está errado"
 	}
-	if d := fmt.Sprintf("%014s", soDigitos(documento)); d != c.Documento {
-		return fmt.Sprintf("ela é do emitente %s e a nota é de %s", c.Documento, soDigitos(documento))
+	if d := fmt.Sprintf("%014s", soDocumento(documento)); d != c.Documento {
+		return fmt.Sprintf("ela é do emitente %s e a nota é de %s", c.Documento, soDocumento(documento))
 	}
 	if n, err := strconv.ParseInt(strings.TrimSpace(numero), 10, 64); err == nil && n != c.Numero {
 		return fmt.Sprintf("ela é da nota %d e a nota informada é %d", c.Numero, n)
@@ -127,7 +127,7 @@ func conferirNotaManual(dto request.CreateFiscalEntryDTO, emissao, entrada time.
 		return erro("a data de entrada não pode ser anterior à data de emissão")
 	}
 
-	if dto.ChaveAcesso != nil && soDigitos(*dto.ChaveAcesso) != "" {
+	if dto.ChaveAcesso != nil && soDocumento(*dto.ChaveAcesso) != "" {
 		if msg := divergenciaDaChave(*dto.ChaveAcesso, dto.CnpjEmitente, dto.Serie, fmt.Sprint(dto.NumeroNF), dto.Modelo, ufEmitente, emissao); msg != "" {
 			return erro("a chave de acesso não confere com a nota: %s", msg)
 		}

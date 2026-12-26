@@ -50,13 +50,14 @@ type CreateSupplierScorecardDTO struct {
 // inspection and delivery data. CommercialScore/ServiceScore are optional manual
 // inputs (they have no objective source yet) and default to 100.
 type ComputeSupplierScorecardDTO struct {
-	SupplierCode    int64   `json:"supplier_code"`
-	PeriodStart     string  `json:"period_start"`
-	PeriodEnd       string  `json:"period_end"`
-	CommercialScore float64 `json:"commercial_score"`
-	ServiceScore    float64 `json:"service_score"`
-	Persist         bool    `json:"persist"`
-	Notes           *string `json:"notes"`
+	SupplierCode int64  `json:"supplier_code"`
+	PeriodStart  string `json:"period_start"`
+	PeriodEnd    string `json:"period_end"`
+	// Comercial e atendimento (0 a 100): entram no IQF só quando informados.
+	CommercialScore *float64 `json:"commercial_score"`
+	ServiceScore    *float64 `json:"service_score"`
+	Persist         bool     `json:"persist"`
+	Notes           *string  `json:"notes"`
 }
 
 type CreateApprovalLimitDTO struct {
@@ -103,4 +104,39 @@ type ConsumeSupplierContractDTO struct {
 	ItemCode int64           `json:"item_code"`
 	Mask     string          `json:"mask"`
 	Quantity decimal.Decimal `json:"quantity"`
+}
+
+// SupplierContractTermsDTO é a programação do contrato (VCON0200): tipo,
+// prazo e renovação, índice de reajuste e liberação programada.
+type SupplierContractTermsDTO struct {
+	ContractKind              string                         `json:"contract_kind"`
+	TermMonths                *int                           `json:"term_months,omitempty"`
+	AutoRenew                 bool                           `json:"auto_renew"`
+	AdjustmentIndex           string                         `json:"adjustment_index"`
+	AdjustmentFixedPct        *decimal.Decimal               `json:"adjustment_fixed_pct,omitempty"`
+	AdjustmentEveryMonths     int                            `json:"adjustment_every_months"`
+	AdjustmentAllowsReduction bool                           `json:"adjustment_allows_reduction"`
+	NextAdjustmentDate        *string                        `json:"next_adjustment_date,omitempty"`
+	ReleaseEveryMonths        int                            `json:"release_every_months"`
+	ReleaseRule               string                         `json:"release_rule"`
+	ReleaseDay                int                            `json:"release_day"`
+	FirstReleaseCompetence    *string                        `json:"first_release_competence,omitempty"`
+	PaymentDays               int                            `json:"payment_days"`
+	WarehouseID               *int64                         `json:"warehouse_id,omitempty"`
+	Items                     []SupplierContractTermsItemDTO `json:"items"`
+}
+
+type SupplierContractTermsItemDTO struct {
+	ContractItemID int64           `json:"contract_item_id"`
+	ReleaseQty     decimal.Decimal `json:"release_qty"`
+}
+
+type ContractNotRenewDTO struct {
+	NotRenew bool `json:"not_renew"`
+}
+
+// EconomicIndexValueDTO é o valor mensal lançado à mão (vale só para a empresa).
+type EconomicIndexValueDTO struct {
+	Competence string          `json:"competence"`
+	Percent    decimal.Decimal `json:"percent"`
 }

@@ -179,24 +179,51 @@ func (r *ItemSupplierRepositorySQLC) ItemAllowsConversionFactor(ctx context.Cont
 	err = r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM items WHERE enterprise_id=$1 AND code=$2 AND nature=0)`, e, item).Scan(&ok)
 	return ok, err
 }
-func (r *ItemSupplierRepositorySQLC) CreateQualityReport(ctx context.Context, q *entity.QualityReport) (*entity.QualityReport, error) {
+
+// colunasLaudo: o laudo com a origem; o nome do arquivo novo vem do módulo de arquivos.
+const colunasLaudo = `q.id,q.enterprise_id,COALESCE(q.item_supplier_id,0),q.registered_on,q.status,COALESCE(q.report_file_name,a.nome),
+	COALESCE(q.report_content_type,a.tipo_conteudo),q.report_content,q.notes,q.created_at,q.created_by,
+	q.origem,q.item_code,q.supplier_code,q.purchase_order_code,q.lot,q.arquivo_id`
+
+func scanLaudo(row pgx.Row) (*entity.QualityReport, error) {
 	x := &entity.QualityReport{}
-	err := r.pool.QueryRow(ctx, `INSERT INTO item_supplier_quality_reports(enterprise_id,item_supplier_id,registered_on,status,report_file_name,report_content_type,report_content,notes,created_by) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE EXISTS(SELECT 1 FROM item_preferred_suppliers WHERE enterprise_id=$1 AND id=$2) RETURNING id,enterprise_id,item_supplier_id,registered_on,status,report_file_name,report_content_type,report_content,notes,created_at,created_by`, q.EnterpriseID, q.ItemSupplierID, q.RegisteredOn, q.Status, q.FileName, q.ContentType, q.Content, q.Notes, q.CreatedBy).Scan(&x.ID, &x.EnterpriseID, &x.ItemSupplierID, &x.RegisteredOn, &x.Status, &x.FileName, &x.ContentType, &x.Content, &x.Notes, &x.CreatedAt, &x.CreatedBy)
+	err := row.Scan(&x.ID, &x.EnterpriseID, &x.ItemSupplierID, &x.RegisteredOn, &x.Status, &x.FileName, &x.ContentType, &x.Content, &x.Notes,
+		&x.CreatedAt, &x.CreatedBy, &x.Origem, &x.ItemCode, &x.SupplierCode, &x.PurchaseOrderCode, &x.Lot, &x.ArquivoID)
+	return x, err
+}
+
+// CreateQualityReport anexa o laudo pelo vínculo (legado da VSUP0130): o item e
+// o fornecedor do laudo são os do vínculo.
+func (r *ItemSupplierRepositorySQLC) CreateQualityReport(ctx context.Context, q *entity.QualityReport) (*entity.QualityReport, error) {
+	var id int64
+	err := r.pool.QueryRow(ctx, `INSERT INTO item_supplier_quality_reports(enterprise_id,item_supplier_id,registered_on,status,report_file_name,report_content_type,report_content,notes,created_by,
+			supplier_code,item_code,mask,origem)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,s.supplier_code,s.item_code,COALESCE(s.mask,''),'CADASTRO'
+		  FROM item_preferred_suppliers s WHERE s.enterprise_id=$1 AND s.id=$2
+		RETURNING id`, q.EnterpriseID, q.ItemSupplierID, q.RegisteredOn, q.Status, q.FileName, q.ContentType, q.Content, q.Notes, q.CreatedBy).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
-	return x, nil
+	return r.GetQualityReport(ctx, q.EnterpriseID, id)
 }
+
+// ListQualityReports: os laudos do item e do fornecedor do vínculo, de toda
+// origem (entrega, inspeção, cadastro) — a VSUP0130 só consulta.
 func (r *ItemSupplierRepositorySQLC) ListQualityReports(ctx context.Context, e, link int64) ([]*entity.QualityReport, error) {
-	rows, err := r.pool.Query(ctx, `SELECT q.id,q.enterprise_id,q.item_supplier_id,q.registered_on,q.status,q.report_file_name,q.report_content_type,q.report_content,q.notes,q.created_at,q.created_by FROM item_supplier_quality_reports q JOIN item_preferred_suppliers s ON s.id=q.item_supplier_id WHERE q.enterprise_id=$1 AND q.item_supplier_id=$2 AND s.enterprise_id=$1 ORDER BY q.registered_on DESC,q.id DESC`, e, link)
+	rows, err := r.pool.Query(ctx, `SELECT `+colunasLaudo+`
+		  FROM item_preferred_suppliers s
+		  JOIN item_supplier_quality_reports q ON q.enterprise_id=s.enterprise_id AND q.item_code=s.item_code AND q.supplier_code=s.supplier_code
+		  LEFT JOIN arquivos a ON a.id=q.arquivo_id AND a.enterprise_id=q.enterprise_id
+		 WHERE s.enterprise_id=$1 AND s.id=$2
+		 ORDER BY q.registered_on DESC,q.id DESC`, e, link)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []*entity.QualityReport{}
 	for rows.Next() {
-		x := &entity.QualityReport{}
-		if err = rows.Scan(&x.ID, &x.EnterpriseID, &x.ItemSupplierID, &x.RegisteredOn, &x.Status, &x.FileName, &x.ContentType, &x.Content, &x.Notes, &x.CreatedAt, &x.CreatedBy); err != nil {
+		x, err := scanLaudo(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, x)
@@ -205,12 +232,10 @@ func (r *ItemSupplierRepositorySQLC) ListQualityReports(ctx context.Context, e, 
 }
 
 func (r *ItemSupplierRepositorySQLC) GetQualityReport(ctx context.Context, e, id int64) (*entity.QualityReport, error) {
-	x := &entity.QualityReport{}
-	err := r.pool.QueryRow(ctx, `SELECT q.id,q.enterprise_id,q.item_supplier_id,q.registered_on,q.status,q.report_file_name,q.report_content_type,q.report_content,q.notes,q.created_at,q.created_by FROM item_supplier_quality_reports q JOIN item_preferred_suppliers s ON s.id=q.item_supplier_id AND s.enterprise_id=q.enterprise_id WHERE q.enterprise_id=$1 AND q.id=$2`, e, id).Scan(&x.ID, &x.EnterpriseID, &x.ItemSupplierID, &x.RegisteredOn, &x.Status, &x.FileName, &x.ContentType, &x.Content, &x.Notes, &x.CreatedAt, &x.CreatedBy)
-	if err != nil {
-		return nil, err
-	}
-	return x, nil
+	return scanLaudo(r.pool.QueryRow(ctx, `SELECT `+colunasLaudo+`
+		  FROM item_supplier_quality_reports q
+		  LEFT JOIN arquivos a ON a.id=q.arquivo_id AND a.enterprise_id=q.enterprise_id
+		 WHERE q.enterprise_id=$1 AND q.id=$2`, e, id))
 }
 
 // SetBlocked bloqueia ou desbloqueia o vínculo e grava o histórico, na mesma

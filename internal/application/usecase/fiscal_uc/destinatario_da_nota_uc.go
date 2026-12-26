@@ -97,7 +97,7 @@ func (uc *DestinatarioDaNotaUseCase) DoCliente(ctx context.Context, code int64) 
 	out := &DestinatarioDaNota{
 		CustomerCode: cliente.Code,
 		Nome:         strings.TrimSpace(cliente.Name),
-		Documento:    somenteDigitos(cliente.DocumentNumber),
+		Documento:    soDocumento(cliente.DocumentNumber),
 		TipoPessoa:   tipoPessoa,
 		IE:           valorOuVazio(cliente.StateRegistration),
 		Email:        primeiroEmailDoCliente(cliente),

@@ -59,6 +59,34 @@ func (s BlockScope) IsValid() bool {
 	return false
 }
 
+// BloqueadoParaRecebimento diz se o bloqueio impede receber material do
+// fornecedor (pelo pedido ou pela nota): abrangência RECEBIMENTO ou TUDO;
+// vazia é cadastro anterior à abrangência e vale TUDO.
+func (s *Supplier) BloqueadoParaRecebimento() bool {
+	if !s.Blocked {
+		return false
+	}
+	switch s.BlockScope {
+	case BloqueiaPedido, BloqueiaPagamento:
+		return false
+	}
+	return true
+}
+
+// BloqueadoParaPedido diz se o bloqueio impede comprar do fornecedor: pedido,
+// cotação, geração de pedido por requisição/sugestão e liberação de OS de
+// terceiro. Abrangência vazia é cadastro anterior à abrangência: vale TUDO.
+func (s *Supplier) BloqueadoParaPedido() bool {
+	if !s.Blocked {
+		return false
+	}
+	switch s.BlockScope {
+	case BloqueiaRecebimento, BloqueiaPagamento:
+		return false
+	}
+	return true
+}
+
 // SupplierBankAccount é uma conta ou chave PIX para pagar o fornecedor. A
 // remessa de pagamento ao banco usa a padrão.
 type SupplierBankAccount struct {
@@ -78,7 +106,16 @@ type SupplierBankAccount struct {
 	IsActive       bool
 	CreatedAt      time.Time
 	CreatedBy      *uuid.UUID
+	// Dupla confirmação: quem incluiu ou alterou por último e quem confirmou
+	// (outra pessoa). Sem confirmação, a remessa não paga na conta.
+	AlteradaPor   *uuid.UUID
+	AlteradaEm    *time.Time
+	ConfirmadaEm  *time.Time
+	ConfirmadaPor *uuid.UUID
 }
+
+// AguardandoConfirmacao: incluída ou alterada e ainda não confirmada.
+func (c *SupplierBankAccount) AguardandoConfirmacao() bool { return c.ConfirmadaEm == nil }
 
 type SupplierBankAccountInput struct {
 	BankCode, Agency, AgencyDigit, Account, AccountDigit, AccountType *string

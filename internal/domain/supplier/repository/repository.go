@@ -86,6 +86,9 @@ type SupplierRepository interface {
 	UpdateBankAccount(ctx context.Context, supplierCode int64, c *entity.SupplierBankAccount) (*entity.SupplierBankAccount, error)
 	ListBankAccounts(ctx context.Context, supplierCode int64) ([]*entity.SupplierBankAccount, error)
 	DeactivateBankAccount(ctx context.Context, id int64) error
+	// ConfirmBankAccount confirma a conta incluída ou alterada; quem a incluiu
+	// ou alterou não confirma.
+	ConfirmBankAccount(ctx context.Context, id int64) (*entity.SupplierBankAccount, error)
 	// GetDefaultBankAccount devolve a conta padrão ativa (nil se não houver).
 	GetDefaultBankAccount(ctx context.Context, supplierCode int64) (*entity.SupplierBankAccount, error)
 

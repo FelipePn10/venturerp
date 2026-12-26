@@ -28,6 +28,24 @@ func TestResolver(t *testing.T) {
 			x.Origem, x.CPFCNPJ, x.Banco, x.Agencia, x.Conta = "CONTAS_PAGAR", "52454668000102", "237", "2201", "7788-9"
 		}, TED, ""},
 		{"fornecedor com PIX", func(x *Titulo) { x.Origem, x.CPFCNPJ, x.ChavePix = "CONTAS_PAGAR", "52454668000102", "pagar@aco.com" }, PIX, ""},
+		// Dupla confirmação (VSUP0500): a conta incluída ou alterada não recebe
+		// pagamento até outra pessoa confirmá-la — o boleto não usa a conta.
+		{"fornecedor com conta aguardando confirmação", func(x *Titulo) {
+			x.Origem, x.CPFCNPJ, x.Banco, x.Agencia, x.Conta = "CONTAS_PAGAR", "52454668000102", "237", "2201", "7788-9"
+			x.ContaAguardandoConfirmacao = true
+		}, "", "aguarda a confirmação"},
+		{"fornecedor com PIX aguardando confirmação", func(x *Titulo) {
+			x.Origem, x.CPFCNPJ, x.ChavePix, x.ContaAguardandoConfirmacao = "CONTAS_PAGAR", "52454668000102", "pagar@aco.com", true
+		}, "", "aguarda a confirmação"},
+		{"boleto com conta aguardando confirmação", func(x *Titulo) {
+			x.Origem, x.CodigoBarras, x.ContaAguardandoConfirmacao = "CONTAS_PAGAR", cb, true
+		}, Boleto, ""},
+		// CNPJ alfanumérico (IN RFB 2.229/2024): o CNAB 240 dos bancos ainda é
+		// numérico (FEBRABAN v11.0 só preliminar) — fora da remessa, com aviso.
+		{"fornecedor com CNPJ alfanumérico", func(x *Titulo) {
+			x.Origem, x.CPFCNPJ, x.ChavePix = "CONTAS_PAGAR", "12.ABC.345/01DE-35", "pagar@aco.com"
+		}, "", "letras"},
+		{"boleto de fornecedor com CNPJ alfanumérico", func(x *Titulo) { x.Origem, x.CPFCNPJ, x.CodigoBarras = "CONTAS_PAGAR", "12ABC34501DE35", cb }, "", "letras"},
 		{"fornecedor com PIX sem documento", func(x *Titulo) { x.Origem, x.CPFCNPJ, x.ChavePix = "CONTAS_PAGAR", "", "pagar@aco.com" }, "", "sem CNPJ/CPF"},
 		{"fornecedor com boleto e PIX", func(x *Titulo) { x.Origem, x.CodigoBarras, x.ChavePix = "CONTAS_PAGAR", cb, "pagar@aco.com" }, Boleto, ""},
 		{"boleto", func(x *Titulo) { x.Origem = "CONTAS_PAGAR"; x.CodigoBarras = cb }, Boleto, ""},

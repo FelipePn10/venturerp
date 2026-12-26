@@ -213,6 +213,12 @@ type SupplierBankAccountResponse struct {
 	IsDefault      bool      `json:"is_default"`
 	IsActive       bool      `json:"is_active"`
 	CreatedAt      time.Time `json:"created_at"`
+	// Dupla confirmação: sem ela a remessa não paga na conta.
+	AwaitingConfirmation bool       `json:"awaiting_confirmation"`
+	ChangedBy            *string    `json:"changed_by,omitempty"`
+	ChangedAt            *time.Time `json:"changed_at,omitempty"`
+	ConfirmedAt          *time.Time `json:"confirmed_at,omitempty"`
+	ConfirmedBy          *string    `json:"confirmed_by,omitempty"`
 }
 
 // SupplierDocumentResponse é um documento do fornecedor com a situação da

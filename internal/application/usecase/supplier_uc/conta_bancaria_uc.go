@@ -72,6 +72,19 @@ func (uc *SupplierUseCase) ListBankAccounts(ctx context.Context, supplierCode in
 	return out, nil
 }
 
+// ConfirmBankAccount: a segunda pessoa confirma a conta incluída ou alterada —
+// só então a remessa paga nela (dupla confirmação).
+func (uc *SupplierUseCase) ConfirmBankAccount(ctx context.Context, id int64) (*response.SupplierBankAccountResponse, error) {
+	if id <= 0 {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("conta bancária %d inválida", id))
+	}
+	c, err := uc.repo.ConfirmBankAccount(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return toBankAccountResponse(c), nil
+}
+
 // DeactivateBankAccount inativa a conta (fica no histórico dos pagamentos já feitos).
 func (uc *SupplierUseCase) DeactivateBankAccount(ctx context.Context, id int64) error {
 	if id <= 0 {

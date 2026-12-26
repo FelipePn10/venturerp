@@ -10,6 +10,7 @@ import (
 	fiscalentity "github.com/FelipePn10/panossoerp/internal/domain/fiscal/entity"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/export"
 	"github.com/FelipePn10/panossoerp/internal/interfaces/http/handler/security"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // fiscalConfigReader is the slice of the fiscal repository this handler needs:
@@ -154,14 +155,13 @@ func formatCompanyAddress(c *fiscalentity.FiscalConfig) string {
 	return addr
 }
 
-// formatCNPJMask renders a 14-digit CNPJ as 00.000.000/0000-00; non-conforming
-// input is returned unchanged.
+// formatCNPJMask renders a CNPJ (numeric or alphanumeric) as 12.ABC.345/01DE-35;
+// non-conforming input is returned unchanged.
 func formatCNPJMask(s string) string {
-	d := digitsOnly(s)
-	if len(d) != 14 {
+	if d := validation.LimparDocumento(s); len(d) != 14 {
 		return s
 	}
-	return d[0:2] + "." + d[2:5] + "." + d[5:8] + "/" + d[8:12] + "-" + d[12:14]
+	return validation.FormatarDocumento(s)
 }
 
 // formatCEPMask renders an 8-digit CEP as 00000-000; other input is unchanged.

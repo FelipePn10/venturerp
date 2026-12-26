@@ -2,9 +2,11 @@ package fiscal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
@@ -87,13 +89,28 @@ func (r *FiscalRepositoryPG) EfetivarDevolucao(ctx context.Context, e repository
 		if !s.Quantidade.IsPositive() {
 			continue
 		}
-		m := &stockentity.StockMovement{ItemCode: s.ItemCode, WarehouseID: s.WarehouseID, MovementType: stockentity.MovementTypeOut,
-			Quantity: s.Quantidade, ReferenceType: &ref, ReferenceCode: &e.ExitID, Notes: &nota, CreatedBy: e.UserID}
-		if err := stockrepo.CreateMovementTx(ctx, tx, empresa, m); err != nil {
-			return nil, fmt.Errorf("baixando o estoque da devolução: %w", err)
+		// O avariado que a doca recusou e a nota faturou está na rejeição: a
+		// devolução sai primeiro de lá, o resto do almoxarifado da entrada.
+		partes, err := partesDaDevolucao(ctx, tx, empresa, e.EntryID, s)
+		if err != nil {
+			return nil, err
 		}
-		custos[s.FiscalEntryItemID] = custos[s.FiscalEntryItemID].Add(m.TotalPrice)
-		res.Movimentos++
+		for _, p := range partes {
+			m := &stockentity.StockMovement{ItemCode: s.ItemCode, WarehouseID: p.almox, MovementType: stockentity.MovementTypeOut,
+				Quantity: p.qtd, ReferenceType: &ref, ReferenceCode: &e.ExitID, Notes: &nota, CreatedBy: e.UserID}
+			if err := stockrepo.CreateMovementTx(ctx, tx, empresa, m); err != nil {
+				return nil, fmt.Errorf("baixando o estoque da devolução: %w", err)
+			}
+			custos[s.FiscalEntryItemID] = custos[s.FiscalEntryItemID].Add(m.TotalPrice)
+			res.Movimentos++
+		}
+	}
+
+	// O material que uma reclamação ao fornecedor cobra: a devolução quita a
+	// reclamação aberta e não abate de novo o que ela já ressarciu em dinheiro.
+	descontar, err := cobrirReclamacoes(ctx, tx, empresa, e)
+	if err != nil {
+		return nil, err
 	}
 
 	// Abatimento dos títulos em aberto da nota.
@@ -122,7 +139,7 @@ func (r *FiscalRepositoryPG) EfetivarDevolucao(ctx context.Context, e repository
 		}
 	}
 	rows.Close()
-	restante := e.Valor.Round(2)
+	restante := decimal.Max(e.Valor.Round(2).Sub(descontar), decimal.Zero)
 	obs := fmt.Sprintf("abatimento da devolução NF-e %d", e.NumeroNF)
 	for _, a := range abertos {
 		if !restante.IsPositive() {
@@ -179,6 +196,45 @@ func (r *FiscalRepositoryPG) EfetivarDevolucao(ctx context.Context, e repository
 	return res, tx.Commit(ctx)
 }
 
+type parteDevolucao struct {
+	almox int64
+	qtd   decimal.Decimal
+}
+
+// partesDaDevolucao divide a saída da linha da nota: o que ela mandou para a
+// rejeição e ainda não foi devolvido sai da rejeição; o resto, do almoxarifado
+// da entrada. Devolvido da rejeição = saídas das devoluções desta nota naquele
+// almoxarifado, menos as que voltaram pelo cancelamento da devolução.
+func partesDaDevolucao(ctx context.Context, tx pgx.Tx, empresa, entryID int64, s repository.SaidaDevolucao) ([]parteDevolucao, error) {
+	var rejWH *int64
+	var rejeitada, devolvida decimal.Decimal
+	err := tx.QueryRow(ctx, `
+		SELECT fi.rejeicao_warehouse_id, fi.qtd_rejeitada,
+		       COALESCE((SELECT SUM(CASE WHEN m.reference_type = $5 THEN m.quantity ELSE -m.quantity END)
+		                   FROM stock_movements m JOIN fiscal_exits x ON x.id = m.reference_code AND x.enterprise_id = $2
+		                  WHERE m.enterprise_id = $2 AND x.fiscal_entry_id = $3 AND m.item_code = $4
+		                    AND m.warehouse_id = fi.rejeicao_warehouse_id
+		                    AND ((m.reference_type = $5 AND m.movement_type = 'OUT') OR (m.reference_type = $6 AND m.movement_type = 'IN'))), 0)
+		  FROM fiscal_entry_items fi JOIN fiscal_entries fe ON fe.id = fi.fiscal_entry_id AND fe.enterprise_id = $2
+		 WHERE fi.id = $1 AND fi.fiscal_entry_id = $3`,
+		s.FiscalEntryItemID, empresa, entryID, s.ItemCode, stockentity.ReferenceTypeNFExit, ReferenciaSaidaCancelada).Scan(&rejWH, &rejeitada, &devolvida)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && rejWH == nil) {
+		return []parteDevolucao{{almox: s.WarehouseID, qtd: s.Quantidade}}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lendo a rejeição da linha da nota: %w", err)
+	}
+	daRejeicao := decimal.Min(s.Quantidade, decimal.Max(rejeitada.Sub(devolvida), decimal.Zero))
+	var partes []parteDevolucao
+	if daRejeicao.IsPositive() {
+		partes = append(partes, parteDevolucao{almox: *rejWH, qtd: daRejeicao})
+	}
+	if resto := s.Quantidade.Sub(daRejeicao); resto.IsPositive() {
+		partes = append(partes, parteDevolucao{almox: s.WarehouseID, qtd: resto})
+	}
+	return partes, nil
+}
+
 // saldoSemAbatimento: o que resta pagar do título depois de devolver o desconto
 // $3 da devolução (o UPDATE lê os valores de antes).
 const saldoSemAbatimento = `(COALESCE(valor_bruto,0) + COALESCE(juros,0) + COALESCE(multa,0) - GREATEST(COALESCE(desconto,0) - $3, 0) - COALESCE(valor_pago,0))`
@@ -195,6 +251,12 @@ func (r *FiscalRepositoryPG) EstornarDevolucao(ctx context.Context, exitID int64
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := r.checarCoberturas(ctx, empresa, exitID); err != nil {
+		return err
+	}
+	if err := estornarCoberturas(ctx, tx, empresa, exitID); err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx,
 		`SELECT id, conta_pagar_id, conta_receber_id, valor, quitou_titulo FROM fiscal_return_settlements
 		  WHERE enterprise_id=$1 AND fiscal_exit_id=$2 AND estornado_em IS NULL ORDER BY id FOR UPDATE`, empresa, exitID)
@@ -272,5 +334,5 @@ func (r *FiscalRepositoryPG) ChecarEstornoDevolucao(ctx context.Context, exitID 
 	if crRecebido {
 		return errorsuc.NewValidationError("o fornecedor já pagou o crédito da devolução: estorne o recebimento antes de cancelar")
 	}
-	return nil
+	return r.checarCoberturas(ctx, empresa, exitID)
 }

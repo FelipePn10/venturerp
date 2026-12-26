@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/FelipePn10/panossoerp/internal/pkg/datetime"
+	"strings"
 	"time"
 
 	"github.com/FelipePn10/panossoerp/internal/application/dto/request"
@@ -91,6 +92,44 @@ type conferenciaDeFornecedor interface {
 	FornecedorExiste(ctx context.Context, codigo int64) (bool, error)
 }
 
+// formaPadraoDeFornecedor: o repositório que lê a forma de pagamento padrão
+// do fornecedor (VSUP0500 › Financeiro).
+type formaPadraoDeFornecedor interface {
+	FormaPadraoDoFornecedor(ctx context.Context, codigo int64) (string, error)
+}
+
+// conferirFornecedor: o fornecedor do título é da empresa e está ativo (a
+// mesma conferência do financiamento; fornecedor_id é o CÓDIGO do
+// fornecedor). Título sem forma de pagamento leva a forma padrão dele, como
+// o título da nota de entrada.
+func (uc *CreateContaPagarUseCase) conferirFornecedor(ctx context.Context, dto *request.CreateContaPagarDTO) error {
+	if dto.FornecedorID == nil {
+		return nil
+	}
+	if f, ok := uc.Repo.(conferenciaDeFornecedor); ok {
+		existe, err := f.FornecedorExiste(ctx, *dto.FornecedorID)
+		if err != nil {
+			return err
+		}
+		if !existe {
+			return errorsuc.NewValidationError(fmt.Sprintf("o fornecedor %d não existe nesta empresa ou está inativo", *dto.FornecedorID))
+		}
+	}
+	if dto.FormaPagamento != nil && strings.TrimSpace(*dto.FormaPagamento) != "" {
+		return nil
+	}
+	if f, ok := uc.Repo.(formaPadraoDeFornecedor); ok {
+		forma, err := f.FormaPadraoDoFornecedor(ctx, *dto.FornecedorID)
+		if err != nil {
+			return err
+		}
+		if forma != "" {
+			dto.FormaPagamento = &forma
+		}
+	}
+	return nil
+}
+
 type CreateContaPagarUseCase struct {
 	Repo repository.FinancialRepository
 	Auth ports.AuthService
@@ -117,21 +156,10 @@ func (uc *CreateContaPagarUseCase) Execute(
 		return nil, errorsuc.NewValidationError(msg)
 	}
 
-	c := novoTitulo(dto, userID, dataEmissao, dataVencimento)
-
-	// Fornecedor do título: da empresa e ativo (a mesma conferência do
-	// financiamento). fornecedor_id é o CÓDIGO do fornecedor.
-	if dto.FornecedorID != nil {
-		if f, ok := uc.Repo.(conferenciaDeFornecedor); ok {
-			existe, err := f.FornecedorExiste(ctx, *dto.FornecedorID)
-			if err != nil {
-				return nil, err
-			}
-			if !existe {
-				return nil, errorsuc.NewValidationError(fmt.Sprintf("o fornecedor %d não existe nesta empresa ou está inativo", *dto.FornecedorID))
-			}
-		}
+	if err := uc.conferirFornecedor(ctx, &dto); err != nil {
+		return nil, err
 	}
+	c := novoTitulo(dto, userID, dataEmissao, dataVencimento)
 
 	if err := aplicarRateio(c, dto.Rateios); err != nil {
 		return nil, err

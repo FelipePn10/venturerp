@@ -269,6 +269,9 @@ type SupplierRef struct {
 	// RECEBIMENTO). Bloqueio só de pedido ou de pagamento não segura a nota.
 	Blocked          bool
 	FinancialAccount *string
+	// TaxRegime do cadastro (SIMPLES, MEI, NORMAL ou vazio): avisa retenção
+	// indevida de optante do Simples.
+	TaxRegime string
 }
 
 type ItemMatch struct {

@@ -449,6 +449,20 @@ func (h *SupplierHandler) DeactivateBankAccount(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *SupplierHandler) ConfirmBankAccount(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		jsonError(w, http.StatusBadRequest, "conta bancária inválida")
+		return
+	}
+	res, err := h.uc.ConfirmBankAccount(r.Context(), id)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, res)
+}
+
 // ── Documentos (certidões, certificações, licenças) ─────────────────────────
 
 func (h *SupplierHandler) AddDocument(w http.ResponseWriter, r *http.Request) {

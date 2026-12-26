@@ -2,9 +2,11 @@ package fiscal_uc
 
 import (
 	"encoding/xml"
-	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
 	"strings"
 	"time"
+
+	"github.com/FelipePn10/panossoerp/internal/domain/fiscal/reforma"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 
 	"github.com/shopspring/decimal"
 
@@ -412,7 +414,7 @@ func LerNFe(conteudo []byte) (*NFeLida, error) {
 	var proc xmlNFeProc
 	if err := xml.Unmarshal([]byte(bruto), &proc); err == nil {
 		inf = proc.NFe.Inf
-		chaveProt = strings.TrimSpace(proc.Prot.Inf.ChNFe)
+		chaveProt = soDocumento(proc.Prot.Inf.ChNFe)
 		protocolo = strings.TrimSpace(proc.Prot.Inf.NProt)
 		situacao = strings.TrimSpace(proc.Prot.Inf.CStat)
 	} else {
@@ -426,14 +428,14 @@ func LerNFe(conteudo []byte) (*NFeLida, error) {
 	}
 
 	numero := strings.TrimSpace(inf.Ide.NNF)
-	cnpj := soDigitos(firstNonEmpty(inf.Emit.CNPJ, inf.Emit.CPF))
+	cnpj := soDocumento(firstNonEmpty(inf.Emit.CNPJ, inf.Emit.CPF))
 	if numero == "" || cnpj == "" {
 		return nil, errorsuc.NewValidationError(
 			"o XML foi lido mas não traz os dados da nota (número e CNPJ do emitente). " +
 				"Confira se o arquivo é o XML completo da NF-e e não está truncado")
 	}
 
-	chave := soDigitos(strings.TrimPrefix(strings.TrimSpace(inf.ID), "NFe"))
+	chave := soDocumento(strings.TrimPrefix(strings.TrimSpace(inf.ID), "NFe"))
 	if chave == "" {
 		chave = chaveProt
 	}
@@ -461,7 +463,7 @@ func LerNFe(conteudo []byte) (*NFeLida, error) {
 		EmitenteCodigoMunicipio:   soDigitos(inf.Emit.EnderEmit.CMun),
 		EmitenteCEP:               soDigitos(inf.Emit.EnderEmit.CEP),
 		EmitenteFone:              soDigitos(inf.Emit.EnderEmit.Fone),
-		DestinatarioCNPJ:          soDigitos(firstNonEmpty(inf.Dest.CNPJ, inf.Dest.CPF)),
+		DestinatarioCNPJ:          soDocumento(firstNonEmpty(inf.Dest.CNPJ, inf.Dest.CPF)),
 		ValorProdutos:             dec(inf.Total.ICMSTot.VProd),
 		ValorFrete:                dec(inf.Total.ICMSTot.VFrete),
 		ValorSeguro:               dec(inf.Total.ICMSTot.VSeg),
@@ -663,6 +665,11 @@ func lerDataNFe(s string) time.Time {
 	}
 	return t
 }
+
+// soDocumento limpa CNPJ/CPF e chave de acesso guardando as letras do CNPJ
+// alfanumérico (e da chave do emitente que o tem). soDigitos é para o resto
+// (CFOP, CEP, telefone, código do município).
+func soDocumento(s string) string { return validation.LimparDocumento(s) }
 
 func soDigitos(s string) string {
 	var b strings.Builder

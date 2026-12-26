@@ -118,7 +118,9 @@ func (h *ItemSupplierHandler) DownloadQualityReport(w http.ResponseWriter, r *ht
 		return
 	}
 	if len(report.Content) == 0 {
-		jsonError(w, http.StatusNotFound, "laudo sem anexo")
+		// O laudo da entrega ou da inspeção fica no módulo de arquivos.
+		a, c, err := h.uc.AbrirArquivoDoLaudo(r.Context(), id)
+		servir(w, r, a, c, err)
 		return
 	}
 	contentType := "application/octet-stream"

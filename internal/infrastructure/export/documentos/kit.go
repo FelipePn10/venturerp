@@ -13,6 +13,7 @@ import (
 
 	uc "github.com/FelipePn10/panossoerp/internal/application/usecase/impressao_uc"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/export/pdfkit"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 	"github.com/shopspring/decimal"
 )
 
@@ -179,21 +180,7 @@ func juntar(sep string, partes ...string) string {
 	return strings.Join(out, sep)
 }
 
-func cnpj(s string) string {
-	d := strings.Map(func(r rune) rune {
-		if r >= '0' && r <= '9' {
-			return r
-		}
-		return -1
-	}, s)
-	switch len(d) {
-	case 14:
-		return d[0:2] + "." + d[2:5] + "." + d[5:8] + "/" + d[8:12] + "-" + d[12:]
-	case 11:
-		return d[0:3] + "." + d[3:6] + "." + d[6:9] + "-" + d[9:]
-	}
-	return strings.TrimSpace(s)
-}
+func cnpj(s string) string { return validation.FormatarDocumento(s) }
 
 func cep(s string) string {
 	if len(s) == 8 {

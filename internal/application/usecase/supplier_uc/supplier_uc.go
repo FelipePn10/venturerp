@@ -24,9 +24,16 @@ type SupplierUseCase struct {
 	// TransportadoraAtiva diz se o fornecedor tem perfil de transportadora
 	// ativo (VSUP0140). Opcional: sem ele, a conferência não é feita.
 	TransportadoraAtiva func(ctx context.Context, supplierCode int64) (bool, error)
+	// PendenciasParaInativar diz o que impede inativar o fornecedor (contrato
+	// ativo, pedido em aberto) e o que só vira aviso (título, reclamação).
+	// Opcional: sem ele, a conferência não é feita.
+	PendenciasParaInativar func(ctx context.Context, supplierCode int64) (bloqueios, avisos []string, err error)
 	// TabelasDeCompra traduz o id da tabela de preço do vínculo no código.
 	// Opcional: sem ele, as defaults não trazem tabela de preço.
 	TabelasDeCompra ports.TabelaDeCompraPorID
+	// ClasseIQF traz a classe do IQF e o efeito dela nas compras. Opcional:
+	// sem ela, as defaults não trazem IQF.
+	ClasseIQF ports.ClasseIQFProvider
 	// receita consulta o CNPJ na Receita (situação, regime, endereço). Opcional.
 	receita cnpjservice.Provider
 	// Arquivos abre o anexo dos documentos. Opcional: sem ele, o download responde que o armazenamento não está configurado.
@@ -257,6 +264,7 @@ func (uc *SupplierUseCase) UpdateSupplier(ctx context.Context, dto request.Updat
 	}
 
 	s.CorporateCode = dto.CorporateCode
+	var avisosInativar []string
 	if dto.IsActive != nil {
 		// Fornecedor inativo com transportadora ativa faria a NF-e e a carga
 		// usarem um cadastro que ninguém mais mantém.
@@ -268,6 +276,16 @@ func (uc *SupplierUseCase) UpdateSupplier(ctx context.Context, dto request.Updat
 			if ativa {
 				return nil, errorsuc.NewConflictError("este fornecedor é uma transportadora ativa: inative-a primeiro na VSUP0140 (Cadastro de Transportadora)")
 			}
+		}
+		if s.IsActive && !*dto.IsActive && uc.PendenciasParaInativar != nil {
+			bloqueios, av, err := uc.PendenciasParaInativar(ctx, s.Code)
+			if err != nil {
+				return nil, err
+			}
+			if len(bloqueios) > 0 {
+				return nil, errorsuc.NewConflictError("o fornecedor ainda gera compra e não pode ser inativado: " + strings.Join(bloqueios, "; "))
+			}
+			avisosInativar = av
 		}
 		s.IsActive = *dto.IsActive
 	}
@@ -320,7 +338,9 @@ func (uc *SupplierUseCase) UpdateSupplier(ctx context.Context, dto request.Updat
 			return nil, fmt.Errorf("propagating state registration: %w", perr)
 		}
 	}
-	return toSupplierResponse(updated), nil
+	resp := toSupplierResponse(updated)
+	resp.Avisos = append(resp.Avisos, avisosInativar...)
+	return resp, nil
 }
 
 // DeleteSupplier hard-deletes a supplier. Blocked (friendly error) when purchase

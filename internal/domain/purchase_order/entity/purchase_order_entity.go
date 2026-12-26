@@ -143,7 +143,11 @@ type PurchaseOrderItem struct {
 	ProductionOrderID         *int64
 	PurchaseRequisitionCode   *int64
 	PurchaseRequisitionItemID *int64
-	UtilizationType           *string // INDUSTRIALIZACAO | CONSUMO | IMOBILIZADO
+	// ReservadoDaRequisicao é o saldo da requisição que esta linha levou: o
+	// cancelamento devolve no máximo isto. Zero com requisição ligada faz a
+	// gravação reservar a quantidade da linha.
+	ReservadoDaRequisicao decimal.Decimal
+	UtilizationType       *string // INDUSTRIALIZACAO | CONSUMO | IMOBILIZADO
 
 	IsActive  bool
 	CreatedAt time.Time

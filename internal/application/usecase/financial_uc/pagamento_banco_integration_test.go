@@ -127,6 +127,17 @@ func TestPagamentoPeloBanco(t *testing.T) {
 	if _, err := uc.CodigoBarras(a.Ctx, guia, linhaDeTributo("858"+"00001555882"+"38500000000000000000000000000")); err != nil {
 		t.Fatal(err)
 	}
+	// Código de barras incluído depois da aprovação devolve o título à
+	// aprovação: o aprovador não tinha visto este boleto.
+	m = porID(must(uc.Titulos(a.Ctx, conta, "")))
+	if !strings.Contains(m[forn].Problema, "não aprovado") || !strings.Contains(m[guia].Problema, "não aprovado") {
+		t.Fatalf("título aprovado continuou aprovado depois de ganhar o código de barras: %+v / %+v", m[forn], m[guia])
+	}
+	for _, id := range []int64{forn, guia} {
+		if _, err := pool.Exec(bg, `UPDATE contas_pagar SET status='APROVADO', status_aprovacao='APROVADO', aprovado_por=$2, data_aprovacao=NOW() WHERE id=$1`, id, ator); err != nil {
+			t.Fatal(err)
+		}
+	}
 	m = porID(must(uc.Titulos(a.Ctx, conta, "")))
 	if m[forn].Meio != pagamento.Boleto || m[guia].Meio != pagamento.Tributo || m[forn].Problema != "" {
 		t.Fatalf("depois da linha digitável: %+v / %+v", m[forn], m[guia])

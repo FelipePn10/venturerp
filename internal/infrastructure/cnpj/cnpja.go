@@ -7,6 +7,7 @@ import (
 
 	"github.com/FelipePn10/panossoerp/internal/domain/cnpj/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/cnpj/service"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // cnpjaProvider adapts the CNPJá Open API (open.cnpja.com/office/{cnpj}). It
@@ -67,7 +68,7 @@ type cnpjaResponse struct {
 }
 
 func (p *cnpjaProvider) Lookup(ctx context.Context, cnpj string) (*entity.Company, error) {
-	digits := onlyDigits(cnpj)
+	digits := validation.LimparDocumento(cnpj)
 	var r cnpjaResponse
 	if err := doGET(ctx, p.http, p.base+"/office/"+digits, &r); err != nil {
 		return nil, err

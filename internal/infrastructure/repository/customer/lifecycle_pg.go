@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +19,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/database/pgutil"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/database/sqlc"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 var _ domainrepo.CustomerLifecycleRepository = (*CustomerRepositorySQLC)(nil)
@@ -97,8 +97,6 @@ func (r *CustomerRepositorySQLC) SaveCreditPolicy(ctx context.Context, p entity.
 	return nil
 }
 
-var naoDigito = regexp.MustCompile(`\D`)
-
 // SellerVolume: o que a empresa vendeu nos 12 meses até today — notas de saída
 // autorizadas, de finalidade normal (devolução é 4) e de tipo que gera receita
 // (bonificação e remessa não contam).
@@ -127,14 +125,14 @@ func (r *CustomerRepositorySQLC) GroupCustomerCodes(ctx context.Context, docType
 	if err != nil {
 		return nil, err
 	}
-	digitos := naoDigito.ReplaceAllString(document, "")
+	digitos := validation.LimparDocumento(document) // guarda as letras do CNPJ alfanumérico
 	if docType != entity.DocumentCNPJ || len(digitos) != 14 {
 		return nil, nil
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT code FROM customers
 		 WHERE enterprise_id = $1 AND document_type = 'CNPJ'
-		   AND LEFT(regexp_replace(document_number, '\D', '', 'g'), 8) = $2
+		   AND LEFT(regexp_replace(upper(document_number), '[^0-9A-Z]', '', 'g'), 8) = $2
 		 ORDER BY code`, empresa, digitos[:8])
 	if err != nil {
 		return nil, fmt.Errorf("lendo o grupo econômico: %w", err)
@@ -343,7 +341,7 @@ func (r *CustomerRepositorySQLC) FindCustomerByDocumentDigits(ctx context.Contex
 	var name string
 	err = r.pool.QueryRow(ctx, `
 		SELECT code, name FROM customers
-		 WHERE enterprise_id = $1 AND regexp_replace(document_number, '\D', '', 'g') = $2
+		 WHERE enterprise_id = $1 AND regexp_replace(upper(document_number), '[^0-9A-Z]', '', 'g') = $2
 		 ORDER BY code LIMIT 1`, empresa, digits).Scan(&code, &name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, "", false, nil

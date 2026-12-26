@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 )
 
 // PurchaseOrderResponse is the API representation of a purchase order header.
@@ -160,4 +161,33 @@ type ApprovePurchaseOrderResponse struct {
 	AppliedAmount         float64                `json:"applied_amount"`
 	AppliedCeiling        float64                `json:"applied_ceiling"`
 	Message               string                 `json:"message"`
+}
+
+// ConferenciaDoRecebimentoResponse: o que a conferência da doca gravou. Sem
+// Recebimento quando nada entrou no estoque (só divergências).
+type ConferenciaDoRecebimentoResponse struct {
+	ConferenciaID int64                         `json:"conference_id"`
+	Recebimento   *PurchaseOrderReceiptResponse `json:"receipt,omitempty"`
+	Divergencias  []DivergenciaDaConferencia    `json:"divergences"`
+	// Confirmadas: o que a nota já tinha lançado e a doca confirmou.
+	Confirmadas []QuantidadeDaLinha `json:"confirmed,omitempty"`
+	// Retiradas: o que a nota lançou e não chegou bom — saiu do estoque.
+	Retiradas []QuantidadeDaLinha `json:"removed,omitempty"`
+	Avisos    []string            `json:"warnings,omitempty"`
+}
+
+type QuantidadeDaLinha struct {
+	PurchaseOrderItemCode int64           `json:"purchase_order_item_code"`
+	ItemCode              int64           `json:"item_code"`
+	Quantity              decimal.Decimal `json:"quantity"`
+}
+
+type DivergenciaDaConferencia struct {
+	ID                    int64           `json:"id"`
+	PurchaseOrderItemCode int64           `json:"purchase_order_item_code"`
+	ItemCode              int64           `json:"item_code"`
+	Type                  string          `json:"divergence_type"`
+	ExpectedQty           decimal.Decimal `json:"expected_qty"`
+	ActualQty             decimal.Decimal `json:"actual_qty"`
+	Notes                 string          `json:"notes"`
 }

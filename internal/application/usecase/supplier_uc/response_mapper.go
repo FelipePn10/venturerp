@@ -3,6 +3,7 @@ package supplier_uc
 import (
 	"github.com/FelipePn10/panossoerp/internal/application/dto/response"
 	"github.com/FelipePn10/panossoerp/internal/domain/supplier/entity"
+	"github.com/google/uuid"
 )
 
 func toSupplierTypeResponse(t *entity.SupplierType) *response.SupplierTypeResponse {
@@ -374,5 +375,15 @@ func toBankAccountResponse(c *entity.SupplierBankAccount) *response.SupplierBank
 		Account: c.Account, AccountDigit: c.AccountDigit, AccountType: c.AccountType, HolderName: c.HolderName,
 		HolderDocument: c.HolderDocument, PixKeyType: c.PixKeyType, PixKey: c.PixKey, IsDefault: c.IsDefault,
 		IsActive: c.IsActive, CreatedAt: c.CreatedAt,
+		AwaitingConfirmation: c.AguardandoConfirmacao(), ChangedBy: uuidTexto(c.AlteradaPor), ChangedAt: c.AlteradaEm,
+		ConfirmedAt: c.ConfirmadaEm, ConfirmedBy: uuidTexto(c.ConfirmadaPor),
 	}
+}
+
+func uuidTexto(u *uuid.UUID) *string {
+	if u == nil {
+		return nil
+	}
+	s := u.String()
+	return &s
 }

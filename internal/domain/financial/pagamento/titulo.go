@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 	"github.com/shopspring/decimal"
 )
 
@@ -31,10 +32,15 @@ type Titulo struct {
 	// FormaPadraoFornecedor: como o fornecedor declara receber (VSUP0500).
 	FormaPadraoFornecedor string `json:"supplier_payment_method,omitempty"`
 	// FornecedorTemConta: há conta/PIX ativa no cadastro, mas nenhuma é a principal.
-	FornecedorTemConta bool            `json:"supplier_has_account,omitempty"`
-	Meio               Meio            `json:"method,omitempty"`
-	Problema           string          `json:"problem,omitempty"`
-	ValorCodigo        decimal.Decimal `json:"barcode_amount"`
+	FornecedorTemConta bool `json:"supplier_has_account,omitempty"`
+	// ContaAguardandoConfirmacao: a conta/PIX principal do fornecedor foi
+	// incluída ou alterada e outra pessoa ainda não a confirmou (dupla
+	// confirmação da VSUP0500). Sem ela, quem altera o cadastro desviaria o
+	// pagamento sozinho.
+	ContaAguardandoConfirmacao bool            `json:"supplier_account_unconfirmed,omitempty"`
+	Meio                       Meio            `json:"method,omitempty"`
+	Problema                   string          `json:"problem,omitempty"`
+	ValorCodigo                decimal.Decimal `json:"barcode_amount"`
 }
 
 // Resolver escolhe o meio: código de barras (boleto/tributo) primeiro; senão a
@@ -48,6 +54,8 @@ func (t *Titulo) Resolver(bancoEmpresa string) {
 		t.Problema = "título não aprovado"
 	case t.Origem != "FOLHA" && t.FornecedorBloqueado:
 		t.Problema = "fornecedor bloqueado para pagamento (VSUP0500)"
+	case validation.CNPJAlfanumerico(t.CPFCNPJ):
+		t.Problema = MsgCNPJAlfanumerico
 	case t.CodigoBarras != "":
 		t.Meio = Boleto
 		if t.CodigoBarras[0] == '8' {
@@ -91,12 +99,23 @@ func (t *Titulo) resolverFornecedor(bancoEmpresa string) {
 		t.Problema = "informe a linha digitável do boleto ou da guia, ou cadastre a conta/PIX do fornecedor"
 	case d != 11 && d != 14:
 		t.Problema = "fornecedor sem CNPJ/CPF no cadastro"
+	case t.ContaAguardandoConfirmacao:
+		t.Problema = MsgContaAguardandoConfirmacao
 	case t.temConta():
 		t.Meio = MeioPelaConta(bancoEmpresa, t.Banco)
 	default:
 		t.Meio = PIX
 	}
 }
+
+// MsgContaAguardandoConfirmacao: a conta bancária/PIX principal foi incluída
+// ou alterada e espera a confirmação de outra pessoa.
+const MsgContaAguardandoConfirmacao = "a conta bancária/PIX do fornecedor foi incluída ou alterada e aguarda a confirmação de outra pessoa (VSUP0500, aba Financeiro)"
+
+// MsgCNPJAlfanumerico: o CNAB 240 publicado pelos bancos ainda é numérico (a
+// FEBRABAN só tem a v11.0 preliminar com CNPJ alfanumérico — IN RFB 2.229/2024).
+// O título fica fora do arquivo, com o caminho para pagar.
+const MsgCNPJAlfanumerico = "o CNPJ do favorecido tem letras (CNPJ alfanumérico) e o arquivo de pagamento do banco ainda não aceita: pague fora da remessa (PIX ou internet banking)"
 
 // Pagamento monta o registro da remessa (seu número = id do item).
 func (t Titulo) Pagamento(seuNumero string, data time.Time) Pagamento {

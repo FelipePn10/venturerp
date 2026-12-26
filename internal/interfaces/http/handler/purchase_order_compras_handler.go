@@ -19,6 +19,7 @@ type PurchaseOrderComprasHandler struct {
 	AcompanhamentoUC *purchase_order_uc.AcompanhamentoUseCase
 	Historico        *purchase_order_uc.HistoricoPrecoUseCase
 	NotasUC          *purchase_order_uc.NotasDoPedidoUseCase
+	Acompanhar       *purchase_order_uc.AcompanhamentoDoPedidoUseCase
 	Previsao         *purchase_order_uc.PrevisaoPagamentosUseCase
 }
 
@@ -181,6 +182,21 @@ func (h *PurchaseOrderComprasHandler) Notas(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	out, err := h.NotasUC.Execute(r.Context(), code)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, out)
+}
+
+// AcompanhamentoDoPedido: GET /api/purchase-order/{code}/historico — avisos,
+// divergências, inspeção e reclamações do pedido.
+func (h *PurchaseOrderComprasHandler) AcompanhamentoDoPedido(w http.ResponseWriter, r *http.Request) {
+	code, ok := codigoPedido(w, r)
+	if !ok {
+		return
+	}
+	out, err := h.Acompanhar.Execute(r.Context(), code)
 	if err != nil {
 		security.RespondUseCaseError(w, err)
 		return

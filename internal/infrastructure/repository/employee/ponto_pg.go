@@ -156,7 +156,7 @@ func (p *Ponto) Importar(ctx context.Context, nome, sha string, a *ponto.AFD, by
 	defer tx.Rollback(ctx)
 	if a.CNPJ != "" {
 		var cnpj string
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(regexp_replace(cnpj_empresa, '\D', '', 'g'), '') FROM fiscal_configs WHERE enterprise_id = $1`, empresa).
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(regexp_replace(upper(cnpj_empresa), '[^0-9A-Z]', '', 'g'), '') FROM fiscal_configs WHERE enterprise_id = $1`, empresa).
 			Scan(&cnpj); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}

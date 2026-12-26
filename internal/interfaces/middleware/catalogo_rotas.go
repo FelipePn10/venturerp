@@ -69,9 +69,12 @@ var rotasPorModulo = []struct {
 	{"/api/procurement/receiving-inspection-orders", acesso.Qualidade},
 	{"/api/procurement/receiving-inspection-routes", acesso.Qualidade},
 	{"/api/procurement/receiving-inspections", acesso.Qualidade},
-	{"/api/procurement/receiving-divergences", acesso.Qualidade},
+	// Divergência do recebimento: o recebimento registra e o comprador decide
+	// (VAVR0200) — Suprimentos. A leitura é de referência (qualidade, PCP).
+	{"/api/procurement/receiving-divergences", acesso.Suprimentos},
 	{"/api/procurement/supplier-homologations", acesso.Qualidade},
 	{"/api/procurement/supplier-scorecards", acesso.Qualidade},
+	{"/api/procurement/supplier-evaluation", acesso.Qualidade},
 	// Estoque, almoxarifado e expedição
 	{"/api/stock", acesso.Estoque},
 	{"/api/stock-remnants", acesso.Estoque},
@@ -180,6 +183,13 @@ var leituraDeReferencia = []string{
 	// Documento controlado (desenho, instrução): todo perfil lê — o operador no
 	// posto, a engenharia no item, o PCP na OF. Gravar e aprovar é da Qualidade.
 	"/api/quality/documentos",
+	// Divergências do recebimento: a qualidade, o PCP e o financeiro consultam.
+	"/api/procurement/receiving-divergences",
+	// Listas dos campos de origem do pedido de compra (VPDC0200). Só a lista;
+	// o detalhe fica no módulo do documento. O pedido de venda NÃO entra: traz
+	// preço e cliente (informação comercial); a nota de entrada também não
+	// (CNPJ, impostos, parcelas) — a VFIN0200 usa a busca enxuta do Financeiro.
+	"/api/planned-order/list", "/api/production-order/list",
 }
 
 // rotasLivres valem para qualquer usuário autenticado, com ou sem perfil: o
@@ -241,7 +251,10 @@ var acoesEspeciais = []struct {
 	acao   acesso.Acao
 }{
 	// Aprovação e liberação
-	{http.MethodPost, regexp.MustCompile(`^/api/purchase-order/[^/]+/(approve|authorize)$`), acesso.Aprovar},
+	{http.MethodPost, regexp.MustCompile(`^/api/purchase-order/[^/]+/approve$`), acesso.Aprovar},
+	// Autorizar a alçada (valor acima do limite ou fornecedor de IQF restrito)
+	// é permissão própria — antes só o papel ADMIN autorizava.
+	{http.MethodPost, regexp.MustCompile(`^/api/purchase-order/[^/]+/authorize$`), acesso.Autorizar},
 	{http.MethodPost, regexp.MustCompile(`^/api/purchase-order/suggestions/[^/]+/approve$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/financial/contas-pagar/[^/]+/(approve|reject)$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/fiscal/entries/[^/]+/approve$`), acesso.Aprovar},
@@ -249,6 +262,10 @@ var acoesEspeciais = []struct {
 	{http.MethodPost, regexp.MustCompile(`^/api/sales-quotation/[^/]+/release$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/quality/amostragem/estados/liberar$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/quality/lotes/[^/]+/decisao$`), acesso.Aprovar},
+	// Rotas antigas que chamam a mesma decisão de uso do lote: sem isto o
+	// inspetor decidia o próprio lote pelo caminho de compatibilidade.
+	{http.MethodPost, regexp.MustCompile(`^/api/procurement/receiving-inspection-orders/[^/]+/analysis$`), acesso.Aprovar},
+	{http.MethodPost, regexp.MustCompile(`^/api/procurement/receiving-inspections/[^/]+/disposition$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/quality/lotes/[^/]+/cancelar$`), acesso.Excluir},
 	{http.MethodPost, regexp.MustCompile(`^/api/quality/capas/[^/]+/encerrar$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/quality/capas/[^/]+/cancelar$`), acesso.Excluir},
@@ -260,6 +277,35 @@ var acoesEspeciais = []struct {
 	{http.MethodPost, regexp.MustCompile(`^/api/contratos-venda/[^/]+/situacao$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/devolucoes-venda/[^/]+/cancelamento$`), acesso.Excluir},
 	{http.MethodPost, regexp.MustCompile(`^/api/pos-venda/os/[^/]+/faturamento$`), acesso.Aprovar},
+	// Tratar a recusa do fornecedor decide o IQF, assume perda ou abre cobrança nova.
+	{http.MethodPost, regexp.MustCompile(`^/api/pos-venda/recuperacoes/[^/]+/tratamento$`), acesso.Aprovar},
+	// Decidir a divergência do recebimento (VAVR0200) é do comprador; quem
+	// recebe só registra.
+	{http.MethodPatch, regexp.MustCompile(`^/api/procurement/receiving-divergences/[^/]+/resolution$`), acesso.Aprovar},
+	// Ativar, suspender, encerrar ou cancelar o contrato de fornecedor é
+	// liberação: o contrato ativo gera pedido aprovado sozinho na alçada.
+	{http.MethodPatch, regexp.MustCompile(`^/api/procurement/supplier-contracts/[^/]+/status$`), acesso.Aprovar},
+	// O valor do índice econômico entra no reajuste de todo contrato que o usa:
+	// lançar ou apagar à mão é de quem aprova (buscar o oficial segue IA).
+	{http.MethodPut, regexp.MustCompile(`^/api/procurement/economic-indices/[^/]+/values$`), acesso.Aprovar},
+	{http.MethodDelete, regexp.MustCompile(`^/api/procurement/economic-indices/[^/]+/values/[^/]+$`), acesso.Aprovar},
+	// A tolerância de compra (VPCT0100) é o controle que bloqueia a nota acima
+	// do pedido: configurá-la ou apagá-la é de quem aprova. Simular é livre.
+	{http.MethodPost, regexp.MustCompile(`^/api/purchase-order-tolerances(/|)$`), acesso.Aprovar},
+	{http.MethodPut, regexp.MustCompile(`^/api/purchase-order-tolerances(/|)$`), acesso.Aprovar},
+	{http.MethodDelete, regexp.MustCompile(`^/api/purchase-order-tolerances/[^/]+$`), acesso.Aprovar},
+	// Levantar o bloqueio do fornecedor (pedido, recebimento, pagamento) ou do
+	// item×fornecedor destrava compra ou pagamento: é de quem aprova. Bloquear
+	// segue incluir/alterar.
+	{http.MethodPatch, regexp.MustCompile(`^/api/suppliers/[^/]+/unblock$`), acesso.Aprovar},
+	{http.MethodPost, regexp.MustCompile(`^/api/item-suppliers/[^/]+/unblock$`), acesso.Aprovar},
+	// Homologar o fornecedor e corrigir à mão a nota do IQF (que decide o
+	// bloqueio por classe) são decisões da Qualidade; remover a correção volta
+	// à nota calculada (excluir).
+	{http.MethodPost, regexp.MustCompile(`^/api/procurement/supplier-homologations$`), acesso.Aprovar},
+	{http.MethodPut, regexp.MustCompile(`^/api/procurement/supplier-evaluation/corrections$`), acesso.Aprovar},
+	// Confirmar a conta bancária do fornecedor libera o pagamento nela.
+	{http.MethodPost, regexp.MustCompile(`^/api/suppliers/bank-accounts/[^/]+/confirm$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/quality/certificados/[^/]+/cancelar$`), acesso.Excluir},
 	{http.MethodPost, regexp.MustCompile(`^/api/quality/documentos/[^/]+/aprovar$`), acesso.Aprovar},
 	{http.MethodPost, regexp.MustCompile(`^/api/password-change-requests/[^/]+/(approve|reject)$`), acesso.Aprovar},
@@ -287,6 +333,21 @@ type ClassificacaoDeRota struct {
 	Conhecida         bool
 }
 
+// rotasDeOutroModulo: a rota que, dentro do prefixo de um módulo, é decisão
+// de outra área — o prefixo não separa porque o id vem no meio do caminho.
+var rotasDeOutroModulo = []struct {
+	metodo string
+	padrao *regexp.Regexp
+	modulo acesso.Modulo
+}{
+	// Confirmar a conta bancária/PIX do fornecedor (dupla confirmação): o
+	// cadastro inclui e altera; quem libera o pagamento nela é o Financeiro.
+	{http.MethodPost, regexp.MustCompile(`^/api/suppliers/bank-accounts/[^/]+/confirm$`), acesso.Financeiro},
+	// Busca das notas de entrada para o título a pagar (VFIN0200): número,
+	// emitente, data e valor — o que o financeiro já vê no título.
+	{http.MethodGet, regexp.MustCompile(`^/api/fiscal/entries/lookup$`), acesso.Financeiro},
+}
+
 // ClassificarRota decide módulo e ação de uma requisição.
 func ClassificarRota(metodo, caminho string) ClassificacaoDeRota {
 	caminho = strings.TrimRight(caminho, "/")
@@ -307,6 +368,12 @@ func ClassificarRota(metodo, caminho string) ClassificacaoDeRota {
 	}
 	if !c.Conhecida {
 		return c
+	}
+	for _, o := range rotasDeOutroModulo {
+		if o.metodo == metodo && o.padrao.MatchString(caminho) {
+			c.Modulo = o.modulo
+			break
+		}
 	}
 	for _, e := range acoesEspeciais {
 		if (e.metodo == "" || e.metodo == metodo) && e.padrao.MatchString(caminho) {

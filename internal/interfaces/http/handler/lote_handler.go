@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/lote_uc"
 	dom "github.com/FelipePn10/panossoerp/internal/domain/quality/lote"
 	"github.com/FelipePn10/panossoerp/internal/interfaces/http/handler/security"
@@ -148,14 +151,28 @@ func (h *LoteHandler) VincularLaudo(w http.ResponseWriter, r *http.Request) {
 		security.RespondError(w, http.StatusBadRequest, "lote inválido")
 		return
 	}
+	// Liga um laudo já registrado (quality_report_id) ou grava o laudo novo
+	// que veio com o material (arquivo_id, já enviado).
 	var dto struct {
-		QualityReportID int64 `json:"quality_report_id"`
+		QualityReportID int64   `json:"quality_report_id"`
+		ArquivoID       string  `json:"arquivo_id"`
+		Notes           *string `json:"notes"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&dto); err != nil || dto.QualityReportID <= 0 {
-		security.RespondError(w, http.StatusBadRequest, "informe o laudo (quality_report_id)")
+	if err := json.NewDecoder(r.Body).Decode(&dto); err != nil || (dto.QualityReportID <= 0 && dto.ArquivoID == "") {
+		security.RespondError(w, http.StatusBadRequest, "informe o laudo")
 		return
 	}
-	if err := h.uc.VincularRelatorio(r.Context(), id, dto.QualityReportID); err != nil {
+	if dto.ArquivoID != "" {
+		arq, err := uuid.Parse(dto.ArquivoID)
+		if err != nil {
+			security.RespondError(w, http.StatusBadRequest, "arquivo do laudo inválido")
+			return
+		}
+		if err := h.uc.NovoLaudo(r.Context(), id, arq, dto.Notes); err != nil {
+			security.RespondUseCaseError(w, err)
+			return
+		}
+	} else if err := h.uc.VincularRelatorio(r.Context(), id, dto.QualityReportID); err != nil {
 		security.RespondUseCaseError(w, err)
 		return
 	}
@@ -179,4 +196,49 @@ func (h *LoteHandler) DesvincularLaudo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Fila: os lotes na ordem de trabalho (produção parada primeiro).
+func (h *LoteHandler) Fila(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	item, ok1 := itemDaConsulta(r)
+	fornecedor, ok2 := inteiroDaConsulta(r, "fornecedor")
+	if !ok1 || !ok2 {
+		security.RespondError(w, http.StatusBadRequest, "filtro inválido")
+		return
+	}
+	out, err := h.uc.Fila(r.Context(), lote_uc.FiltroDaFila{Status: q.Get("status"), Origem: q.Get("origem"), ItemCode: item, SupplierCode: fornecedor})
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, out)
+}
+
+// Contexto: plano de amostragem, histórico, OFs que esperam, fotos e o que
+// nasceu da rejeição.
+func (h *LoteHandler) Contexto(w http.ResponseWriter, r *http.Request) {
+	id, ok := idDaRota(r, "id")
+	if !ok {
+		security.RespondError(w, http.StatusBadRequest, "lote inválido")
+		return
+	}
+	out, err := h.uc.Contexto(r.Context(), id)
+	if err != nil {
+		security.RespondUseCaseError(w, err)
+		return
+	}
+	security.RespondJSON(w, http.StatusOK, out)
+}
+
+// BaixarFoto: a foto da conferência da chegada do lote.
+func (h *LoteHandler) BaixarFoto(w http.ResponseWriter, r *http.Request) {
+	id, ok := idDaRota(r, "id")
+	arq, err := uuid.Parse(chi.URLParam(r, "arquivo"))
+	if !ok || err != nil {
+		security.RespondError(w, http.StatusBadRequest, "arquivo inválido")
+		return
+	}
+	a, c, err := h.uc.AbrirFoto(r.Context(), id, arq)
+	servir(w, r, a, c, err)
 }

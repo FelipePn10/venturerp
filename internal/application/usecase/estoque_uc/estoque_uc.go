@@ -44,6 +44,9 @@ type UseCase struct {
 	Compras    RequisicoesDeCompra
 	Planejadas OrdensPlanejadas
 	Aprovacoes AprovacoesDeRequisicao
+	// Fornecedores confere o fornecedor da consignação recebida: inativo ou
+	// bloqueado para recebimento (VSUP0500) não entrega material.
+	Fornecedores ports.SupplierPurchasingDefaultsProvider
 }
 
 func (uc *UseCase) podeMovimentar(ctx context.Context) error {

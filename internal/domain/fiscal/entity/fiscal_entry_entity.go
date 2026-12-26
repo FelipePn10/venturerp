@@ -116,7 +116,11 @@ type FiscalEntryItem struct {
 	ItemSupplierID   *int64
 	SupplierItemCode *string
 	// LembrarVinculo: ao gravar, memoriza o código do fornecedor para este item.
-	LembrarVinculo     bool
+	LembrarVinculo bool
+	// VinculoAprendido: o vínculo foi marcado pelo sistema (item resolvido pela
+	// linha do pedido citada na NF-e), não pela pessoa. Se o código não puder
+	// ser memorizado, a nota entra sem memorizar — não é recusada.
+	VinculoAprendido   bool
 	ResolutionStrategy *string
 	ResolvedAt         *time.Time
 	UOM                *string

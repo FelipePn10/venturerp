@@ -28,6 +28,8 @@ type UploadNFEEntryUseCase struct {
 	PurchaseOrders porepo.PurchaseOrderRepository
 	Tolerances     ports.PurchaseToleranceEvaluator
 	SupplierItems  ports.ItemSupplierResolver
+	// Avisos abre o aviso de recebimento previsto pela nota (nil: não abre).
+	Avisos repository.AvisoPelaNotaRepository
 }
 
 func (uc *UploadNFEEntryUseCase) Execute(ctx context.Context, dto request.UploadNFEDTO) (*response.FiscalEntryResponse, error) {
@@ -167,6 +169,7 @@ func (uc *UploadNFEEntryUseCase) ExecuteFile(ctx context.Context, conteudo []byt
 	if _, err = uc.Docs.CreateEntryDocument(ctx, entry); err != nil {
 		return nil, err
 	}
+	warnings = append(warnings, abrirAvisoDaNota(ctx, uc.Avisos, entry.ID)...)
 	doc, err := uc.Docs.GetEntryDocument(ctx, entry.ID)
 	if err != nil {
 		return nil, err
@@ -177,4 +180,21 @@ func (uc *UploadNFEEntryUseCase) ExecuteFile(ctx context.Context, conteudo []byt
 
 func (uc *UploadNFEEntryUseCase) servico() *EntradaServico {
 	return &EntradaServico{Docs: uc.Docs, Fiscal: uc.Repo, Tolerancias: uc.Tolerances}
+}
+
+// abrirAvisoDaNota: a nota do fornecedor com linhas de pedido é o aviso de que
+// a mercadoria está a caminho — a portaria só confirma a chegada e a doca
+// confere contra ela. Falhar aqui não desfaz a nota: vira aviso para a pessoa.
+func abrirAvisoDaNota(ctx context.Context, avisos repository.AvisoPelaNotaRepository, entryID int64) []string {
+	if avisos == nil {
+		return nil
+	}
+	av, err := avisos.AbrirAvisoDaNota(ctx, entryID)
+	if err != nil {
+		return []string{"o aviso de recebimento desta nota não foi aberto (" + err.Error() + "): abra-o na VAVR0200"}
+	}
+	if av != nil && av.Novo {
+		return []string{fmt.Sprintf("aberto o aviso de recebimento %d para o recebimento registrar a chegada (VAVR0200)", av.Numero)}
+	}
+	return nil
 }

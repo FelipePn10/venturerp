@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"time"
 
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
@@ -140,13 +141,13 @@ func (r *SupplierRepositorySQLC) UnblockSupplier(ctx context.Context, code int64
 
 const colunasConta = `c.id, c.supplier_id, c.bank_code, c.agency, c.agency_digit, c.account, c.account_digit,
 	c.account_type, c.holder_name, c.holder_document, c.pix_key_type, c.pix_key, c.is_default, c.is_active,
-	c.created_at, c.created_by`
+	c.created_at, c.created_by, c.alterada_por, c.alterada_em, c.confirmada_em, c.confirmada_por`
 
 func lerConta(row pgx.Row) (*entity.SupplierBankAccount, error) {
 	var c entity.SupplierBankAccount
 	if err := row.Scan(&c.ID, &c.SupplierID, &c.BankCode, &c.Agency, &c.AgencyDigit, &c.Account, &c.AccountDigit,
 		&c.AccountType, &c.HolderName, &c.HolderDocument, &c.PixKeyType, &c.PixKey, &c.IsDefault, &c.IsActive,
-		&c.CreatedAt, &c.CreatedBy); err != nil {
+		&c.CreatedAt, &c.CreatedBy, &c.AlteradaPor, &c.AlteradaEm, &c.ConfirmadaEm, &c.ConfirmadaPor); err != nil {
 		return nil, err
 	}
 	return &c, nil
@@ -301,6 +302,51 @@ func (r *SupplierRepositorySQLC) DeactivateBankAccount(ctx context.Context, id i
 		}
 		return nil
 	})
+}
+
+// ConfirmBankAccount: outra pessoa da empresa confere a conta incluída ou
+// alterada (dupla confirmação). O gatilho da migração 584 também recusa a
+// confirmação de quem alterou, por qualquer caminho.
+func (r *SupplierRepositorySQLC) ConfirmBankAccount(ctx context.Context, id int64) (*entity.SupplierBankAccount, error) {
+	empresa, err := tenant.ID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ator, err := uuid.Parse(tenant.Ator(ctx))
+	if err != nil {
+		return nil, errorsuc.ErrUnauthorized
+	}
+	var c *entity.SupplierBankAccount
+	err = r.comAutor(ctx, "confirmação da conta bancária", func(tx pgx.Tx) error {
+		atual, err := lerConta(tx.QueryRow(ctx, `SELECT `+colunasConta+` FROM supplier_bank_accounts c
+			 WHERE c.id = $1 AND c.enterprise_id = $2 AND c.is_active FOR UPDATE`, id, empresa))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorsuc.NewNotFoundError(fmt.Sprintf("conta bancária %d não encontrada", id))
+		}
+		if err != nil {
+			return err
+		}
+		if !atual.AguardandoConfirmacao() {
+			return errorsuc.NewConflictError("esta conta bancária já está confirmada")
+		}
+		// Quem mexeu nos dados de pagamento desde a última confirmação, e não só
+		// o último, não confirma (a trava do banco também recusa; aqui sai com o
+		// motivo, em vez do erro genérico da restrição).
+		var mexeu bool
+		if err := tx.QueryRow(ctx, `SELECT $2 = ANY(alterada_por_todos) FROM supplier_bank_accounts WHERE id = $1`, id, ator).Scan(&mexeu); err != nil {
+			return err
+		}
+		if mexeu || (atual.AlteradaPor != nil && *atual.AlteradaPor == ator) {
+			return errorsuc.NewValidationError("você incluiu ou alterou esta conta bancária: a confirmação tem de ser de outra pessoa")
+		}
+		c, err = lerConta(tx.QueryRow(ctx, `UPDATE supplier_bank_accounts AS c SET confirmada_em = NOW(), confirmada_por = $3
+			 WHERE c.id = $1 AND c.enterprise_id = $2 RETURNING `+colunasConta, id, empresa, ator))
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 func (r *SupplierRepositorySQLC) GetDefaultBankAccount(ctx context.Context, supplierCode int64) (*entity.SupplierBankAccount, error) {

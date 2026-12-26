@@ -33,7 +33,7 @@ func (uc *ManifestarDestinatarioUseCase) Execute(ctx context.Context, dto Manife
 	if !tiposManifestacao[tipo] {
 		return nil, errorsuc.NewValidationError("tipo de manifestação inválido: ciencia, confirmacao, desconhecimento ou nao_realizada")
 	}
-	if len(soDigitos(dto.ChaveNFe)) != 44 {
+	if len(soDocumento(dto.ChaveNFe)) != 44 {
 		return nil, errorsuc.NewValidationError("a chave de acesso deve ter 44 dígitos")
 	}
 	if (tipo == "desconhecimento" || tipo == "nao_realizada") && len([]rune(strings.TrimSpace(dto.Justificativa))) < 15 {
@@ -45,7 +45,7 @@ func (uc *ManifestarDestinatarioUseCase) Execute(ctx context.Context, dto Manife
 	}
 	return cli.ManifestarDestinatario(ctx, focusnfe.ManifestacaoPayload{
 		CNPJ:          cfg.CnpjEmpresa,
-		ChaveNFe:      soDigitos(dto.ChaveNFe),
+		ChaveNFe:      soDocumento(dto.ChaveNFe),
 		Tipo:          tipo,
 		Justificativa: strings.TrimSpace(dto.Justificativa),
 	})

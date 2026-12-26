@@ -16,6 +16,7 @@ import (
 	domainrepo "github.com/FelipePn10/panossoerp/internal/domain/procurement/repository"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -130,20 +131,30 @@ func (r *Repository) UpdateRecordStatus(ctx context.Context, id int64, status en
 }
 
 func (r *Repository) CreateSupplierScorecard(ctx context.Context, s *entity.SupplierScorecard) (*entity.SupplierScorecard, error) {
-	s.OverallScore = (s.QualityScore * 0.40) + (s.DeliveryScore * 0.30) + (s.CommercialScore * 0.20) + (s.ServiceScore * 0.10)
 	emp, err := empresa(ctx)
 	if err != nil {
 		return nil, err
 	}
+	// A foto automática não troca nem duplica a do período: se já existe,
+	// devolve (nil, nil).
+	conflito := ""
+	if s.Automatico {
+		conflito = " ON CONFLICT (enterprise_code, supplier_code, period_start, period_end) DO NOTHING"
+	}
 	err = r.pool.QueryRow(ctx, `
 		INSERT INTO supplier_scorecard_snapshots
 			(supplier_code, period_start, period_end, quality_score, delivery_score, commercial_score,
-			 service_score, overall_score, total_receipts, rejected_receipts, late_receipts, notes, created_by, enterprise_code)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			 service_score, overall_score, total_receipts, rejected_receipts, late_receipts, notes, created_by, enterprise_code,
+			 quantity_score, documentation_score, price_score, rnc_count, classe, automatico)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`+conflito+`
 		RETURNING id, created_at`,
 		s.SupplierCode, s.PeriodStart, s.PeriodEnd, s.QualityScore, s.DeliveryScore, s.CommercialScore,
 		s.ServiceScore, s.OverallScore, s.TotalReceipts, s.RejectedReceipts, s.LateReceipts, s.Notes, s.CreatedBy, emp,
+		s.QuantityScore, s.DocumentationScore, s.PriceScore, s.RNCCount, s.Classe, s.Automatico,
 	).Scan(&s.ID, &s.CreatedAt)
+	if s.Automatico && errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("creating supplier scorecard: %w", err)
 	}
@@ -157,7 +168,8 @@ func (r *Repository) ListSupplierScorecards(ctx context.Context, supplierCode in
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, supplier_code, period_start, period_end, quality_score, delivery_score, commercial_score,
-		       service_score, overall_score, total_receipts, rejected_receipts, late_receipts, notes, created_at, created_by
+		       service_score, overall_score, total_receipts, rejected_receipts, late_receipts, notes, created_at, created_by,
+		       quantity_score, documentation_score, price_score, rnc_count, classe, automatico
 		FROM supplier_scorecard_snapshots
 		WHERE supplier_code=$1 AND enterprise_code=$2
 		ORDER BY period_end DESC`, supplierCode, emp)
@@ -171,7 +183,8 @@ func (r *Repository) ListSupplierScorecards(ctx context.Context, supplierCode in
 		var s entity.SupplierScorecard
 		if err := rows.Scan(&s.ID, &s.SupplierCode, &s.PeriodStart, &s.PeriodEnd, &s.QualityScore, &s.DeliveryScore,
 			&s.CommercialScore, &s.ServiceScore, &s.OverallScore, &s.TotalReceipts, &s.RejectedReceipts,
-			&s.LateReceipts, &s.Notes, &s.CreatedAt, &s.CreatedBy); err != nil {
+			&s.LateReceipts, &s.Notes, &s.CreatedAt, &s.CreatedBy,
+			&s.QuantityScore, &s.DocumentationScore, &s.PriceScore, &s.RNCCount, &s.Classe, &s.Automatico); err != nil {
 			return nil, fmt.Errorf("scanning supplier scorecard: %w", err)
 		}
 		out = append(out, &s)
@@ -312,9 +325,8 @@ func (r *Repository) LinkReceivingInspectionQualityReport(ctx context.Context, e
 		SELECT $1, o.id, q.id, $4
 		FROM quality_inspection_lots o
 		JOIN item_supplier_quality_reports q ON q.id=$3 AND q.enterprise_id=$1
-		JOIN item_preferred_suppliers s ON s.id=q.item_supplier_id
-			AND s.enterprise_id=$1 AND s.item_code=o.item_code
-			AND (o.supplier_code IS NULL OR s.supplier_code=o.supplier_code)
+			AND q.item_code=o.item_code
+			AND (o.supplier_code IS NULL OR q.supplier_code=o.supplier_code)
 		WHERE o.id=$2 AND o.enterprise_id=$1
 		ON CONFLICT (lot_id, quality_report_id)
 		DO UPDATE SET quality_report_id=EXCLUDED.quality_report_id
@@ -340,10 +352,11 @@ func (r *Repository) LinkReceivingInspectionQualityReport(ctx context.Context, e
 
 func (r *Repository) ListReceivingInspectionQualityReports(ctx context.Context, enterpriseID, orderID int64) ([]*entity.ReceivingInspectionQualityReport, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT l.enterprise_id,l.lot_id,l.quality_report_id,q.item_supplier_id,
-			q.registered_on,q.status,q.report_file_name,q.report_content_type,q.notes,l.linked_at,l.linked_by
+		SELECT l.enterprise_id,l.lot_id,l.quality_report_id,COALESCE(q.item_supplier_id,0),
+			q.registered_on,q.status,COALESCE(q.report_file_name,a.nome),COALESCE(q.report_content_type,a.tipo_conteudo),q.notes,l.linked_at,l.linked_by
 		FROM quality_lot_supplier_reports l
 		JOIN item_supplier_quality_reports q ON q.id=l.quality_report_id AND q.enterprise_id=l.enterprise_id
+		LEFT JOIN arquivos a ON a.id=q.arquivo_id AND a.enterprise_id=q.enterprise_id
 		WHERE l.enterprise_id=$1 AND l.lot_id=$2
 		ORDER BY q.registered_on DESC,q.id DESC`, enterpriseID, orderID)
 	if err != nil {
@@ -603,6 +616,30 @@ func (r *Repository) CreateSupplierContract(ctx context.Context, c *entity.Suppl
 	}
 	defer tx.Rollback(ctx)
 
+	// O fornecedor e os itens são do cadastro desta empresa; o fornecedor, ativo.
+	var ativo bool
+	err = tx.QueryRow(ctx, `SELECT s.is_active FROM suppliers s JOIN enterprise e ON e.id = s.enterprise_id
+		WHERE s.code = $1 AND e.code = $2`, c.SupplierCode, emp).Scan(&ativo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("o fornecedor %d não existe nesta empresa", c.SupplierCode))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("conferindo o fornecedor do contrato: %w", err)
+	}
+	if !ativo {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("o fornecedor %d está inativo", c.SupplierCode))
+	}
+	for _, it := range c.Items {
+		var existe bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM items i JOIN enterprise e ON e.id = i.enterprise_id
+			WHERE i.code = $1 AND e.code = $2)`, it.ItemCode, emp).Scan(&existe); err != nil {
+			return nil, fmt.Errorf("conferindo o item do contrato: %w", err)
+		}
+		if !existe {
+			return nil, errorsuc.NewValidationError(fmt.Sprintf("o item %d não existe nesta empresa", it.ItemCode))
+		}
+	}
+
 	err = tx.QueryRow(ctx, `
 		INSERT INTO supplier_contracts
 			(enterprise_code, supplier_code, contract_number, description, status, currency,
@@ -612,6 +649,10 @@ func (r *Repository) CreateSupplierContract(ctx context.Context, c *entity.Suppl
 		c.EnterpriseCode, c.SupplierCode, c.ContractNumber, c.Description, c.Status, c.Currency,
 		c.ValidFrom, c.ValidTo, c.PriceIndex, c.Notes, c.CreatedBy,
 	).Scan(&c.ID, &c.Status, &c.CreatedAt, &c.UpdatedAt)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("o fornecedor %d já tem o contrato %s nesta empresa", c.SupplierCode, c.ContractNumber))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("creating supplier contract: %w", err)
 	}
@@ -726,11 +767,13 @@ func (r *Repository) FindContractItem(ctx context.Context, contractID, itemCode 
 	}
 	var it entity.SupplierContractItem
 	err = r.pool.QueryRow(ctx, `
-		SELECT ci.id, ci.contract_id, ci.item_code, ci.mask, ci.unit, ci.contracted_qty, ci.consumed_qty, ci.unit_price, ci.min_order_qty, ci.notes
+		SELECT ci.id, ci.contract_id, ci.item_code, ci.mask, ci.unit, ci.contracted_qty, ci.consumed_qty, ci.unit_price, ci.min_order_qty, ci.notes,
+		       contrato_item_comprometido(ci.id)
 		FROM supplier_contract_items ci
 		JOIN supplier_contracts c ON c.id = ci.contract_id AND c.enterprise_code = $4
 		WHERE ci.contract_id=$1 AND ci.item_code=$2 AND ci.mask=$3`, contractID, itemCode, mask, emp).Scan(
-		&it.ID, &it.ContractID, &it.ItemCode, &it.Mask, &it.Unit, &it.ContractedQty, &it.ConsumedQty, &it.UnitPrice, &it.MinOrderQty, &it.Notes)
+		&it.ID, &it.ContractID, &it.ItemCode, &it.Mask, &it.Unit, &it.ContractedQty, &it.ConsumedQty, &it.UnitPrice, &it.MinOrderQty, &it.Notes,
+		&it.CommittedQty)
 	if err != nil {
 		return nil, fmt.Errorf("finding contract item: %w", err)
 	}
@@ -748,13 +791,17 @@ func (r *Repository) ConsumeContractItem(ctx context.Context, contractItemID int
 	err = r.pool.QueryRow(ctx, `
 		UPDATE supplier_contract_items
 		SET consumed_qty = consumed_qty + $2
-		WHERE id=$1 AND consumed_qty + $2 <= contracted_qty + 0.0001
+		WHERE id=$1 AND consumed_qty + $2 + contrato_item_comprometido(id) <= contracted_qty
 		  AND EXISTS (SELECT 1 FROM supplier_contracts c WHERE c.id = supplier_contract_items.contract_id AND c.enterprise_code = $3)
-		RETURNING id, contract_id, item_code, mask, unit, contracted_qty, consumed_qty, unit_price, min_order_qty, notes`,
+		RETURNING id, contract_id, item_code, mask, unit, contracted_qty, consumed_qty, unit_price, min_order_qty, notes,
+		          contrato_item_comprometido(id)`,
 		contractItemID, qty, emp).Scan(
-		&it.ID, &it.ContractID, &it.ItemCode, &it.Mask, &it.Unit, &it.ContractedQty, &it.ConsumedQty, &it.UnitPrice, &it.MinOrderQty, &it.Notes)
-	if err == pgx.ErrNoRows {
-		return nil, errorsuc.NewNotFoundError(fmt.Sprintf("o consumo de %s excede o saldo contratado do item de contrato %d", qty.StringFixed(4), contractItemID))
+		&it.ID, &it.ContractID, &it.ItemCode, &it.Mask, &it.Unit, &it.ContractedQty, &it.ConsumedQty, &it.UnitPrice, &it.MinOrderQty, &it.Notes,
+		&it.CommittedQty)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// O consumo manual conta o que já está em pedidos: sem isso o
+		// contrato era consumido duas vezes.
+		return nil, errorsuc.NewValidationError(fmt.Sprintf("o consumo de %s passa do saldo do item no contrato (já descontado o que está em pedidos)", qty.StringFixed(4)))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("consuming contract item: %w", err)
@@ -764,7 +811,8 @@ func (r *Repository) ConsumeContractItem(ctx context.Context, contractItemID int
 
 func (r *Repository) listContractItems(ctx context.Context, contractID int64) ([]*entity.SupplierContractItem, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, contract_id, item_code, mask, unit, contracted_qty, consumed_qty, unit_price, min_order_qty, notes
+		SELECT id, contract_id, item_code, mask, unit, contracted_qty, consumed_qty, unit_price, min_order_qty, notes,
+		       contrato_item_comprometido(id)
 		FROM supplier_contract_items
 		WHERE contract_id=$1
 		ORDER BY id`, contractID)
@@ -776,7 +824,7 @@ func (r *Repository) listContractItems(ctx context.Context, contractID int64) ([
 	for rows.Next() {
 		var it entity.SupplierContractItem
 		if err := rows.Scan(&it.ID, &it.ContractID, &it.ItemCode, &it.Mask, &it.Unit, &it.ContractedQty,
-			&it.ConsumedQty, &it.UnitPrice, &it.MinOrderQty, &it.Notes); err != nil {
+			&it.ConsumedQty, &it.UnitPrice, &it.MinOrderQty, &it.Notes, &it.CommittedQty); err != nil {
 			return nil, fmt.Errorf("scanning supplier contract item: %w", err)
 		}
 		out = append(out, &it)
@@ -887,4 +935,38 @@ func (r *Repository) ListPurchaseMovementHistory(ctx context.Context, supplierCo
 		out = append(out, &h)
 	}
 	return out, rows.Err()
+}
+
+// HojeDaEmpresa: a data de hoje no fuso da empresa da sessão (a vigência do
+// contrato é conferida no mesmo dia que os gatilhos do banco usam).
+func (r *Repository) HojeDaEmpresa(ctx context.Context) (time.Time, error) {
+	emp, err := empresa(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var hoje time.Time
+	if err := r.pool.QueryRow(ctx, `SELECT contrato_hoje($1)`, emp).Scan(&hoje); err != nil {
+		return time.Time{}, fmt.Errorf("data de hoje na empresa: %w", err)
+	}
+	return hoje, nil
+}
+
+// PrecoDoContrato: o preço do item no contrato desta empresa (para a linha
+// do pedido que aponta para o contrato e vem sem preço).
+func (r *Repository) PrecoDoContrato(ctx context.Context, contrato, itemCode int64, mask string) (decimal.Decimal, bool, error) {
+	emp, err := empresa(ctx)
+	if err != nil {
+		return decimal.Zero, false, err
+	}
+	var preco decimal.Decimal
+	err = r.pool.QueryRow(ctx, `SELECT ci.unit_price FROM supplier_contract_items ci
+		JOIN supplier_contracts c ON c.id = ci.contract_id AND c.enterprise_code = $4
+		WHERE ci.contract_id = $1 AND ci.item_code = $2 AND ci.mask = $3`, contrato, itemCode, mask, emp).Scan(&preco)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return decimal.Zero, false, nil
+	}
+	if err != nil {
+		return decimal.Zero, false, fmt.Errorf("preço do contrato: %w", err)
+	}
+	return preco, true, nil
 }

@@ -52,7 +52,7 @@ type Repository interface {
 	ListReceivingNotices(ctx context.Context, status string) ([]*entity.ReceivingNotice, error)
 	UpdateReceivingNoticeStatus(ctx context.Context, id int64, status string, blocked bool) (*entity.ReceivingNotice, error)
 	CreateReceivingDivergence(ctx context.Context, d *entity.ReceivingDivergence) (*entity.ReceivingDivergence, error)
-	ListReceivingDivergences(ctx context.Context, supplierCode *int64, resolution string) ([]*entity.ReceivingDivergence, error)
+	ListReceivingDivergences(ctx context.Context, supplierCode, noticeID *int64, resolution string) ([]*entity.ReceivingDivergence, error)
 	ResolveReceivingDivergence(ctx context.Context, id int64, resolution string) (*entity.ReceivingDivergence, error)
 
 	// Supplier EDI (FEDS).

@@ -25,6 +25,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/domain/nfse/entity"
 	"github.com/FelipePn10/panossoerp/internal/domain/nfse/repository"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/focusnfe"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 	"github.com/shopspring/decimal"
 )
 
@@ -834,15 +835,9 @@ func (uc *AuthorizeNFSeUseCase) tributosAproximados(ctx context.Context, n *enti
 	return padrao, nil
 }
 
-// soDigitosDoDocumento tira pontos, traços e barras do CPF/CNPJ.
-func soDigitosDoDocumento(doc string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= '0' && r <= '9' {
-			return r
-		}
-		return -1
-	}, doc)
-}
+// soDigitosDoDocumento tira pontos, traços e barras do CPF/CNPJ — e guarda as
+// letras do CNPJ alfanumérico (IN RFB 2.229/2024).
+func soDigitosDoDocumento(doc string) string { return validation.LimparDocumento(doc) }
 
 // cstECClassTribCoerentes (QA-071): o cClassTrib começa pelo CST a que
 // pertence. Só a classificação informada → o CST sai dela; os dois → têm de

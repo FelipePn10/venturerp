@@ -46,6 +46,7 @@ type CalibracaoDTO struct {
 	Data           string           `json:"data"`
 	Executor       string           `json:"executor"`
 	Laboratorio    *string          `json:"laboratorio,omitempty"`
+	SupplierCode   *int64           `json:"supplier_code,omitempty"`
 	Certificado    *string          `json:"certificado,omitempty"`
 	ErroEncontrado *decimal.Decimal `json:"erro_encontrado,omitempty"`
 	Incerteza      *decimal.Decimal `json:"incerteza,omitempty"`
@@ -152,6 +153,9 @@ func (uc *UseCase) RegistrarCalibracao(ctx context.Context, id int64, dto Calibr
 		Data: data, Executor: strings.ToUpper(strings.TrimSpace(dto.Executor)), Laboratorio: limpo(dto.Laboratorio), Certificado: limpo(dto.Certificado),
 		ErroEncontrado: dto.ErroEncontrado, Incerteza: dto.Incerteza, EMA: dto.EMA, Resultado: strings.ToUpper(strings.TrimSpace(dto.Resultado)),
 		Ajustado: dto.Ajustado, Observacoes: limpo(dto.Observacoes), CreatedBy: uc.ator(ctx),
+	}
+	if dto.SupplierCode != nil && *dto.SupplierCode > 0 {
+		c.SupplierCode = dto.SupplierCode
 	}
 	// A última aprovada antes desta é o início da análise de impacto.
 	anteriores, err := uc.Repo.Calibracoes(ctx, id)

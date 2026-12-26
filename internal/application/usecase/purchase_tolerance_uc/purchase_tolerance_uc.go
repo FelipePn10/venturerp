@@ -89,9 +89,23 @@ func (uc *UseCase) EvaluatePurchaseTolerance(ctx context.Context, supplier *int6
 	if err != nil || !v.Matched {
 		return "", "", false, err
 	}
-	msg := fmt.Sprintf("%s deviation %s exceeds allowed %s", strings.ToLower(t), v.Deviation.String(), v.Allowed.String())
+	msg := fmt.Sprintf("desvio de %s na %s: %s, acima do permitido (%s) pela tolerância da VPCT0100",
+		rotuloTipo[strings.ToUpper(t)], rotuloOnde[strings.ToUpper(a)], numeroBR(v.Deviation), numeroBR(v.Allowed))
 	return v.Action, msg, v.Exceeded, nil
 }
 func mapResponse(x *entity.Tolerance) *response.PurchaseToleranceResponse {
 	return &response.PurchaseToleranceResponse{ID: x.ID, ToleranceType: x.ToleranceType, AppliesTo: x.AppliesTo, IntervalMin: x.IntervalMin, IntervalMax: x.IntervalMax, ToleranceValue: x.ToleranceValue, ValueType: x.ValueType, SupplierCode: x.SupplierCode, Action: x.Action, IsActive: x.IsActive, CreatedAt: x.CreatedAt, UpdatedAt: x.UpdatedAt, CreatedBy: x.CreatedBy}
+}
+
+var rotuloTipo = map[string]string{
+	entity.ToleranceQuantity: "quantidade", entity.ToleranceItemPrice: "preço do item", entity.ToleranceProductsTotal: "total de produtos",
+}
+
+var rotuloOnde = map[string]string{
+	entity.AppliesEntryInvoice: "nota de entrada", entity.AppliesReceivingNotice: "chegada do material", entity.AppliesAll: "compra",
+}
+
+// numeroBR escreve o valor com vírgula decimal e duas casas (12,50).
+func numeroBR(v decimal.Decimal) string {
+	return strings.Replace(v.StringFixed(2), ".", ",", 1)
 }

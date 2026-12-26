@@ -41,11 +41,14 @@ type Instrumento struct {
 }
 
 type Calibracao struct {
-	ID             int64            `json:"id"`
-	InstrumentoID  int64            `json:"instrument_id"`
-	Data           time.Time        `json:"data"`
-	Executor       string           `json:"executor"`
-	Laboratorio    *string          `json:"laboratorio,omitempty"`
+	ID            int64     `json:"id"`
+	InstrumentoID int64     `json:"instrument_id"`
+	Data          time.Time `json:"data"`
+	Executor      string    `json:"executor"`
+	Laboratorio   *string   `json:"laboratorio,omitempty"`
+	// SupplierCode: o laboratório externo cadastrado como fornecedor (VSUP0500).
+	SupplierCode   *int64           `json:"supplier_code,omitempty"`
+	SupplierName   *string          `json:"supplier_name,omitempty"`
 	Certificado    *string          `json:"certificado,omitempty"`
 	ErroEncontrado *decimal.Decimal `json:"erro_encontrado,omitempty"`
 	Incerteza      *decimal.Decimal `json:"incerteza,omitempty"`
@@ -111,6 +114,9 @@ func (c *Calibracao) Avaliar(i *Instrumento, hoje time.Time) error {
 	}
 	if c.Executor == "EXTERNO" && (c.Certificado == nil || strings.TrimSpace(*c.Certificado) == "") {
 		return domainerr.NewValidation("calibração externa precisa do número do certificado")
+	}
+	if c.SupplierCode != nil && c.Executor != "EXTERNO" {
+		return domainerr.NewValidation("laboratório fornecedor só em calibração EXTERNA")
 	}
 	if c.EMA == nil {
 		c.EMA = i.EMA

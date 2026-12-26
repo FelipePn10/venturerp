@@ -58,6 +58,10 @@ type ItemSupplierQualityReportResponse struct {
 	Notes          *string   `json:"notes,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 	CreatedBy      uuid.UUID `json:"created_by"`
+	// Origem: CADASTRO, RECEBIMENTO ou INSPECAO.
+	Origin            string  `json:"origin"`
+	PurchaseOrderCode *int64  `json:"purchase_order_code,omitempty"`
+	Lot               *string `json:"lot,omitempty"`
 }
 
 type ItemSupplierBlockEventResponse struct {

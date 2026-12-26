@@ -134,3 +134,20 @@ func TestRemessaComAcentosFicaEm240ColunasASCII(t *testing.T) {
 		t.Fatal("total do lote diferente de 100 centavos")
 	}
 }
+
+// CNPJ alfanumérico (IN RFB 2.229/2024): o leiaute de cobrança dos bancos ainda
+// é numérico. Sem a recusa, padNum apagava as letras e o boleto saía para outro
+// documento. O erro diz qual título e por quê.
+func TestRemessa240RecusaCNPJAlfanumerico(t *testing.T) {
+	cfg := RemessaConfig{BankCode: "341", CompanyName: "X", CompanyCNPJ: "12345678000199", Agencia: "1", Conta: "2", Convenio: "1", SequenceNSA: 1}
+	tit := Titulo{NossoNumero: "123", NumeroDoc: "NF-1", Vencimento: time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC), Valor: 10,
+		SacadoNome: "Cliente", SacadoTipo: 2, SacadoDoc: "12.ABC.345/01DE-35", SacadoCidade: "Curitiba", SacadoUF: "PR", SacadoCEP: "80000000"}
+	if _, err := GenerateRemessa240(cfg, []Titulo{tit}); err == nil || !strings.Contains(err.Error(), "NF-1") || !strings.Contains(err.Error(), "letras") {
+		t.Fatalf("sacado alfanumérico: %v", err)
+	}
+	tit.SacadoDoc = "99888777000166"
+	cfg.CompanyCNPJ = "12ABC34501DE35"
+	if _, err := GenerateRemessa240(cfg, []Titulo{tit}); err == nil || !strings.Contains(err.Error(), "letras") {
+		t.Fatalf("empresa alfanumérica: %v", err)
+	}
+}

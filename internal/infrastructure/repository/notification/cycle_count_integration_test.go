@@ -206,6 +206,10 @@ func TestCatalogProducerStatusMatchesConnectedProducers(t *testing.T) {
 		"RH_HABILITACAO_EXIGIDA_IRREGULAR": true,
 		"RH_ASO_VENCENDO":                  true,
 		"RH_FERIAS_A_VENCER":               true,
+		// Cadeia compra → recebimento → inspeção (migração 581).
+		"COMPRAS_DOCUMENTO_FORNECEDOR_VENCIMENTO": true, "COMPRAS_PEDIDO_ATRASADO": true, "COMPRAS_RECEBIMENTO_DIVERGENCIA": true,
+		"QUALIDADE_INSPECAO_RECEBIMENTO_PENDENTE": true, "QUALIDADE_LOTE_BLOQUEADO_REPROVADO": true,
+		"PRODUCAO_FALTA_MATERIAL_OF_LIBERADA": true, "COMPRAS_LAUDO_AUSENTE_RECEBIMENTO": true,
 	}
 	seen := map[string]bool{}
 	for rows.Next() {

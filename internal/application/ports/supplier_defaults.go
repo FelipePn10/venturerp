@@ -1,6 +1,10 @@
 package ports
 
-import "context"
+import (
+	"context"
+	"fmt"
+	"strings"
+)
 
 // SupplierPurchasingDefaults carries the supplier-derived defaults consumed by
 // the Purchase Order and Fiscal (NF entry) flows. It is the single source of
@@ -27,6 +31,77 @@ type SupplierPurchasingDefaults struct {
 	// como código levava o pedido a outra tabela, ou a nenhuma.
 	PurchasePriceTableCode *int64 `json:"purchase_price_table_code,omitempty"`
 	AppliesIPI             bool   `json:"applies_ipi"`
+	// BloqueadoParaPedido: o fornecedor está bloqueado com abrangência PEDIDO
+	// ou TUDO (VSUP0500). MotivoDoBloqueio é o motivo gravado no bloqueio.
+	BloqueadoParaPedido bool   `json:"blocked_for_orders"`
+	MotivoDoBloqueio    string `json:"block_reason,omitempty"`
+	// BloqueadoParaRecebimento: abrangência RECEBIMENTO ou TUDO — a mesma
+	// regra que impede aprovar a nota de entrada impede receber pelo pedido.
+	BloqueadoParaRecebimento bool `json:"blocked_for_receiving"`
+	// Classe do IQF na janela da empresa (VAVF0300) e o efeito dela nas compras:
+	// AvisoIQF (classe B), ExigeAutorizacaoIQF (classe C, ou D com o bloqueio
+	// desligado ou liberada por homologação) e BloqueadoPeloIQF (classe D com o
+	// bloqueio ligado). Vazios quando o IQF não está configurado ou o
+	// fornecedor está em avaliação.
+	ClasseIQF           string   `json:"iqf_class,omitempty"`
+	IQF                 *float64 `json:"iqf,omitempty"`
+	AvisoIQF            string   `json:"iqf_warning,omitempty"`
+	ExigeAutorizacaoIQF bool     `json:"iqf_requires_authorization,omitempty"`
+	BloqueadoPeloIQF    bool     `json:"iqf_blocked,omitempty"`
+}
+
+// EfeitoIQF: a classe do IQF de um fornecedor e o que ela provoca nas compras.
+type EfeitoIQF struct {
+	Classe           string
+	IQF              *float64
+	Aviso            string
+	ExigeAutorizacao bool
+	BloqueiaPedido   bool
+}
+
+// ClasseIQFProvider calcula a classe do IQF do fornecedor na empresa da sessão.
+type ClasseIQFProvider interface {
+	EfeitoIQF(ctx context.Context, supplierCode int64) (EfeitoIQF, error)
+}
+
+// ImpedimentoParaReceber diz por que não se pode receber material deste
+// fornecedor (inativo ou bloqueado para recebimento), ou "" quando pode. O
+// bloqueio só de PEDIDO não impede receber o que já foi comprado.
+func (d *SupplierPurchasingDefaults) ImpedimentoParaReceber() string {
+	switch {
+	case d == nil:
+		return ""
+	case !d.IsActive:
+		return fmt.Sprintf("o fornecedor %d (%s) está inativo: reative-o em VSUP0500 para receber o pedido", d.SupplierCode, d.SupplierName)
+	case d.BloqueadoParaRecebimento:
+		motivo := strings.TrimSpace(d.MotivoDoBloqueio)
+		if motivo == "" {
+			motivo = "sem motivo informado"
+		}
+		return fmt.Sprintf("o fornecedor %d (%s) está bloqueado para recebimento (motivo: %s): desbloqueie-o em VSUP0500 para receber o pedido", d.SupplierCode, d.SupplierName, motivo)
+	}
+	return ""
+}
+
+// ImpedimentoParaCompra diz por que não se pode comprar deste fornecedor
+// (inativo ou bloqueado para pedido), ou "" quando pode. É a regra única de
+// pedido, cotação, geração por requisição/sugestão e OS de terceiro.
+func (d *SupplierPurchasingDefaults) ImpedimentoParaCompra() string {
+	switch {
+	case d == nil:
+		return ""
+	case !d.IsActive:
+		return fmt.Sprintf("o fornecedor %d (%s) está inativo; reative o cadastro ou escolha outro", d.SupplierCode, d.SupplierName)
+	case d.BloqueadoParaPedido:
+		motivo := strings.TrimSpace(d.MotivoDoBloqueio)
+		if motivo == "" {
+			motivo = "sem motivo informado"
+		}
+		return fmt.Sprintf("o fornecedor %d (%s) está bloqueado para compras (motivo: %s); desbloqueie na VSUP0500 ou escolha outro", d.SupplierCode, d.SupplierName, motivo)
+	case d.BloqueadoPeloIQF:
+		return fmt.Sprintf("o fornecedor %d (%s) está na classe D do IQF: novos pedidos bloqueados; para comprar, registre a homologação com justificativa na VAVF0300 ou escolha outro", d.SupplierCode, d.SupplierName)
+	}
+	return ""
 }
 
 // TabelaDeCompraPorID traduz o id da tabela de preço de compra no código dela,

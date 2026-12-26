@@ -38,5 +38,7 @@ func (uc *CancelPurchaseOrderUseCase) Execute(ctx context.Context, code int64) e
 			return errorsuc.NewValidationError(fmt.Sprintf("o pedido %d já tem recebimento (linha %d); elimine o saldo das linhas em aberto em vez de cancelar o pedido", code, it.Sequence))
 		}
 	}
+	// O cancelamento devolve à requisição, na mesma transação, o que cada linha
+	// reservou dela; o segundo de um duplo clique é recusado.
 	return uc.Repo.Cancel(ctx, code)
 }

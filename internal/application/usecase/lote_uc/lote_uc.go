@@ -30,6 +30,9 @@ type UseCase struct {
 	// Metrologia confere o instrumento das medições (opcional).
 	Metrologia metrologia.Repository
 	Agora      func() time.Time
+	// Fila e contexto da VINS0300 e as fotos da chegada (opcionais na montagem).
+	Fonte    FonteDaFila
+	Arquivos LeitorDeArquivos
 }
 
 // ─── DTOs ─────────────────────────────────────────────────────────────────────
@@ -415,6 +418,20 @@ func (uc *UseCase) VincularRelatorio(ctx context.Context, id, relatorio int64) e
 		return errorsuc.ErrUnauthorized
 	}
 	return uc.Repo.VincularRelatorio(ctx, id, relatorio, ator)
+}
+
+// NovoLaudo: o inspetor junta o laudo do fornecedor ao lote (VINS0300); ele
+// fica pendente para a qualidade e aparece na consulta da VSUP0130.
+func (uc *UseCase) NovoLaudo(ctx context.Context, id int64, arquivo uuid.UUID, obs *string) error {
+	ator := uc.ator(ctx)
+	if ator == uuid.Nil {
+		return errorsuc.ErrUnauthorized
+	}
+	if obs != nil && len([]rune(*obs)) > 500 {
+		return errorsuc.NewValidationError("a observação do laudo vai até 500 caracteres")
+	}
+	_, err := uc.Repo.NovoLaudo(ctx, id, arquivo, obs, ator)
+	return err
 }
 
 func (uc *UseCase) DesvincularRelatorio(ctx context.Context, id, relatorio int64) error {

@@ -95,3 +95,25 @@ func TestTitularGravadoSoComDigitos(t *testing.T) {
 		t.Fatalf("titular = %v (%v)", c, err)
 	}
 }
+
+// O bloqueio só impede o que a abrangência diz: bloqueado para PAGAMENTO
+// continua recebendo pedido; TUDO impede tudo.
+func TestBloqueioImpedePedido(t *testing.T) {
+	for _, caso := range []struct {
+		bloqueado bool
+		escopo    BlockScope
+		impede    bool
+	}{
+		{false, BloqueiaTudo, false},
+		{true, BloqueiaTudo, true},
+		{true, BloqueiaPedido, true},
+		{true, BloqueiaRecebimento, false},
+		{true, BloqueiaPagamento, false},
+		{true, "", true}, // cadastro antigo sem abrangência = TUDO
+	} {
+		s := Supplier{Blocked: caso.bloqueado, BlockScope: caso.escopo}
+		if got := s.BloqueadoParaPedido(); got != caso.impede {
+			t.Errorf("bloqueado=%v escopo=%q: BloqueadoParaPedido=%v, esperava %v", caso.bloqueado, caso.escopo, got, caso.impede)
+		}
+	}
+}

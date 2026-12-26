@@ -16,6 +16,7 @@ import (
 	"github.com/FelipePn10/panossoerp/internal/application/usecase/purchase_order_uc"
 	fiscalrepo "github.com/FelipePn10/panossoerp/internal/domain/fiscal/repository"
 	"github.com/FelipePn10/panossoerp/internal/infrastructure/tenant"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 )
 
 // ConsultasPG implementa as consultas de compras que cruzam outros módulos.
@@ -508,19 +509,4 @@ func derefStr(s *string) string {
 	return *s
 }
 
-func mascaraDocumento(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r >= '0' && r <= '9' {
-			b.WriteRune(r)
-		}
-	}
-	d := b.String()
-	switch len(d) {
-	case 14:
-		return d[0:2] + "." + d[2:5] + "." + d[5:8] + "/" + d[8:12] + "-" + d[12:14]
-	case 11:
-		return d[0:3] + "." + d[3:6] + "." + d[6:9] + "-" + d[9:11]
-	}
-	return s
-}
+func mascaraDocumento(s string) string { return validation.FormatarDocumento(s) }

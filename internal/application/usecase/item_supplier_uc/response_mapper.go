@@ -24,7 +24,8 @@ func toQualityResponse(q *entity.QualityReport) *response.ItemSupplierQualityRep
 	if q == nil {
 		return nil
 	}
-	return &response.ItemSupplierQualityReportResponse{ID: q.ID, ItemSupplierID: q.ItemSupplierID, RegisteredOn: q.RegisteredOn, Status: q.Status, FileName: q.FileName, ContentType: q.ContentType, HasAttachment: len(q.Content) > 0, Notes: q.Notes, CreatedAt: q.CreatedAt, CreatedBy: q.CreatedBy}
+	return &response.ItemSupplierQualityReportResponse{ID: q.ID, ItemSupplierID: q.ItemSupplierID, RegisteredOn: q.RegisteredOn, Status: q.Status, FileName: q.FileName, ContentType: q.ContentType, HasAttachment: len(q.Content) > 0 || q.ArquivoID != nil, Notes: q.Notes, CreatedAt: q.CreatedAt, CreatedBy: q.CreatedBy,
+		Origin: q.Origem, PurchaseOrderCode: q.PurchaseOrderCode, Lot: q.Lot}
 }
 
 func toBlockEventResponses(x []*entity.BlockEvent) []response.ItemSupplierBlockEventResponse {

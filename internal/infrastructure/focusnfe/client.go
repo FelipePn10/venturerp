@@ -15,6 +15,7 @@ import (
 	"time"
 
 	errorsuc "github.com/FelipePn10/panossoerp/internal/application/usecase/errors"
+	"github.com/FelipePn10/panossoerp/internal/pkg/validation"
 	"github.com/shopspring/decimal"
 )
 
@@ -370,13 +371,13 @@ func (p NFEPayload) MarshalJSON() ([]byte, error) {
 		"consumidor_final":   p.ConsumidorFinal,
 		"presenca_comprador": p.PresencaComprador,
 		"modalidade_frete":   p.ModalidadeFrete,
-		"cnpj_emitente":      soDigitos(p.Emitente.CNPJ),
+		"cnpj_emitente":      soDocumento(p.Emitente.CNPJ),
 	}
 	if p.ModalidadeFrete == 0 && p.ValorFrete == 0 {
 		m["modalidade_frete"] = 9 // sem ocorrência de transporte
 	}
 	d := p.Destinatario
-	doc := soDigitos(d.CNPJCPF)
+	doc := soDocumento(d.CNPJCPF)
 	if len(doc) == 11 {
 		m["cpf_destinatario"] = doc
 	} else {
@@ -400,7 +401,7 @@ func (p NFEPayload) MarshalJSON() ([]byte, error) {
 		}
 	}
 	if t := p.Transportador; t != nil {
-		if doc := soDigitos(t.CNPJCPF); len(doc) == 11 {
+		if doc := soDocumento(t.CNPJCPF); len(doc) == 11 {
 			m["cpf_transportador"] = doc
 		} else if doc != "" {
 			m["cnpj_transportador"] = doc
@@ -413,7 +414,7 @@ func (p NFEPayload) MarshalJSON() ([]byte, error) {
 		}
 	}
 	if e := p.Entrega; e != nil {
-		if doc := soDigitos(e.CNPJCPF); len(doc) == 11 {
+		if doc := soDocumento(e.CNPJCPF); len(doc) == 11 {
 			m["cpf_entrega"] = doc
 		} else if doc != "" {
 			m["cnpj_entrega"] = doc
@@ -760,6 +761,10 @@ func basePISCOFINS(it NFEItem) float64 {
 	}
 	return semICMS.InexactFloat64()
 }
+
+// soDocumento limpa CNPJ/CPF e chave de acesso guardando as letras do CNPJ
+// alfanumérico (IN RFB 2.229/2024). soDigitos fica para CEP, IE, telefone etc.
+func soDocumento(s string) string { return validation.LimparDocumento(s) }
 
 func soDigitos(s string) string {
 	var b strings.Builder

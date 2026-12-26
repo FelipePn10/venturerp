@@ -372,7 +372,8 @@ func (s *EntradaServico) Fornecedor(ctx context.Context, e *entity.FiscalEntry) 
 		return []entrada.Pendencia{{Nivel: entrada.NivelImpede, Campo: "supplier_code",
 			Mensagem: fmt.Sprintf("o fornecedor %d (%s) está inativo: reative-o em VSUP0500 para aprovar a nota", f.Code, f.Name)}}, nil
 	}
-	return nil, nil
+	// Optante do Simples com PIS/COFINS/CSLL/IR retido: atenção antes de aprovar.
+	return entrada.RetencaoIndevidaDoSimples(e, f.TaxRegime), nil
 }
 
 // Status diz se a nota está conferida (sem impedimento) ou pendente.

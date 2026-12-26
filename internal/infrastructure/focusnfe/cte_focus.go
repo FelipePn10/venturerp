@@ -152,7 +152,7 @@ func parte(m map[string]any, sufixo string, p *CTeParte, comPais bool) {
 		return
 	}
 	campos := map[string]string{
-		"cnpj": soDigitos(p.CNPJ), "cpf": soDigitos(p.CPF), "inscricao_estadual": p.IE, "nome": p.Nome,
+		"cnpj": soDocumento(p.CNPJ), "cpf": soDigitos(p.CPF), "inscricao_estadual": p.IE, "nome": p.Nome,
 		"nome_fantasia": p.Fantasia, "logradouro": p.Logradouro, "numero": p.Numero, "complemento": p.Complemento,
 		"bairro": p.Bairro, "codigo_municipio": p.CodigoMunicipio, "municipio": p.Municipio, "uf": p.UF,
 		"cep": soDigitos(p.CEP), "telefone": soDigitos(p.Telefone), "email": p.Email,

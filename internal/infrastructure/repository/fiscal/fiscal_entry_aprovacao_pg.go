@@ -33,19 +33,21 @@ var epsQtd = decimal.NewFromFloat(0.0001)
 type linhaPedidoTx struct {
 	code, pedido                                      int64
 	requested, received, invoiced, cancelled, interno decimal.Decimal
-	status, situacaoPedido, mask                      string
+	// conferido: o que a doca (ou o recebimento pelo pedido) conferiu.
+	conferred                    decimal.Decimal
+	status, situacaoPedido, mask string
 }
 
 func lockLinhaPedido(ctx context.Context, tx pgx.Tx, empresaCode, lineCode int64) (*linhaPedidoTx, error) {
 	var l linhaPedidoTx
 	err := tx.QueryRow(ctx,
 		`SELECT poi.code, poi.purchase_order_code, poi.requested_qty, poi.received_qty, poi.invoiced_qty, poi.cancelled_qty,
-		        COALESCE(poi.internal_qty,0), poi.status, po.status, COALESCE(poi.mask,'')
+		        COALESCE(poi.internal_qty,0), poi.status, po.status, COALESCE(poi.mask,''), poi.conferred_qty
 		   FROM purchase_order_items poi
 		   JOIN purchase_orders po ON po.code = poi.purchase_order_code AND po.enterprise_code = $2
 		  WHERE poi.code = $1
 		  FOR UPDATE OF poi`, lineCode, empresaCode).Scan(
-		&l.code, &l.pedido, &l.requested, &l.received, &l.invoiced, &l.cancelled, &l.interno, &l.status, &l.situacaoPedido, &l.mask)
+		&l.code, &l.pedido, &l.requested, &l.received, &l.invoiced, &l.cancelled, &l.interno, &l.status, &l.situacaoPedido, &l.mask, &l.conferred)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errorsuc.NewValidationError(fmt.Sprintf("a linha %d do pedido de compra não existe nesta empresa", lineCode))
 	}
@@ -197,8 +199,14 @@ func (r *FiscalRepositoryPG) AprovarEntrada(ctx context.Context, a repository.Ap
 	}
 	ref := stockentity.ReferenceTypeNFEntry
 	algumEstoque := false
+	exigeDoca, err := exigeConferenciaAntesDaNota(ctx, tx, empresaCode)
+	if err != nil {
+		return nil, err
+	}
 	for _, m := range a.Movimentos {
 		coberto := decimal.Zero
+		// rejeitado: o avariado que a doca recusou e esta nota fatura (unidade de estoque).
+		rejeitado := decimal.Zero
 		var pedido *int64
 		// A linha da nota não tem máscara: quem sabe qual variante chegou é o pedido.
 		mascara := ""
@@ -224,6 +232,13 @@ func (r *FiscalRepositoryPG) AprovarEntrada(ctx context.Context, a repository.Ap
 			// Nota que não movimenta estoque (simples faturamento, entrega futura)
 			// só fatura: o material chega depois, pelo recebimento físico. Somar o
 			// recebido fechava o pedido e travava esse recebimento (QA-031).
+			// Parâmetro da empresa: a nota que lança no estoque só passa depois de a
+			// doca conferir a chegada (conferido e ainda não faturado cobre a nota).
+			if m.MovimentaEstoque && exigeDoca && l.conferred.Sub(l.invoiced.Sub(qtdPedido)).LessThan(qtdPedido.Sub(epsQtd)) {
+				return nil, errorsuc.NewValidationError(fmt.Sprintf(
+					"a linha %d do pedido de compra %d ainda não foi conferida no recebimento: confira a chegada na VAVR0200 antes de aprovar a nota (parâmetro da empresa)",
+					l.code, l.pedido))
+			}
 			if m.MovimentaEstoque {
 				// Recebido fisicamente e ainda não faturado: já está no estoque.
 				pendenteFisico := l.received.Sub(l.invoiced.Sub(qtdPedido))
@@ -232,14 +247,23 @@ func (r *FiscalRepositoryPG) AprovarEntrada(ctx context.Context, a repository.Ap
 				}
 				cobertoPedido := decimal.Min(qtdPedido, pendenteFisico)
 				coberto = cobertoPedido.Mul(fator).Round(6)
-				l.received = l.received.Add(qtdPedido.Sub(cobertoPedido))
+				// O avariado que a doca já recusou é da empresa ao ser faturado, mas
+				// não é estoque utilizável nem recebido do pedido (fica o saldo para
+				// a reposição): vai para a rejeição esperar a devolução.
+				semNota, err := avariadoSemNota(ctx, tx, empresa, empresaCode, l)
+				if err != nil {
+					return nil, err
+				}
+				rejeitadoPedido := decimal.Min(qtdPedido.Sub(cobertoPedido), semNota)
+				rejeitado = rejeitadoPedido.Mul(fator).Round(6)
+				l.received = l.received.Add(qtdPedido.Sub(cobertoPedido).Sub(rejeitadoPedido))
 			}
 			if err := gravarLinhaPedido(ctx, tx, empresaCode, l); err != nil {
 				return nil, err
 			}
 			res.QtdJaRecebida = res.QtdJaRecebida.Add(coberto)
 		}
-		paraEstoque := m.Quantidade.Sub(coberto)
+		paraEstoque := m.Quantidade.Sub(coberto).Sub(rejeitado)
 		if fornecedor != nil && m.ItemCode > 0 && paraEstoque.IsPositive() {
 			consignada, err := stockrepo.FaturarConsumoTx(ctx, tx, empresa, *fornecedor, m.ItemCode, paraEstoque, a.EntryID)
 			if err != nil {
@@ -285,8 +309,38 @@ func (r *FiscalRepositoryPG) AprovarEntrada(ctx context.Context, a repository.Ap
 				PurchaseOrderCode: pedido, PurchaseOrderItemCode: m.PurchaseOrderItemCode,
 			})
 		}
-		if _, err = tx.Exec(ctx, `UPDATE fiscal_entry_items SET stock_movement_id=$3, qtd_recebida_antes=$4 WHERE id=$1 AND fiscal_entry_id=$2`,
-			m.ItemID, a.EntryID, movID, coberto); err != nil {
+		var rejWH, rejMov *int64
+		if rejeitado.GreaterThan(epsQtd) {
+			wh, err := AlmoxarifadoDeRejeicao(ctx, tx, empresa)
+			if err != nil {
+				return nil, err
+			}
+			if wh == nil {
+				// O item como a tela mostra (código de negócio), não o interno.
+				codigo := fmt.Sprint(m.ItemCode)
+				_ = tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(TRIM(business_code), ''), code::text) FROM items WHERE code = $1 AND enterprise_id = $2`,
+					m.ItemCode, empresa).Scan(&codigo)
+				return nil, errorsuc.NewValidationError(fmt.Sprintf(
+					"o recebimento recusou %s avariada(s) do item %s que esta nota fatura: cadastre um almoxarifado de rejeição (localização Rejeição) para recebê-las antes de aprovar a nota",
+					strings.Replace(rejeitado.String(), ".", ",", 1), codigo))
+			}
+			unit := decimal.Zero
+			if m.Quantidade.IsPositive() {
+				unit = m.CustoTotal.DivRound(m.Quantidade, stockentity.CasasCusto)
+			}
+			nota := fmt.Sprintf("Avariado recusado no recebimento e faturado na NF %d (nota de entrada %d): aguarda devolução", numero, a.EntryID)
+			mov := &stockentity.StockMovement{ItemCode: m.ItemCode, Mask: mascara, WarehouseID: *wh, MovementType: stockentity.MovementTypeIn,
+				Quantity: rejeitado, UnitPrice: unit, TotalPrice: unit.Mul(rejeitado).Round(2), ReferenceType: &ref, ReferenceCode: &a.EntryID,
+				Notes: &nota, CreatedBy: a.UserID, MovementDate: &dataEntrada, DataAjustavel: true}
+			if err := stockrepo.CreateMovementTx(ctx, tx, empresa, mov); err != nil {
+				return nil, fmt.Errorf("dando entrada na rejeição do item %d: %w", m.ItemCode, err)
+			}
+			rejWH, rejMov = wh, &mov.ID
+			res.MovimentosGerados++
+		}
+		if _, err = tx.Exec(ctx, `UPDATE fiscal_entry_items SET stock_movement_id=$3, qtd_recebida_antes=$4,
+				qtd_rejeitada=$5, rejeicao_warehouse_id=$6, rejeicao_movement_id=$7 WHERE id=$1 AND fiscal_entry_id=$2`,
+			m.ItemID, a.EntryID, movID, coberto, rejeitado, rejWH, rejMov); err != nil {
 			return nil, err
 		}
 	}
@@ -412,6 +466,16 @@ func (r *FiscalRepositoryPG) CancelarEntrada(ctx context.Context, c repository.C
 	if _, err = tx.Exec(ctx, `UPDATE fiscal_received_documents SET fiscal_entry_id=NULL WHERE enterprise_id=$1 AND fiscal_entry_id=$2`, empresa, c.EntryID); err != nil {
 		return nil, err
 	}
+	// O aviso que a nota abriu e ainda não chegou cai com ela; o aviso aberto à
+	// mão (ou o que já chegou) continua, só sem a nota.
+	if _, err = tx.Exec(ctx, `UPDATE receiving_notices
+		   SET status = CASE WHEN origem = 'NFE' AND status = 'SCHEDULED' THEN 'CANCELLED' ELSE status END,
+		       fiscal_entry_id = CASE WHEN origem = 'NFE' AND status = 'SCHEDULED' THEN fiscal_entry_id END,
+		       chave_nfe = CASE WHEN origem = 'NFE' AND status = 'SCHEDULED' THEN chave_nfe END,
+		       updated_at = now()
+		 WHERE enterprise_code=$1 AND fiscal_entry_id=$2`, empresaCode, c.EntryID); err != nil {
+		return nil, fmt.Errorf("cancelando o aviso de recebimento da nota: %w", err)
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -420,6 +484,17 @@ func (r *FiscalRepositoryPG) CancelarEntrada(ctx context.Context, c repository.C
 
 func estornarAprovacao(ctx context.Context, tx pgx.Tx, empresa, empresaCode int64, c repository.CancelamentoEntrada, numero int64, res *repository.ResultadoCancelamento) error {
 	// Títulos: nenhum pode ter sido pago ou abatido.
+	var reclamacao *int64
+	if err := tx.QueryRow(ctx, `SELECT MIN(r.numero) FROM recuperacao_abatimentos ab
+		JOIN recuperacoes_fornecedor r ON r.id = ab.recuperacao_id
+		JOIN contas_pagar c ON c.id = ab.conta_pagar_id AND c.enterprise_id = ab.enterprise_id
+		WHERE ab.enterprise_id=$2 AND c.fiscal_entry_id=$1`, c.EntryID, empresa).Scan(&reclamacao); err != nil {
+		return err
+	}
+	if reclamacao != nil {
+		return errorsuc.NewValidationError(fmt.Sprintf(
+			"um título desta nota foi abatido pelo ressarcimento da reclamação ao fornecedor %d: a nota não pode ser cancelada — acerte com uma nota de devolução", *reclamacao))
+	}
 	rows, err := tx.Query(ctx,
 		`SELECT id, numero_documento, UPPER(status), COALESCE(valor_pago,0), COALESCE(valor_adiantamento_abatido,0)
 		   FROM contas_pagar WHERE fiscal_entry_id=$1 AND enterprise_id=$2 AND is_active FOR UPDATE`, c.EntryID, empresa)
@@ -460,10 +535,12 @@ func estornarAprovacao(ctx context.Context, tx pgx.Tx, empresa, empresaCode int6
 		movID, linha       *int64
 		qtd, recebidaAntes decimal.Decimal
 		movimenta          bool
+		rejeitada          decimal.Decimal
+		rejMov             *int64
 	}
 	irows, err := tx.Query(ctx,
 		`SELECT id, COALESCE(item_code,0), stock_movement_id, purchase_order_item_code,
-		        COALESCE(quantidade_estoque, quantity), qtd_recebida_antes, movimenta_estoque
+		        COALESCE(quantidade_estoque, quantity), qtd_recebida_antes, movimenta_estoque, qtd_rejeitada, rejeicao_movement_id
 		   FROM fiscal_entry_items WHERE fiscal_entry_id=$1 ORDER BY id`, c.EntryID)
 	if err != nil {
 		return err
@@ -471,7 +548,7 @@ func estornarAprovacao(ctx context.Context, tx pgx.Tx, empresa, empresaCode int6
 	var itens []itemEst
 	for irows.Next() {
 		var it itemEst
-		if err := irows.Scan(&it.id, &it.itemCode, &it.movID, &it.linha, &it.qtd, &it.recebidaAntes, &it.movimenta); err != nil {
+		if err := irows.Scan(&it.id, &it.itemCode, &it.movID, &it.linha, &it.qtd, &it.recebidaAntes, &it.movimenta, &it.rejeitada, &it.rejMov); err != nil {
 			irows.Close()
 			return err
 		}
@@ -481,15 +558,6 @@ func estornarAprovacao(ctx context.Context, tx pgx.Tx, empresa, empresaCode int6
 
 	ajustesPendentes := map[[2]int64]decimal.Decimal{}
 	for _, it := range itens {
-		if it.movID != nil {
-			estornou, err := estornarEstoqueDoItem(ctx, tx, empresa, c, numero, it.itemCode, *it.movID, ajustesPendentes)
-			if err != nil {
-				return err
-			}
-			if estornou {
-				res.MovimentosEstorno++
-			}
-		}
 		if it.linha != nil {
 			l, err := lockLinhaPedido(ctx, tx, empresaCode, *it.linha)
 			if err != nil {
@@ -502,10 +570,39 @@ func estornarAprovacao(ctx context.Context, tx pgx.Tx, empresa, empresaCode int6
 			qtdPedido := it.qtd.Div(fator)
 			l.invoiced = l.invoiced.Sub(qtdPedido)
 			if it.movimenta { // a nota que não movimentou estoque só faturou (QA-031)
-				l.received = l.received.Sub(it.qtd.Sub(it.recebidaAntes).Div(fator))
+				// O que foi para a rejeição não entrou no recebido.
+				l.received = l.received.Sub(it.qtd.Sub(it.recebidaAntes).Sub(it.rejeitada).Div(fator))
+				// A doca já conferiu (confirmou ou retirou) o que esta nota lançou:
+				// o estorno tiraria do estoque material conferido.
+				if l.received.LessThan(l.conferred.Sub(epsQtd)) {
+					return errorsuc.NewValidationError(fmt.Sprintf(
+						"o recebimento já conferiu na VAVR0200 o material que esta nota lançou na linha %d do pedido de compra %d: o cancelamento tiraria do estoque o que foi conferido. Acerte a nota com uma nota complementar ou de devolução",
+						l.code, l.pedido))
+				}
 			}
 			if err := gravarLinhaPedido(ctx, tx, empresaCode, l); err != nil {
 				return err
+			}
+		}
+		// O estoque depois do pedido: a recusa pela conferência da doca explica
+		// melhor que a falta de saldo que ela provocaria.
+		if it.movID != nil {
+			estornou, err := estornarEstoqueDoItem(ctx, tx, empresa, c, numero, it.itemCode, *it.movID, ajustesPendentes)
+			if err != nil {
+				return err
+			}
+			if estornou {
+				res.MovimentosEstorno++
+			}
+		}
+		// O avariado que esta nota mandou para a rejeição sai de lá.
+		if it.rejMov != nil {
+			estornou, err := estornarEstoqueDoItem(ctx, tx, empresa, c, numero, it.itemCode, *it.rejMov, ajustesPendentes)
+			if err != nil {
+				return err
+			}
+			if estornou {
+				res.MovimentosEstorno++
 			}
 		}
 	}
@@ -957,4 +1054,63 @@ func (r *FiscalRepositoryPG) UltimoPrecoDeCompra(ctx context.Context, supplierCo
 	}
 	p.DoPedido = true
 	return &p, nil
+}
+
+// exigeConferenciaAntesDaNota lê o parâmetro da empresa (compras, domínio NF_ENTRY):
+// ligado, a nota de entrada só lança no estoque o que a doca já
+// conferiu. Desligado (padrão), a nota antes da doca continua valendo e a
+// conferência depois dela confirma ou tira do estoque.
+// avariadoSemNota: o que a doca recusou por avaria na linha e nenhuma nota
+// ainda faturou (unidade do pedido). As divergências de avaria são da doca; o
+// que as notas não canceladas já mandaram para a rejeição está nelas.
+func avariadoSemNota(ctx context.Context, tx pgx.Tx, empresa, empresaCode int64, l *linhaPedidoTx) (decimal.Decimal, error) {
+	var avariado, rejeitado decimal.Decimal
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE((SELECT SUM(d.actual_qty) FROM receiving_divergences d
+		                  WHERE d.enterprise_code = $2 AND d.purchase_order_item_code = $1 AND d.divergence_type = 'DAMAGE'), 0),
+		       COALESCE((SELECT SUM(fi.qtd_rejeitada) FROM fiscal_entry_items fi
+		                   JOIN fiscal_entries fe ON fe.id = fi.fiscal_entry_id AND fe.enterprise_id = $3
+		                                         AND fe.status NOT IN ('CANCELLED','CANCELADA')
+		                  WHERE fi.purchase_order_item_code = $1), 0)`,
+		l.code, empresaCode, empresa).Scan(&avariado, &rejeitado); err != nil {
+		return decimal.Zero, fmt.Errorf("lendo o avariado do recebimento na linha %d: %w", l.code, err)
+	}
+	fator := decimal.NewFromInt(1)
+	if l.interno.IsPositive() && l.requested.IsPositive() {
+		fator = l.interno.Div(l.requested)
+	}
+	falta := avariado.Sub(rejeitado.Div(fator))
+	if falta.IsNegative() {
+		return decimal.Zero, nil
+	}
+	return falta, nil
+}
+
+// AlmoxarifadoDeRejeicao: o almoxarifado de rejeição da empresa: o de localização Rejeição, o indisponível primeiro.
+func AlmoxarifadoDeRejeicao(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, empresa int64) (*int64, error) {
+	var id int64
+	err := q.QueryRow(ctx, `SELECT id FROM warehouse WHERE enterprise_id = $1 AND location::text = 'REJEICAO'
+		ORDER BY disposition, id LIMIT 1`, empresa).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("procurando o almoxarifado de rejeição: %w", err)
+	}
+	return &id, nil
+}
+
+func exigeConferenciaAntesDaNota(ctx context.Context, tx pgx.Tx, empresaCode int64) (bool, error) {
+	var v string
+	err := tx.QueryRow(ctx, `SELECT param_value FROM procurement_parameters
+		WHERE enterprise_code = $1 AND domain = 'NF_ENTRY' AND param_key = 'EXIGE_CONFERENCIA_ANTES_DA_NOTA'`, empresaCode).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lendo o parâmetro de conferência antes da nota: %w", err)
+	}
+	return v == "true" || v == "1" || v == "S", nil
 }
