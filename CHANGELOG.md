@@ -6,6 +6,26 @@ pipeline de release.
 
 ## Unreleased
 
+## [v1.19.40] — 2026-12-26
+
+- docs(fornecedor): rodadas do fornecedor enterprise e CNPJ alfanumérico (`da6405ec`)
+- test(fornecedor): roteiro ponta a ponta, contrato programado e conferência pré-versão (`aae90346`)
+- feat(fornecedor): cadastro, compras, recebimento, inspeção, reclamação e financeiro do fornecedor enterprise (`1274c3f3`)
+- feat(db): migrações 561–588 do fornecedor enterprise (`7c8c5cb9`)
+- fix(fornecedor): correções das revisões da Entrega 1 do cadastro (`3ee87068`)
+- feat(fornecedor): documento traz o nome do anexo (`3b081161`)
+- feat(fornecedor): download do anexo do documento (`af3cf203`)
+- feat(fornecedor): pendências do cadastro e alerta de documento a vencer (`3fbb1152`)
+- fix(financeiro): remessa ao banco pega o fornecedor pelo código e paga na conta dele (`55e3b82f`)
+- feat(fornecedor): consulta da Receita grava situação, regime e endereço (`336f0e2f`)
+- feat(fornecedor): histórico de alterações do cadastro (`2e5d5f05`)
+- feat(fornecedor): documentos com validade (`507d5564`)
+- feat(fornecedor): regime, forma de pagamento padrão, abrangência do bloqueio e contas/PIX (`4eda4063`)
+- feat(fornecedor): CNPJ normalizado e único por empresa (`eab0a328`)
+- docs: entrega 1 do fornecedor só com o que é usado ou exigido por lei (`fd935c92`)
+- docs: plano da entrega 1 do fornecedor (cadastro completo) (`eb40f234`)
+- docs: desenho do fornecedor nível enterprise (cadastro, uso, IQF e recebimento) (`b6516e57`)
+
 ## [v1.19.39] — 2026-12-22
 
 - chore: min_client 1.19.38 (`9ca34403`)
